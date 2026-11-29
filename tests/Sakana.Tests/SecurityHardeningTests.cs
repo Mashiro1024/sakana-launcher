@@ -224,6 +224,8 @@ internal static class SecurityHardeningTests
                             var html = await cbResp.Content.ReadAsStringAsync(signInTimeout.Token);
                             TestRunner.Assert(cbResp.StatusCode == HttpStatusCode.OK && html.Contains("登录授权已完成"),
                                 "The browser sign-in must complete after unrelated loopback requests.");
+                            TestRunner.Assert(html.Contains("热知识，启动器作者非常爱自己的老婆。", StringComparison.Ordinal),
+                                "The successful browser callback should include the author's footer note.");
                         });
                     },
                     signInTimeout.Token);

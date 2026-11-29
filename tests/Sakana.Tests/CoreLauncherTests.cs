@@ -1276,9 +1276,16 @@ internal static class CoreLauncherTests
             await runner.CheckAsync("OAuth callback HTML cleans query string via replaceState & translates XSTS XErr", () =>
             {
                 var buildHtml = typeof(MicrosoftMinecraftAccountService).GetMethod("BuildCallbackHtml", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public)!;
-                var html = (string)buildHtml.Invoke(null, ["登录授权已完成", "已安全接收", false])!;
+                var html = (string)buildHtml.Invoke(null, ["登录授权已完成", "已安全接收", false, true])!;
                 TestRunner.Assert(html.Contains("history.replaceState(null,'','/auth-complete')", StringComparison.Ordinal),
                     "OAuth callback HTML must clean ?code=&state= from address bar via history.replaceState");
+                const string footerNote = "热知识，启动器作者非常爱自己的老婆。";
+                var errorHtml = (string)buildHtml.Invoke(null, ["登录未完成", "请重试", true, false])!;
+                var cancelledHtml = (string)buildHtml.Invoke(null, ["登录已取消", "可以关闭此标签页", false, false])!;
+                TestRunner.Assert(html.Contains(footerNote, StringComparison.Ordinal) &&
+                                  !errorHtml.Contains(footerNote, StringComparison.Ordinal) &&
+                                  !cancelledHtml.Contains(footerNote, StringComparison.Ordinal),
+                    "The author’s footer note should appear only on the successful callback page");
 
                 var translateXsts = typeof(MicrosoftMinecraftAccountService).GetMethod("TryTranslateXstsError", BindingFlags.Static | BindingFlags.NonPublic)!;
                 var noXbox = (string?)translateXsts.Invoke(null, ["""{"XErr":2148916233,"Message":""}"""]);

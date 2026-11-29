@@ -466,7 +466,11 @@ public sealed class MicrosoftMinecraftAccountService(
         await WriteLoopbackHttpResponseAsync(
             stream,
             "200 OK",
-            BuildCallbackHtml("登录授权已完成", "已安全接收 Microsoft 授权响应，你现在可以关闭此标签页并返回 Sakana Launcher。", isError: false),
+            BuildCallbackHtml(
+                "登录授权已完成",
+                "已安全接收 Microsoft 授权响应，你现在可以关闭此标签页并返回 Sakana Launcher。",
+                isError: false,
+                showSuccessNote: true),
             connTimeout.Token);
         return new LoopbackCallbackOutcome(Ignored: false, authCode, null);
     }
@@ -538,12 +542,13 @@ public sealed class MicrosoftMinecraftAccountService(
         }
     }
 
-    internal static string BuildCallbackHtml(string title, string description, bool isError)
+    internal static string BuildCallbackHtml(string title, string description, bool isError, bool showSuccessNote = false)
     {
         var safeTitle = WebUtility.HtmlEncode(title);
         var safeDesc = WebUtility.HtmlEncode(description);
         var badgeColor = isError ? "#c42b1c" : "#0f7b0f";
         var badgeGlyph = isError ? "!" : "✓";
+        var footerNote = showSuccessNote ? """<p class="footer-note">热知识，启动器作者非常爱自己的老婆。</p>""" : string.Empty;
         return $$"""
             <!DOCTYPE html>
             <html lang="zh-CN">
@@ -558,6 +563,7 @@ public sealed class MicrosoftMinecraftAccountService(
                 .badge { width: 48px; height: 48px; border-radius: 50%; background: {{badgeColor}}; color: #fff; font-size: 24px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; margin-bottom: 16px; }
                 h1 { margin: 0 0 10px; font-size: 20px; font-weight: 600; }
                 p { margin: 0; font-size: 14px; line-height: 1.6; color: #bdbdbd; }
+                .footer-note { margin-top: 22px; font-size: 12px; color: #929292; }
               </style>
             </head>
             <body>
@@ -565,6 +571,7 @@ public sealed class MicrosoftMinecraftAccountService(
                 <div class="badge">{{badgeGlyph}}</div>
                 <h1>{{safeTitle}}</h1>
                 <p>{{safeDesc}}</p>
+                {{footerNote}}
               </div>
             </body>
             </html>
