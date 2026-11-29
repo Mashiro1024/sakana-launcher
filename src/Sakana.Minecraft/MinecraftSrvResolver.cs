@@ -175,13 +175,14 @@ internal static class MinecraftSrvResolver
                     var weight = BinaryPrimitives.ReadUInt16BigEndian(message.AsSpan(offset + 2, 2));
                     var port = BinaryPrimitives.ReadUInt16BigEndian(message.AsSpan(offset + 4, 2));
                     var targetOffset = offset + 6;
-                    var target = ReadName(message, ref targetOffset).TrimEnd('.');
+                    var rawTarget = ReadName(message, ref targetOffset);
                     if (targetOffset > dataEnd) throw new IOException("The DNS SRV record is truncated.");
-                    if (target == ".")
+                    var target = rawTarget.TrimEnd('.');
+                    if (rawTarget == "." || target.Length == 0)
                     {
                         serviceUnavailable = true;
                     }
-                    else if (target.Length > 0 && port > 0)
+                    else if (port > 0)
                     {
                         records.Add(new SrvRecord(priority, weight, port, target));
                     }

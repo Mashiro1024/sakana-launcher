@@ -1,0 +1,17 @@
+<Project>
+  <!--
+    Sakana Launcher Calendar-Cycle Versioning (CalVer):
+      YY.Cycle.Patch
+        26.1.1 = 2026, 1st release cycle, 1st stable release
+        26.1.2 = 2026, 1st release cycle, patch/bugfix release
+        26.2.0 = 2026, 2nd release cycle
+        27.1.0 = 2027, 1st release cycle
+    Update here to bump all Sakana assemblies in lockstep (also keep Package.appxmanifest in sync).
+  -->
+  <PropertyGroup>
+    <Version>26.1.1</Version>
+    <AssemblyVersion>26.1.1.0</AssemblyVersion>
+    <FileVersion>26.1.1.0</FileVersion>
+    <PackageLicenseExpression>GPL-3.0-or-later</PackageLicenseExpression>
+  </PropertyGroup>
+</Project>

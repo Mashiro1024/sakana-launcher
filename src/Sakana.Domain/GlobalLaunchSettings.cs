@@ -9,7 +9,9 @@ public sealed record GlobalLaunchSettings(
     string CustomEnvironmentVariablesJson = "{}",
     bool Fullscreen = false,
     int WindowWidth = 854,
-    int WindowHeight = 480)
+    int WindowHeight = 480,
+    string PreLaunchCommand = "",
+    string PostExitCommand = "")
 {
     public static GlobalLaunchSettings Default { get; } = new();
 }

@@ -9,4 +9,6 @@ public interface ILocalMinecraftServerService
     Task<MinecraftServerBookmark> UpdateAsync(string instanceDirectoryName, Guid bookmarkId, string name, string address, CancellationToken cancellationToken = default);
     Task SetPinnedAsync(string instanceDirectoryName, Guid bookmarkId, bool isPinned, CancellationToken cancellationToken = default);
     Task RemoveAsync(string instanceDirectoryName, Guid bookmarkId, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<DiscoveredMinecraftServer>> DiscoverGameServersAsync(string instanceDirectoryName, CancellationToken cancellationToken = default);
+    Task<int> ImportServersAsync(string instanceDirectoryName, IReadOnlyCollection<(string Name, string Address)> servers, CancellationToken cancellationToken = default);
 }

@@ -1,29 +1,73 @@
 using Microsoft.UI.Xaml.Media.Imaging;
+using System.Runtime.InteropServices.WindowsRuntime;
+using Windows.Storage.Streams;
 
 namespace Sakana.App.ViewModels;
 
-public sealed class ScreenshotItemViewModel
+public sealed class ScreenshotItemViewModel : ViewModelBase
 {
-    public ScreenshotItemViewModel(string path)
-    {
-        Path = path;
-        FileName = System.IO.Path.GetFileName(path);
-        CapturedAt = new DateTimeOffset(File.GetLastWriteTimeUtc(path), TimeSpan.Zero).ToLocalTime();
+    private string _path;
+    private string _fileName;
+    private BitmapImage? _imageSource;
 
-        var bitmap = new BitmapImage(new Uri(System.IO.Path.GetFullPath(path), UriKind.Absolute))
-        {
-            DecodePixelWidth = 420
-        };
-        ImageSource = bitmap;
+    public ScreenshotItemViewModel(string path, Guid profileId, string instanceName, bool showInstanceName)
+    {
+        _path = path;
+        ProfileId = profileId;
+        InstanceName = instanceName;
+        ShowInstanceName = showInstanceName;
+        _fileName = System.IO.Path.GetFileName(path);
+        CapturedAt = new DateTimeOffset(File.GetLastWriteTimeUtc(path), TimeSpan.Zero).ToLocalTime();
     }
 
-    public string Path { get; }
-
-    public string FileName { get; }
-
+    public string Path => _path;
+    public Guid ProfileId { get; }
+    public string InstanceName { get; }
+    public bool ShowInstanceName { get; }
+    public string FileName => _fileName;
     public DateTimeOffset CapturedAt { get; }
 
-    public BitmapImage ImageSource { get; }
+    public BitmapImage? ImageSource
+    {
+        get => _imageSource;
+        private set
+        {
+            if (ReferenceEquals(_imageSource, value)) return;
+            _imageSource = value;
+            OnPropertyChanged();
+        }
+    }
 
-    public string CapturedAtLabel => CapturedAt.ToString("yyyy/MM/dd HH:mm");
+    public string CapturedAtLabel => ShowInstanceName
+        ? $"{InstanceName} · {CapturedAt:yyyy/MM/dd HH:mm}"
+        : CapturedAt.ToString("yyyy/MM/dd HH:mm");
+
+    public async Task LoadThumbnailAsync()
+    {
+        ImageSource = await LoadBitmapFromBytesAsync(_path, decodePixelWidth: 420);
+    }
+
+    public void UpdateRenamedPath(string newPath)
+    {
+        _path = newPath;
+        _fileName = System.IO.Path.GetFileName(newPath);
+        OnPropertyChanged(nameof(Path));
+        OnPropertyChanged(nameof(FileName));
+    }
+
+    public static async Task<BitmapImage> LoadBitmapFromBytesAsync(string filePath, int decodePixelWidth = 0)
+    {
+        var bytes = await File.ReadAllBytesAsync(filePath);
+        using var stream = new InMemoryRandomAccessStream();
+        await stream.WriteAsync(bytes.AsBuffer());
+        stream.Seek(0);
+        var bitmap = new BitmapImage();
+        if (decodePixelWidth > 0)
+        {
+            bitmap.DecodePixelWidth = decodePixelWidth;
+        }
+
+        await bitmap.SetSourceAsync(stream);
+        return bitmap;
+    }
 }

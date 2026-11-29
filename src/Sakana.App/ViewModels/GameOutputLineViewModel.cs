@@ -1,26 +1,32 @@
-using Sakana.Application;
+using Sakana.App.Services;
+using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Media;
-using Windows.UI;
 
 namespace Sakana.App.ViewModels;
 
 public sealed class GameOutputLineViewModel
 {
-    private const int MaxLineLength = 4000;
-
-    public GameOutputLineViewModel(MinecraftGameProcessOutput entry, string instanceName)
+    public GameOutputLineViewModel(FormattedLogLine line, FrameworkElement? themeContext)
     {
-        var streamLabel = entry.Output.Stream == MinecraftOutputStream.StandardError ? "ERR" : "OUT";
-        var safeText = entry.Output.Text.Length > MaxLineLength
-            ? $"{entry.Output.Text[..MaxLineLength]} …[line truncated]"
-            : entry.Output.Text;
-        Text = $"{instanceName} · {entry.Output.Timestamp.ToLocalTime():HH:mm:ss} [{streamLabel}] {safeText}";
-        ForegroundBrush = entry.Output.Stream == MinecraftOutputStream.StandardError
-            ? new SolidColorBrush(Color.FromArgb(255, 224, 91, 98))
-            : (Brush)Microsoft.UI.Xaml.Application.Current.Resources["SakanaMutedBrush"];
+        Line = line;
+        Text = line.FormattedText;
+        Level = line.Level;
+        ForegroundBrush = ResolveBrush(line.Level, themeContext);
     }
+
+    public FormattedLogLine Line { get; }
 
     public string Text { get; }
 
+    public MinecraftLogLevel Level { get; }
+
     public Brush ForegroundBrush { get; }
+
+    private static Brush ResolveBrush(MinecraftLogLevel level, FrameworkElement? themeContext) => level switch
+    {
+        MinecraftLogLevel.Error => ThemeBrushHelper.GetBrush(themeContext, "SakanaErrorBrush"),
+        MinecraftLogLevel.Warn => ThemeBrushHelper.GetBrush(themeContext, "SakanaWarningBrush"),
+        MinecraftLogLevel.Info => ThemeBrushHelper.GetBrush(themeContext, "SakanaTextBrush"),
+        _ => ThemeBrushHelper.GetBrush(themeContext, "SakanaMutedBrush")
+    };
 }

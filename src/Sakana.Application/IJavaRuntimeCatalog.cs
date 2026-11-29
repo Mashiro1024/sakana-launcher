@@ -9,4 +9,7 @@ public interface IJavaRuntimeCatalog
         int majorVersion,
         IProgress<InstallationProgress>? progress = null,
         CancellationToken cancellationToken = default);
+    Task<bool> UninstallManagedRuntimeAsync(
+        string executablePath,
+        CancellationToken cancellationToken = default);
 }

@@ -1,5 +1,6 @@
 using Sakana.Application;
 using Sakana.App.ViewModels;
+using Sakana.Domain;
 using System.Collections.Specialized;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
@@ -9,13 +10,13 @@ namespace Sakana.App.Pages;
 
 public sealed partial class HomePage : Page
 {
-    public HomePage() : this(App.CurrentApp.LauncherService)
+    public HomePage() : this(App.CurrentApp.LauncherService, App.CurrentApp.MinecraftAccountService)
     {
     }
 
-    public HomePage(ILauncherService launcherService)
+    public HomePage(ILauncherService launcherService, IMinecraftAccountService accountService)
     {
-        ViewModel = new HomeViewModel(launcherService, DispatcherQueue.GetForCurrentThread());
+        ViewModel = new HomeViewModel(launcherService, accountService, DispatcherQueue.GetForCurrentThread());
         InitializeComponent();
         ViewModel.RecentLaunches.CollectionChanged += OnRecentLaunchesChanged;
         ViewModel.ActiveProcesses.CollectionChanged += OnActiveProcessesChanged;
@@ -31,13 +32,21 @@ public sealed partial class HomePage : Page
         {
             await ViewModel.RefreshAsync();
             EmptyProfilesState.Visibility = ViewModel.HasProfiles ? Visibility.Collapsed : Visibility.Visible;
-            ProfileItems.Visibility = ViewModel.HasProfiles ? Visibility.Visible : Visibility.Collapsed;
+            ProfilesSummaryPanel.Visibility = ViewModel.HasProfiles ? Visibility.Visible : Visibility.Collapsed;
+            UpdateQuickContinueCard();
             UpdateHistoryVisibility();
             UpdateActiveProcessVisibility();
+            if (!string.Equals(Services.AppLanguageService.CurrentLanguageId, Services.AppLocalizationCatalog.SimplifiedChineseId, StringComparison.Ordinal))
+            {
+                Services.AppLanguageService.ApplyToElementTree(this);
+            }
         }
         catch (Exception exception)
         {
             await App.CurrentApp.Logger.ErrorAsync("home.load_failed", "Could not load home page data.", exception);
+            LoadErrorInfoBar.Severity = InfoBarSeverity.Error;
+            LoadErrorInfoBar.Title = "首页数据加载失败";
+            LoadErrorInfoBar.Message = "无法读取实例配置或启动记录。请检查本地数据目录，并查看 Sakana 日志。";
             LoadErrorInfoBar.IsOpen = true;
         }
     }
@@ -51,7 +60,30 @@ public sealed partial class HomePage : Page
 
     private void OnRecentLaunchesChanged(object? sender, NotifyCollectionChangedEventArgs e) => UpdateHistoryVisibility();
 
-    private void OnActiveProcessesChanged(object? sender, NotifyCollectionChangedEventArgs e) => UpdateActiveProcessVisibility();
+    private void OnActiveProcessesChanged(object? sender, NotifyCollectionChangedEventArgs e)
+    {
+        UpdateActiveProcessVisibility();
+        UpdateQuickContinueCard();
+    }
+
+    private void UpdateQuickContinueCard()
+    {
+        var quick = ViewModel.QuickPlayInstance;
+        if (quick is null)
+        {
+            QuickContinueCard.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        QuickContinueCard.Visibility = Visibility.Visible;
+        QuickContinueName.Text = quick.Name;
+        QuickContinueVersion.Text = quick.VersionLabel;
+        QuickContinueLaunchButton.Tag = quick.Id;
+        QuickContinueStopButton.Tag = quick.Id;
+        QuickContinueLaunchButton.Visibility = quick.IsRunning ? Visibility.Collapsed : Visibility.Visible;
+        QuickContinueLaunchButton.IsEnabled = !quick.IsLaunching;
+        QuickContinueStopButton.Visibility = quick.IsRunning ? Visibility.Visible : Visibility.Collapsed;
+    }
 
     private void UpdateHistoryVisibility()
     {
@@ -67,9 +99,127 @@ public sealed partial class HomePage : Page
         ActiveProcessItems.Visibility = hasActiveProcesses ? Visibility.Visible : Visibility.Collapsed;
     }
 
+    private async void QuickContinueLaunch_Click(object sender, RoutedEventArgs e)
+    {
+        if (ViewModel.QuickPlayInstance is { } quick)
+        {
+            await LaunchByIdAsync(quick.Id);
+        }
+    }
+
+    private async void QuickContinueStop_Click(object sender, RoutedEventArgs e)
+    {
+        if (ViewModel.QuickPlayInstance is { } quick)
+        {
+            await StopByIdAsync(quick.Id);
+        }
+    }
+
+    private async void StopInstance_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: Guid profileId })
+        {
+            await StopByIdAsync(profileId);
+        }
+    }
+
+    private async Task LaunchByIdAsync(Guid profileId)
+    {
+        LoadErrorInfoBar.IsOpen = false;
+        if (ViewModel.QuickPlayInstance?.Id == profileId)
+        {
+            QuickContinueLaunchButton.IsEnabled = false;
+        }
+
+        try
+        {
+            await ViewModel.LaunchInstanceAsync(profileId);
+            UpdateQuickContinueCard();
+        }
+        catch (MinecraftAccountRequiredException exception)
+        {
+            await App.CurrentApp.Logger.InformationAsync("home.launch_needs_account", exception.Message);
+            App.CurrentApp.RequestNavigation("accounts");
+        }
+        catch (MinecraftClientIdNotAuthorizedException exception)
+        {
+            await App.CurrentApp.Logger.ErrorAsync("home.launch_client_id_not_authorized", "The Minecraft account application is not authorized.", exception);
+            App.CurrentApp.RequestNavigation("accounts");
+        }
+        catch (Exception exception)
+        {
+            await App.CurrentApp.Logger.ErrorAsync("home.launch_failed", "Could not start Minecraft from HomePage.", exception);
+            LoadErrorInfoBar.Severity = InfoBarSeverity.Error;
+            LoadErrorInfoBar.Title = "无法启动 Minecraft";
+            LoadErrorInfoBar.Message = exception.Message;
+            LoadErrorInfoBar.IsOpen = true;
+        }
+        finally
+        {
+            UpdateQuickContinueCard();
+        }
+    }
+
+    private async Task StopByIdAsync(Guid profileId)
+    {
+        try
+        {
+            await ViewModel.StopInstanceAsync(profileId);
+            UpdateQuickContinueCard();
+        }
+        catch (Exception exception)
+        {
+            await App.CurrentApp.Logger.ErrorAsync("home.stop_failed", "Could not stop Minecraft from HomePage.", exception);
+            LoadErrorInfoBar.Severity = InfoBarSeverity.Error;
+            LoadErrorInfoBar.Title = "无法停止进程";
+            LoadErrorInfoBar.Message = exception.Message;
+            LoadErrorInfoBar.IsOpen = true;
+        }
+    }
+
     private void CreateProfile_Click(object sender, RoutedEventArgs e) =>
         App.CurrentApp.RequestNavigation("library");
 
     private void OpenLibrary_Click(object sender, RoutedEventArgs e) =>
         App.CurrentApp.RequestNavigation("library");
+
+    private void OpenLogs_Click(object sender, RoutedEventArgs e) =>
+        App.CurrentApp.RequestNavigation("logs");
+
+    private void OpenAccounts_Click(object sender, RoutedEventArgs e) =>
+        App.CurrentApp.RequestNavigation("accounts");
+
+    private void OpenSettings_Click(object sender, RoutedEventArgs e) =>
+        App.CurrentApp.RequestNavigation("settings");
+
+    private void OpenDownloads_Click(object sender, RoutedEventArgs e) =>
+        App.CurrentApp.RequestNavigation("downloads");
+
+    private void OpenDiscover_Click(object sender, RoutedEventArgs e) =>
+        App.CurrentApp.RequestNavigation("discover");
+
+    private void OpenSkins_Click(object sender, RoutedEventArgs e) =>
+        App.CurrentApp.RequestNavigation("skins");
+
+    private void OpenImport_Click(object sender, RoutedEventArgs e) =>
+        App.CurrentApp.RequestNavigation("library", "import");
+
+    private void OpenDataDirectory_Click(object sender, RoutedEventArgs e)
+    {
+        var dir = ViewModel.DataDirectory;
+        Directory.CreateDirectory(dir);
+        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+        {
+            FileName = dir,
+            UseShellExecute = true
+        });
+    }
+
+    private void QuickContinueDetail_Click(object sender, RoutedEventArgs e)
+    {
+        if (ViewModel.QuickPlayInstance is { } quick)
+        {
+            App.CurrentApp.RequestNavigation("instance-detail", new Services.InstanceDetailNavArgs(quick.Id, "overview"));
+        }
+    }
 }

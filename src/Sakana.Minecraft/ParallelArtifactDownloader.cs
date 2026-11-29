@@ -1,5 +1,7 @@
+using System.Buffers;
 using System.Collections.Concurrent;
 using System.Net;
+using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using Sakana.Domain;
 
@@ -19,8 +21,67 @@ internal sealed record InstallArtifact(
 internal sealed class ParallelArtifactDownloader(HttpClient httpClient, DownloadConcurrencyOptions? concurrencyOptions = null)
 {
     private const int BufferSize = 128 * 1024;
-    private readonly ConcurrentDictionary<string, SemaphoreSlim> _pathLocks = new(StringComparer.OrdinalIgnoreCase);
+    private const long MaximumUnknownSize = 512L * 1024 * 1024;
+    private static readonly TimeSpan ReadIdleTimeout = TimeSpan.FromSeconds(30);
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<DownloadConcurrencyOptions, ConcurrentDictionary<HttpClient, ParallelArtifactDownloader>> SharedPool = new();
+    // Cap CPU-heavy local disk SHA-1/SHA-512 verification threads independently from network sockets
+    // so validating thousands of assets or hundreds of mod JARs stays fast without spiking CPU fans to 100%.
+    private static readonly SemaphoreSlim LocalHashGate = new(Math.Clamp(Environment.ProcessorCount / 2, 2, 4));
+
+    private readonly object _pathLockSync = new();
+    private readonly Dictionary<string, PathLockEntry> _pathLocks = new(StringComparer.OrdinalIgnoreCase);
     private readonly DownloadConcurrencyOptions _concurrencyOptions = concurrencyOptions ?? new DownloadConcurrencyOptions();
+
+    public static ParallelArtifactDownloader GetOrCreateShared(HttpClient httpClient, DownloadConcurrencyOptions? concurrencyOptions)
+    {
+        if (concurrencyOptions is null)
+        {
+            return new ParallelArtifactDownloader(httpClient, null);
+        }
+
+        var perClient = SharedPool.GetOrCreateValue(concurrencyOptions);
+        return perClient.GetOrAdd(httpClient, client => new ParallelArtifactDownloader(client, concurrencyOptions));
+    }
+
+    private sealed class PathLockEntry
+    {
+        public SemaphoreSlim Gate { get; } = new(1, 1);
+        public int RefCount;
+    }
+
+    private PathLockEntry RentPathLock(string path)
+    {
+        lock (_pathLockSync)
+        {
+            if (!_pathLocks.TryGetValue(path, out var entry))
+            {
+                entry = new PathLockEntry();
+                _pathLocks[path] = entry;
+            }
+
+            entry.RefCount++;
+            return entry;
+        }
+    }
+
+    private void ReturnPathLock(string path, PathLockEntry entry)
+    {
+        var shouldDispose = false;
+        lock (_pathLockSync)
+        {
+            entry.RefCount--;
+            if (entry.RefCount <= 0)
+            {
+                _pathLocks.Remove(path);
+                shouldDispose = true;
+            }
+        }
+
+        if (shouldDispose)
+        {
+            entry.Gate.Dispose();
+        }
+    }
 
     public async Task DownloadAllAsync(
         Guid instanceId,
@@ -37,30 +98,38 @@ internal sealed class ParallelArtifactDownloader(HttpClient httpClient, Download
 
         var totalBytes = uniqueArtifacts.Sum(artifact => Math.Max(artifact.Size ?? 0, 0));
         var completedBytes = 0L;
+        var activeBytesTotal = 0L;
         var filesCompleted = 0;
         var lastReportedAt = 0L;
-        var activeBytes = new ConcurrentDictionary<string, long>(StringComparer.OrdinalIgnoreCase);
 
         ReportProgress(force: true, currentFile: null);
 
-        var tasks = uniqueArtifacts.Select(async artifact =>
+        var parallelOptions = new ParallelOptions
         {
-            using var concurrencyLease = await _concurrencyOptions.AcquireAsync(cancellationToken);
-            SemaphoreSlim? pathGate = null;
+            MaxDegreeOfParallelism = Math.Clamp(_concurrencyOptions.MaxConcurrentDownloads, 1, 64),
+            CancellationToken = cancellationToken
+        };
+
+        await Parallel.ForEachAsync(uniqueArtifacts, parallelOptions, async (artifact, ct) =>
+        {
+            using var concurrencyLease = await _concurrencyOptions.AcquireAsync(ct);
+            PathLockEntry? pathLockEntry = null;
+            string? targetPath = null;
             var pathGateAcquired = false;
+            var fileActiveBytes = 0L;
             try
             {
-                var targetPath = GetSafeTargetPath(rootDirectory, artifact.RelativePath);
-                pathGate = _pathLocks.GetOrAdd(targetPath, _ => new SemaphoreSlim(1, 1));
-                await pathGate.WaitAsync(cancellationToken);
+                targetPath = GetSafeTargetPath(rootDirectory, artifact.RelativePath);
+                pathLockEntry = RentPathLock(targetPath);
+                await pathLockEntry.Gate.WaitAsync(ct);
                 pathGateAcquired = true;
 
-                ReportProgress(force: true, artifact.RelativePath, InstallationStage.Verifying);
+                ReportProgress(force: false, artifact.RelativePath, InstallationStage.Verifying);
                 var existingLength = await GetValidExistingLengthAsync(
                     targetPath,
                     artifact,
                     forceRevalidation,
-                    cancellationToken);
+                    ct);
                 if (existingLength.HasValue)
                 {
                     Interlocked.Add(ref completedBytes, existingLength.Value);
@@ -74,12 +143,16 @@ internal sealed class ParallelArtifactDownloader(HttpClient httpClient, Download
                     artifact,
                     (bytes, stage) =>
                     {
-                        activeBytes[artifact.RelativePath] = bytes;
-                        ReportProgress(force: stage == InstallationStage.Verifying, artifact.RelativePath, stage);
-                    },
-                    cancellationToken);
+                        var delta = bytes - Interlocked.Exchange(ref fileActiveBytes, bytes);
+                        if (delta != 0)
+                        {
+                            Interlocked.Add(ref activeBytesTotal, delta);
+                        }
 
-                activeBytes.TryRemove(artifact.RelativePath, out _);
+                        ReportProgress(force: false, artifact.RelativePath, stage);
+                    },
+                    ct);
+
                 var downloadedLength = new FileInfo(targetPath).Length;
                 Interlocked.Add(ref completedBytes, downloadedLength);
                 var completed = Interlocked.Increment(ref filesCompleted);
@@ -87,26 +160,44 @@ internal sealed class ParallelArtifactDownloader(HttpClient httpClient, Download
             }
             finally
             {
+                var leftover = Interlocked.Exchange(ref fileActiveBytes, 0);
+                if (leftover != 0)
+                {
+                    Interlocked.Add(ref activeBytesTotal, -leftover);
+                }
+
                 if (pathGateAcquired)
                 {
-                    pathGate!.Release();
+                    pathLockEntry!.Gate.Release();
+                }
+
+                if (pathLockEntry is not null && targetPath is not null)
+                {
+                    ReturnPathLock(targetPath, pathLockEntry);
                 }
             }
         });
-
-        await Task.WhenAll(tasks);
 
         void ReportProgress(bool force, string? currentFile, InstallationStage stage = InstallationStage.Downloading)
         {
             var now = Environment.TickCount64;
             var previous = Interlocked.Read(ref lastReportedAt);
-            if (!force && now - previous < 120)
+            if (!force && now - previous < 150)
             {
                 return;
             }
 
-            Interlocked.Exchange(ref lastReportedAt, now);
-            var active = activeBytes.Values.Sum();
+            if (!force && Interlocked.CompareExchange(ref lastReportedAt, now, previous) != previous)
+            {
+                return;
+            }
+
+            if (force)
+            {
+                Interlocked.Exchange(ref lastReportedAt, now);
+            }
+
+            var active = Math.Max(0L, Interlocked.Read(ref activeBytesTotal));
             var bytes = Math.Min(Interlocked.Read(ref completedBytes) + active, Math.Max(totalBytes, 0));
             progress?.Report(new InstallationProgress(
                 instanceId,
@@ -184,98 +275,175 @@ internal sealed class ParallelArtifactDownloader(HttpClient httpClient, Download
             throw new InvalidDataException($"No download URL was provided for {artifact.RelativePath}.");
         }
 
-        foreach (var url in urls)
+        var allowedUrls = new List<string>(urls.Length);
+        Exception? firstInvalidUrlError = null;
+        foreach (var candidateUrl in urls)
         {
-            EnsureAllowedUrl(url, artifact.AllowedHosts, artifact.RelativePath);
+            try
+            {
+                EnsureAllowedUrl(candidateUrl, artifact.AllowedHosts, artifact.RelativePath);
+                allowedUrls.Add(candidateUrl);
+            }
+            catch (InvalidDataException ex)
+            {
+                firstInvalidUrlError ??= ex;
+            }
+        }
+
+        if (allowedUrls.Count == 0)
+        {
+            throw firstInvalidUrlError ?? new InvalidDataException($"No supported download URL was provided for {artifact.RelativePath}.");
+        }
+
+        foreach (var url in allowedUrls)
+        {
             for (var attempt = 1; attempt <= 3; attempt++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                var mirrorTransfers = new ConcurrentQueue<Action<bool?>>();
                 try
                 {
-                    if (File.Exists(temporaryPath))
-                    {
-                        File.Delete(temporaryPath);
-                    }
+                    TryDeleteFile(temporaryPath);
 
                     progress(0, InstallationStage.Downloading);
-                    using var request = new HttpRequestMessage(HttpMethod.Get, url);
-                    using var response = await httpClient.SendAsync(
-                        request,
-                        HttpCompletionOption.ResponseHeadersRead,
-                        cancellationToken);
-                    response.EnsureSuccessStatusCode();
-                    var finalUri = response.RequestMessage?.RequestUri;
-                    if (finalUri is null || finalUri.Scheme != Uri.UriSchemeHttps ||
-                        (artifact.AllowedHosts is not null && !IsAllowedHost(finalUri.Host, artifact.AllowedHosts)))
+                    // On retry after failure (e.g., hash mismatch or broken stream on mirror), bypass mirror to hit official upstream
+                    // and fall back to reliable single-stream GET if segmented download failed on attempt 1.
+                    var verifyHash = !string.IsNullOrWhiteSpace(artifact.Sha1) || !string.IsNullOrWhiteSpace(artifact.Sha512);
+                    var bypassMirror = attempt >= 2 || !verifyHash;
+                    var usedSegmented = false;
+                    if (attempt == 1 && verifyHash &&
+                        artifact.Size is long knownSize &&
+                        knownSize >= 4L * 1024 * 1024 &&
+                        _concurrencyOptions.MaxConcurrentDownloads >= 4)
                     {
-                        throw new InvalidDataException($"The download redirected to an unsupported host for {artifact.RelativePath}.");
+                        usedSegmented = await TryDownloadSegmentedAsync(
+                            url,
+                            temporaryPath,
+                            knownSize,
+                            artifact,
+                            bypassMirror,
+                            progress,
+                            mirrorTransfers,
+                            cancellationToken);
+                        if (!usedSegmented && !mirrorTransfers.IsEmpty)
+                        {
+                            FinishMirrorTransfers(mirrorTransfers, false);
+                            bypassMirror = true;
+                        }
                     }
 
-                    await using var source = await response.Content.ReadAsStreamAsync(cancellationToken);
-                    await using (var destination = new FileStream(
-                        temporaryPath,
-                        FileMode.CreateNew,
-                        FileAccess.Write,
-                        FileShare.None,
-                        BufferSize,
-                        FileOptions.Asynchronous | FileOptions.SequentialScan))
+                    var hashesVerifiedInFlight = false;
+                    if (!usedSegmented)
                     {
-                        var buffer = new byte[BufferSize];
-                        long totalRead = 0;
-                        while (true)
+                        using var connectionScope = _concurrencyOptions.Telemetry.TrackConnection();
+                        using var request = CreateArtifactRequest(url, artifact, bypassMirror);
+                        using var response = await SendArtifactRequestAsync(request, mirrorTransfers, cancellationToken);
+                        response.EnsureSuccessStatusCode();
+                        var finalUri = response.RequestMessage?.RequestUri;
+                        if (finalUri is null || finalUri.Scheme != Uri.UriSchemeHttps ||
+                            (artifact.AllowedHosts is not null && !IsAllowedHost(finalUri.Host, artifact.AllowedHosts)))
                         {
-                            var read = await source.ReadAsync(buffer, cancellationToken);
-                            if (read == 0)
-                            {
-                                break;
-                            }
-
-                            totalRead += read;
-                            if (artifact.Size is long maximumSize && totalRead > maximumSize)
-                            {
-                                throw new InvalidDataException($"Downloaded file exceeded its declared size: {artifact.RelativePath}");
-                            }
-
-                            await destination.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
-                            progress(totalRead, InstallationStage.Downloading);
+                            throw new InvalidDataException($"The download redirected to an unsupported host for {artifact.RelativePath}.");
                         }
 
-                        await destination.FlushAsync(cancellationToken);
+                        var needSha1 = !string.IsNullOrWhiteSpace(artifact.Sha1);
+                        var needSha512 = !string.IsNullOrWhiteSpace(artifact.Sha512);
+                        using var sha1 = needSha1 ? IncrementalHash.CreateHash(HashAlgorithmName.SHA1) : null;
+                        using var sha512 = needSha512 ? IncrementalHash.CreateHash(HashAlgorithmName.SHA512) : null;
+
+                        await using var source = await response.Content.ReadAsStreamAsync(cancellationToken);
+                        var buffer = ArrayPool<byte>.Shared.Rent(BufferSize);
+                        var maximumSize = artifact.Size ?? MaximumUnknownSize;
+                        long totalRead = 0;
+                        try
+                        {
+                            await using (var destination = new FileStream(
+                                temporaryPath,
+                                FileMode.CreateNew,
+                                FileAccess.Write,
+                                FileShare.None,
+                                BufferSize,
+                                FileOptions.Asynchronous | FileOptions.SequentialScan))
+                            {
+                                while (true)
+                                {
+                                    var read = await ReadWithIdleTimeoutAsync(source, buffer.AsMemory(0, BufferSize), cancellationToken);
+                                    if (read == 0)
+                                    {
+                                        break;
+                                    }
+
+                                    _concurrencyOptions.Telemetry.RecordBytes(read);
+                                    totalRead += read;
+                                    if (totalRead > maximumSize)
+                                    {
+                                        throw new InvalidDataException($"Downloaded file exceeded its size limit: {artifact.RelativePath}");
+                                    }
+
+                                    sha1?.AppendData(buffer, 0, read);
+                                    sha512?.AppendData(buffer, 0, read);
+                                    await destination.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
+                                    progress(totalRead, InstallationStage.Downloading);
+                                }
+                            }
+                        }
+                        finally
+                        {
+                            ArrayPool<byte>.Shared.Return(buffer);
+                        }
+
+                        progress(totalRead, InstallationStage.Verifying);
+                        if (artifact.Size is long expectedSingleSize && totalRead != expectedSingleSize)
+                        {
+                            throw new InvalidDataException($"Downloaded file size did not match the official metadata: {artifact.RelativePath}");
+                        }
+
+                        if (sha1 is not null &&
+                            !Convert.ToHexString(sha1.GetHashAndReset()).Equals(artifact.Sha1, StringComparison.OrdinalIgnoreCase))
+                        {
+                            throw new InvalidDataException($"Downloaded file failed its hash verification: {artifact.RelativePath}");
+                        }
+
+                        if (sha512 is not null &&
+                            !Convert.ToHexString(sha512.GetHashAndReset()).Equals(artifact.Sha512, StringComparison.OrdinalIgnoreCase))
+                        {
+                            throw new InvalidDataException($"Downloaded file failed its hash verification: {artifact.RelativePath}");
+                        }
+
+                        hashesVerifiedInFlight = true;
                     }
 
-                    var fileInfo = new FileInfo(temporaryPath);
-                    progress(fileInfo.Length, InstallationStage.Verifying);
-                    if (artifact.Size is long expectedSize && fileInfo.Length != expectedSize)
+                    if (!hashesVerifiedInFlight)
                     {
-                        throw new InvalidDataException($"Downloaded file size did not match the official metadata: {artifact.RelativePath}");
+                        var fileInfo = new FileInfo(temporaryPath);
+                        progress(fileInfo.Length, InstallationStage.Verifying);
+                        if (artifact.Size is long expectedSize && fileInfo.Length != expectedSize)
+                        {
+                            throw new InvalidDataException($"Downloaded file size did not match the official metadata: {artifact.RelativePath}");
+                        }
+
+                        if (!await HasValidHashesAsync(temporaryPath, artifact, cancellationToken))
+                        {
+                            throw new InvalidDataException($"Downloaded file failed its hash verification: {artifact.RelativePath}");
+                        }
                     }
 
-                    if (!await HasValidHashesAsync(temporaryPath, artifact, cancellationToken))
-                    {
-                        throw new InvalidDataException($"Downloaded file failed its hash verification: {artifact.RelativePath}");
-                    }
-
+                    FinishMirrorTransfers(mirrorTransfers, true);
                     File.Move(temporaryPath, targetPath, overwrite: true);
                     return;
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
-                    if (File.Exists(temporaryPath))
-                    {
-                        File.Delete(temporaryPath);
-                    }
-
+                    TryDeleteFile(temporaryPath);
                     throw;
                 }
                 catch (Exception exception) when (
                     exception is HttpRequestException or IOException or InvalidDataException or OperationCanceledException)
                 {
+                    FinishMirrorTransfers(mirrorTransfers, false);
                     lastFailure = exception;
                     progress(0, InstallationStage.Downloading);
-                    if (File.Exists(temporaryPath))
-                    {
-                        File.Delete(temporaryPath);
-                    }
+                    TryDeleteFile(temporaryPath);
 
                     if (attempt < 3)
                     {
@@ -284,12 +452,12 @@ internal sealed class ParallelArtifactDownloader(HttpClient httpClient, Download
                 }
                 catch
                 {
-                    if (File.Exists(temporaryPath))
-                    {
-                        File.Delete(temporaryPath);
-                    }
-
+                    TryDeleteFile(temporaryPath);
                     throw;
+                }
+                finally
+                {
+                    FinishMirrorTransfers(mirrorTransfers, null);
                 }
             }
         }
@@ -297,29 +465,299 @@ internal sealed class ParallelArtifactDownloader(HttpClient httpClient, Download
         throw new IOException($"Could not download {artifact.RelativePath} from any of its {urls.Length} URLs after retries.", lastFailure);
     }
 
+    private async Task<bool> TryDownloadSegmentedAsync(
+        string url,
+        string temporaryPath,
+        long expectedSize,
+        InstallArtifact artifact,
+        bool bypassMirror,
+        Action<long, InstallationStage> progress,
+        ConcurrentQueue<Action<bool?>> mirrorTransfers,
+        CancellationToken cancellationToken)
+    {
+        // Acquire up to 7 additional IDLE concurrency leases without blocking (zero deadlock under parallel batches,
+        // and total active HTTP sockets strictly stay within MaxConcurrentDownloads).
+        var targetExtraLeases = Math.Clamp(_concurrencyOptions.MaxConcurrentDownloads / 4, 4, 8) - 1;
+        var extraLeases = new List<IDisposable>(targetExtraLeases);
+        try
+        {
+            for (var i = 0; i < targetExtraLeases; i++)
+            {
+                if (_concurrencyOptions.TryAcquire(out var extraLease) && extraLease is not null)
+                {
+                    extraLeases.Add(extraLease);
+                }
+                else
+                {
+                    break;
+                }
+            }
+
+            if (extraLeases.Count == 0)
+            {
+                // All concurrency slots are busy with other files; fall back cleanly to single-stream download.
+                return false;
+            }
+
+            // Probe with a 1-byte Range request first so servers without 206 support fall back immediately.
+            using (var probeReq = CreateArtifactRequest(url, artifact, bypassMirror, new RangeHeaderValue(0, 0)))
+            {
+                using var probeResp = await SendArtifactRequestAsync(probeReq, mirrorTransfers, cancellationToken);
+                if (probeResp.StatusCode != HttpStatusCode.PartialContent)
+                {
+                    FinishMirrorTransfers(mirrorTransfers, null);
+                    return false;
+                }
+
+                var probeUri = probeResp.RequestMessage?.RequestUri;
+                if (probeUri is null || probeUri.Scheme != Uri.UriSchemeHttps ||
+                    (artifact.AllowedHosts is not null && !IsAllowedHost(probeUri.Host, artifact.AllowedHosts)) ||
+                    !MatchesRange(probeResp, 0, 0, expectedSize))
+                {
+                    return false;
+                }
+
+                // The 1-byte probe checks headers only. The artifact transfer reports the body result.
+                FinishMirrorTransfers(mirrorTransfers, null);
+            }
+
+            var segmentCount = extraLeases.Count + 1;
+            var chunkSize = (expectedSize + segmentCount - 1) / segmentCount;
+            var ranges = new List<(long Start, long End)>(segmentCount);
+            for (long start = 0; start < expectedSize; start += chunkSize)
+            {
+                ranges.Add((start, Math.Min(expectedSize - 1, start + chunkSize - 1)));
+            }
+
+            using var handle = File.OpenHandle(
+                temporaryPath,
+                FileMode.Create,
+                FileAccess.Write,
+                FileShare.None,
+                FileOptions.Asynchronous,
+                preallocationSize: expectedSize);
+            RandomAccess.SetLength(handle, expectedSize);
+
+            long totalRead = 0;
+            using var segmentCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            var segToken = segmentCts.Token;
+            var segmentTasks = ranges.Select(async range =>
+            {
+                try
+                {
+                    using var connectionScope = _concurrencyOptions.Telemetry.TrackConnection();
+                    using var segReq = CreateArtifactRequest(url, artifact, bypassMirror, new RangeHeaderValue(range.Start, range.End));
+                    using var segResp = await SendArtifactRequestAsync(segReq, mirrorTransfers, segToken);
+
+                    if (segResp.StatusCode != HttpStatusCode.PartialContent || !MatchesRange(segResp, range.Start, range.End, expectedSize))
+                    {
+                        throw new HttpRequestException($"Server did not return the requested byte range {range.Start}-{range.End}.");
+                    }
+
+                    var segUri = segResp.RequestMessage?.RequestUri;
+                    if (segUri is null || segUri.Scheme != Uri.UriSchemeHttps ||
+                        (artifact.AllowedHosts is not null && !IsAllowedHost(segUri.Host, artifact.AllowedHosts)))
+                    {
+                        throw new InvalidDataException($"Segment redirected to an unsupported host for {artifact.RelativePath}.");
+                    }
+
+                    var expectedSegmentLen = range.End - range.Start + 1;
+                    await using var stream = await segResp.Content.ReadAsStreamAsync(segToken);
+                    var buffer = ArrayPool<byte>.Shared.Rent(BufferSize);
+                    try
+                    {
+                        long writeOffset = range.Start;
+                        long segmentRead = 0;
+                        while (true)
+                        {
+                            var read = await ReadWithIdleTimeoutAsync(stream, buffer.AsMemory(0, BufferSize), segToken);
+                            if (read == 0)
+                            {
+                                break;
+                            }
+
+                            _concurrencyOptions.Telemetry.RecordBytes(read);
+                            segmentRead += read;
+                            if (segmentRead > expectedSegmentLen)
+                            {
+                                throw new InvalidDataException($"Segment overflow for {artifact.RelativePath}.");
+                            }
+
+                            await RandomAccess.WriteAsync(handle, buffer.AsMemory(0, read), writeOffset, segToken);
+                            writeOffset += read;
+                            var aggregate = Interlocked.Add(ref totalRead, read);
+                            progress(aggregate, InstallationStage.Downloading);
+                        }
+
+                        if (segmentRead != expectedSegmentLen)
+                        {
+                            throw new IOException($"Incomplete segment {range.Start}-{range.End} for {artifact.RelativePath}.");
+                        }
+                    }
+                    finally
+                    {
+                        ArrayPool<byte>.Shared.Return(buffer);
+                    }
+                }
+                catch
+                {
+                    segmentCts.Cancel();
+                    throw;
+                }
+            });
+
+            await Task.WhenAll(segmentTasks);
+            return true;
+        }
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested &&
+            exception is HttpRequestException or IOException or InvalidDataException or OperationCanceledException)
+        {
+            TryDeleteFile(temporaryPath);
+            progress(0, InstallationStage.Downloading);
+            return false;
+        }
+        finally
+        {
+            foreach (var lease in extraLeases)
+            {
+                lease.Dispose();
+            }
+        }
+    }
+
+    private async Task<HttpResponseMessage> SendArtifactRequestAsync(
+        HttpRequestMessage request, ConcurrentQueue<Action<bool?>> mirrorTransfers, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        }
+        finally
+        {
+            if (request.Options.TryGetValue(SakanaNetworkHandler.FinishMirrorTransferOptionKey, out var finish))
+            {
+                mirrorTransfers.Enqueue(finish);
+            }
+        }
+    }
+
+    private static void FinishMirrorTransfers(ConcurrentQueue<Action<bool?>> transfers, bool? result)
+    {
+        while (transfers.TryDequeue(out var finish))
+        {
+            finish(result);
+            // A segmented artifact is one logical failure, regardless of the number of mirror requests.
+            if (result == false) result = null;
+        }
+    }
+
+    private static HttpRequestMessage CreateArtifactRequest(
+        string url, InstallArtifact artifact, bool bypassMirror, RangeHeaderValue? range = null)
+    {
+        var request = new HttpRequestMessage(HttpMethod.Get, url);
+        request.Options.Set(SakanaNetworkHandler.BypassMirrorOptionKey, bypassMirror);
+        request.Options.Set(SakanaNetworkHandler.TrackMirrorTransferOptionKey, true);
+        if (artifact.AllowedHosts is not null)
+        {
+            request.Options.Set(SakanaNetworkHandler.AllowedRedirectHostsOptionKey, artifact.AllowedHosts);
+        }
+
+        if (range is not null)
+        {
+            request.Headers.Range = range;
+            request.Headers.AcceptEncoding.ParseAdd("identity");
+        }
+
+        return request;
+    }
+
+    private static bool MatchesRange(HttpResponseMessage response, long start, long end, long fullLength)
+    {
+        var headers = response.Content.Headers;
+        return headers.ContentRange is { } range &&
+               range.Unit.Equals("bytes", StringComparison.OrdinalIgnoreCase) &&
+               range.From == start && range.To == end && range.Length == fullLength &&
+               (headers.ContentLength is null || headers.ContentLength == end - start + 1) &&
+               headers.ContentEncoding.All(encoding => encoding.Equals("identity", StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static async ValueTask<int> ReadWithIdleTimeoutAsync(Stream stream, Memory<byte> buffer, CancellationToken cancellationToken)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(ReadIdleTimeout);
+        try
+        {
+            return await stream.ReadAsync(buffer, timeout.Token);
+        }
+        catch (OperationCanceledException exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new IOException("The download stopped receiving data.", exception);
+        }
+    }
+
+    private static void TryDeleteFile(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+        catch
+        {
+        }
+    }
+
     private static async Task<bool> HasValidHashesAsync(string filePath, InstallArtifact artifact, CancellationToken cancellationToken)
     {
-        if (!string.IsNullOrWhiteSpace(artifact.Sha1))
+        var needSha1 = !string.IsNullOrWhiteSpace(artifact.Sha1);
+        var needSha512 = !string.IsNullOrWhiteSpace(artifact.Sha512);
+        if (!needSha1 && !needSha512)
         {
-            await using var file = File.OpenRead(filePath);
-            var hash = await SHA1.HashDataAsync(file, cancellationToken);
-            if (!Convert.ToHexString(hash).Equals(artifact.Sha1, StringComparison.OrdinalIgnoreCase))
+            return true;
+        }
+
+        await LocalHashGate.WaitAsync(cancellationToken);
+        try
+        {
+            using var sha1 = needSha1 ? IncrementalHash.CreateHash(HashAlgorithmName.SHA1) : null;
+            using var sha512 = needSha512 ? IncrementalHash.CreateHash(HashAlgorithmName.SHA512) : null;
+            var buffer = ArrayPool<byte>.Shared.Rent(64 * 1024);
+            try
+            {
+                await using var file = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, 64 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
+                while (true)
+                {
+                    var read = await file.ReadAsync(buffer.AsMemory(0, 64 * 1024), cancellationToken);
+                    if (read == 0) break;
+                    sha1?.AppendData(buffer, 0, read);
+                    sha512?.AppendData(buffer, 0, read);
+                }
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(buffer);
+            }
+
+            if (sha1 is not null &&
+                !Convert.ToHexString(sha1.GetHashAndReset()).Equals(artifact.Sha1, StringComparison.OrdinalIgnoreCase))
             {
                 return false;
             }
-        }
 
-        if (!string.IsNullOrWhiteSpace(artifact.Sha512))
-        {
-            await using var file = File.OpenRead(filePath);
-            var hash = await SHA512.HashDataAsync(file, cancellationToken);
-            if (!Convert.ToHexString(hash).Equals(artifact.Sha512, StringComparison.OrdinalIgnoreCase))
+            if (sha512 is not null &&
+                !Convert.ToHexString(sha512.GetHashAndReset()).Equals(artifact.Sha512, StringComparison.OrdinalIgnoreCase))
             {
                 return false;
             }
-        }
 
-        return true;
+            return true;
+        }
+        finally
+        {
+            LocalHashGate.Release();
+        }
     }
 
     private static string GetSafeTargetPath(string rootDirectory, string relativePath)

@@ -1,98 +1,88 @@
 # Architecture
 
-## Guiding decision
+## Guiding Decision
 
-Build Sakana as a **modular monolith**: one WinUI 3 desktop process with clear project boundaries. Keep the launcher engine as .NET libraries in the app process initially. Minecraft itself runs as a child process. Add another Sakana process only if updater isolation or a concrete reliability need justifies IPC.
+Sakana is built as a **modular monolith**: a single WinUI 3 desktop process (`Sakana_Launcher.exe`) with clean layered project boundaries. Minecraft Java Edition runs as an isolated child process managed by the launcher.
 
-WinUI 3 is Microsoft's native XAML UI framework for new Windows desktop apps. It is delivered through the Windows App SDK and supports C# desktop applications. The product may set its own minimum OS to Windows 11 even though the framework's broader compatibility range is wider. See [WinUI 3](https://learn.microsoft.com/en-us/windows/apps/winui).
+WinUI 3 (Windows App SDK 2.7.0) on .NET 10 provides native Windows 11 presentation and performance while keeping the launcher engine decoupled in platform-neutral C# libraries.
 
-## Dependency direction
+## Dependency Direction
 
 ```mermaid
 flowchart TD
-    UI[ Sakana.App\nWinUI 3 / XAML / ViewModels ] --> APP[Sakana.Application\nUse cases / ports]
-    APP --> DOMAIN[Sakana.Domain\nEntities / rules]
-    INFRA[Sakana.Infrastructure\nSQLite / HTTP / files / credentials] -. implements ports .-> APP
-    MC[Sakana.Minecraft\nMojang + loader metadata / install] -. implements ports .-> APP
-    HOST[Composition root] --> UI
+    UI["Sakana.App\nWinUI 3 / XAML / ViewModels / i18n / Fonts / Velopack"] --> APP["Sakana.Application\nUse cases / Collaborators / 3D Skin Renderer"]
+    APP --> DOMAIN["Sakana.Domain\nEntities / Records / Invariants"]
+    INFRA["Sakana.Infrastructure\nSQLite / DPAPI Vault / Logging"] -. implements ports .-> APP
+    MC["Sakana.Minecraft\nMojang / Loaders / Modrinth / Downloader / Process"] -. implements ports .-> APP
+    HOST["Composition Root (App.xaml.cs)"] --> UI
     HOST --> INFRA
     HOST --> MC
 ```
 
-The UI calls application use cases. It never opens SQLite, writes launcher files, constructs a game command line, or starts a process directly. Infrastructure and Minecraft adapters implement interfaces owned by the application layer. The composition root wires them at startup.
+The UI interacts with application services and ViewModels without touching SQLite, constructing raw JVM command lines, or spawning game processes directly.
 
-## Solution layout
+## Solution Layout
 
 ```text
 sakana-launcher/
 ├── Sakana.slnx
+├── Directory.Build.props       # Single source of truth for CalVer (26.1.1) & GPL-3.0-or-later
+├── global.json                 # Pinned .NET 10 SDK
+├── .config/dotnet-tools.json   # Repo-local Velopack CLI (vpk 1.2.161)
+├── scripts/
+│   └── package-release.ps1     # Reproducible Setup.exe + Portable ZIP packager
+├── .github/workflows/
+│   └── release.yml             # Tag/manual CI build + Sigstore provenance attestations
 ├── src/
-│   ├── Sakana.App/             # WinUI window, pages, controls, ViewModels, themes
-│   ├── Sakana.Application/     # use cases, ports, validation, UI-facing result models
-│   ├── Sakana.Domain/          # instance/account/job entities and invariants
-│   ├── Sakana.Minecraft/       # Mojang/Fabric/Quilt/Forge/NeoForge metadata, installation, verification, native extraction
-│   └── Sakana.Infrastructure/  # SQLite, filesystem, HTTP, credential vault, logging
+│   ├── Sakana.App/             # WinUI 3 shell, pages, ViewModels, i18n, Noto CJK fonts, Velopack
+│   ├── Sakana.Application/     # LauncherService + extracted collaborators, 3D skin renderer, update checker
+│   ├── Sakana.Domain/          # Immutable records, settings, instance/content/account models
+│   ├── Sakana.Minecraft/       # Mojang/Fabric/Quilt/Forge/NeoForge adapters, Modrinth, parallel downloader
+│   └── Sakana.Infrastructure/  # SQLite WAL store, Windows Credential Manager + DPAPI vault, redacting logger
 ├── tests/
-│   ├── Sakana.Domain.Tests/
-│   ├── Sakana.Application.Tests/
-│   └── Sakana.Minecraft.Tests/
+│   └── Sakana.Tests/           # Self-contained unit & integration test suite (64+ checks)
 └── docs/
 ```
 
-The current scaffold pins .NET SDK 10.0.404 and Windows App SDK 2.7.0. These are stable versions available when the foundation was created; update them through deliberate servicing rather than floating package references.
+## Refactored Core Collaborators (`Sakana.Application`)
 
-Do not split every feature into a separate project yet. Add a Modrinth/provider adapter or a separate updater project when a real feature requires it, rather than creating a plugin system in advance.
+To keep the core orchestration maintainable and testable, `LauncherService` delegates focused domains to cohesive collaborators:
 
-## Main application ports
+- `ExternalArchiveAnalyzer`: multi-format archive inspection (`.mrpack`, CurseForge `manifest.json`, MultiMC/Prism, generic modpack ZIP inference, `.sakanapack`, `.minecraft` / PCL2 / HMCL).
+- `DownloadTaskRegistry`: active/completed download task state transitions and listener notifications.
+- `InstanceLogBufferManager`: per-instance buffered JSONL game console logging and safe file handle lifecycle.
+- `InstanceLaunchSettingsValidator`: JVM argument, memory, window, and hook validation.
+- `LocalStorageMaintenanceService`: disk usage breakdown and safe cache / `.part` / old-log cleanup.
+- `MinecraftSkin3DRenderer`: pure-C# nearest-neighbor Z-buffered 3D skin, cape, and two-sided elytra software rasterizer.
+- `GitHubReleaseUpdateChecker`: fallback GitHub Releases API checker supporting SemVer and CalVer (`26.1.1`).
 
-- `IInstanceRepository`: create, list, update, and remove instance metadata.
-- `IVersionCatalog`: list available releases and resolve version metadata.
-- `IInstallInstance`: plan and run an installation for an instance.
-- `IDownloadQueue`: enqueue, observe, cancel, and retry download jobs.
-- `IJavaRuntimeService`: detect compatible runtimes and prepare a runtime when required.
-- `IAccountSessionService`: sign in, refresh, select, and sign out an account.
-- `IMinecraftLaunchPlanner`: validate installed files and build a launch plan from Mojang arguments and an authenticated session.
-- `ILaunchGame`: start the child process, stream output/state, and record history.
-- `ISettingsRepository`: load and persist user settings.
+## Core Workflows
 
-Long-running calls accept `CancellationToken` and report typed progress. ViewModels translate results into UI state; exceptions are converted at the application boundary into actionable errors with a diagnostic reference.
+### Install & Verify an Instance
 
-## Core workflows
+`Create profile → resolve Mojang + loader metadata → bounded parallel download (in-flight SHA-1/SHA-512 via IncrementalHash + ArrayPool) → verify & atomically commit → extract Windows natives → run Forge/NeoForge installer (BelowNormal priority) when needed → ensure version-matched Java runtime → mark installed`
 
-### Install an instance
+- `ParallelArtifactDownloader` uses bounded `Parallel.ForEachAsync` plus an independent low-concurrency local hash gate (2–4 threads) to keep CPU usage and fan noise low during large modpack downloads.
+- `SakanaNetworkHandler` supports Automatic latency selection (Official vs BMCLAPI mirror) with a circuit breaker and encrypted HTTP/SOCKS5/System proxy routing.
+- **Repair** forces full hash validation of game libraries, assets, and Java runtime components without modifying saves or configs.
 
-`Create instance → resolve Minecraft and selected loader metadata → download to .part files → verify sizes/hashes → atomically place shared or instance files → extract Windows natives → install the version-matched Java runtime → mark the instance installed`
+### Launch a Game
 
-The installer persists instance state and error, not a durable per-file queue. It writes partial files as `.part`, verifies new downloads against Mojang and loader metadata, uses bounded concurrency, retries transient failures, and reuses official content-addressed assets. Fabric and Quilt profiles are stored with their instance and composed with Mojang metadata. Forge and NeoForge use their official installer jars to generate the loader profile and patched client jar inside the instance, then Sakana verifies and uses the generated libraries and arguments for launch. Java selection checks a configured executable, detects a compatible system Java, then reuses or downloads the version-matched Mojang runtime as needed. A canceled or interrupted install can be retried; automatic per-file resume is a later task. Forge and NeoForge still need end-to-end launch verification on the target Windows machine.
+`Select instance & verified Microsoft session → build Mojang/loader launch plan (with UTF-8 console flags & file:/// Log4j URI) → start javaw/java → decode UTF-8/GBK console streams losslessly & redact secrets → monitor exit code & update playtime/history → trigger crash diagnosis on non-zero exit`
 
-Routine installs reuse an existing Mojang asset when its content-addressed filename and declared size match; Sakana hashes every newly downloaded asset. **Repair** forces full hash checks of existing Mojang game and Java runtime artifacts. Modrinth pack files continue to be checked against their declared hashes.
-
-### Launch a game
-
-`Select instance/account → validate files and runtime → create launch arguments → start javaw/java → stream stdout/stderr → update process state/history`
-
-The application layer can create a launch plan from an authenticated session and start the Java child process. Global launch settings provide defaults and each instance can opt into overrides. The launch plan carries memory, Java arguments, environment variables, window dimensions, and fullscreen state to the process adapter. The adapter passes each argument separately, streams stdout/stderr, redacts the access token from captured output, supports stopping the process tree, and reports the exit code. It prevents two launches for the same instance. Accounts and Library expose device-code sign-in and launch/stop controls; Home displays recent launch history and active process state; the dedicated Logs page filters output by instance and retains the latest 16 MiB of console output per instance. The login application identifier is managed internally and is not shown in the UI. Keep command construction and Java argument rules out of the ViewModel. The launcher owns the Java child-process lifecycle but does not take ownership of the game window.
-
-## Data and files
-
-Use one Sakana-owned root independent of Prism:
+## Data Layout
 
 ```text
-%LOCALAPPDATA%\Sakana\
+%LOCALAPPDATA%\Sakana\   (relocatable via Settings > Local Data)
 ├── Sakana.db
+├── ui-preferences.json
 ├── instances\<instance-name>\
+│   ├── instance.json
 │   ├── game\
-│   │   ├── versions\
-│   │   ├── libraries\
-│   │   ├── mods\
-│   │   ├── resourcepacks\
-│   │   ├── shaderpacks\
-│   │   ├── screenshots\
-│   │   └── logs\
+│   │   ├── versions\  libraries\  mods\  resourcepacks\  shaderpacks\  saves\  screenshots\  logs\
 │   ├── loader\
 │   └── logs\game-console.jsonl
 ├── shared\assets\
-├── shared\libraries\       # legacy installs and migration fallback
 ├── runtimes\
 ├── downloads\
 ├── cache\
@@ -100,24 +90,19 @@ Use one Sakana-owned root independent of Prism:
 └── backups\
 ```
 
-For an existing Aurora installation, the app continues using `%LOCALAPPDATA%\Aurora\Aurora.db` and its adjacent data folders. New installs use the Sakana path above; no files are moved during the name change.
+## Security & Secret Handling
 
-SQLite currently stores instance profiles, installation state/error, global launch settings, instance overrides, theme, and launch history (instance/version, start/end time, and exit code). Account metadata and durable per-file job state are future work. Each game's version jars, libraries, mods, configs, resource packs, shaders, screenshots, and worlds live in its own `instances\<instance-name>\game` directory; the instance ID remains the database key. Existing ID-named directories are renamed to the saved instance name during startup, and renaming an instance also renames its folder. Mojang's immutable content-addressed asset cache and managed Java runtimes remain shared to avoid duplicating large resources. Old version jars, native files, and only the libraries needed by that instance are copied from the previous layout on first launch; old files are kept as a recovery copy and remain a fallback if a legacy library is missing. JSON is used for official Minecraft metadata, console log entries, and export/import manifests, not as a second writable source of truth.
+- Primary sign-in uses Microsoft Public Client **OAuth 2.0 Authorization Code + PKCE (S256)** via the system browser and local loopback listener, with **Device Code Flow** as fallback.
+- Refresh tokens and optional proxy credentials are protected via **Windows Credential Manager KEK + DPAPI (`CurrentUser`) + owner-only NTFS ACL**.
+- Access tokens remain in memory only; `SensitiveDataRedactor` strips JWTs, Bearer tokens, Xbox/XSTS tokens, and proxy credentials from all logs and copied diagnostics.
 
-Database upgrades use explicit migrations. Startup recovery marks interrupted installs as failed and offers them for retry; a later retry removes any leftover `.part` file before downloading that artifact again. Automatic orphan-file cleanup and per-file resume are still planned.
+## Localization & Typography (`Sakana.App`)
 
-## Account and secret handling
+- `AppLocalizationCatalog` + `AppLocalizationTables` + `AppLanguageService` provide restart-free localization for **Follow System** plus 6 languages (`zh-CN`, `zh-TW`, `en-US`, `ja-JP`, `ko-KR`, `uk-UA`), traversing both the WinUI logical tree (reaching collapsed subpanels, flyouts, and ComboBoxes) and visual tree (including recycled `ItemsRepeater` templates).
+- `AppFontService` bundles SIL OFL 1.1 Noto Sans/Serif CJK static OTFs + Noto Sans/Serif/Inter/IBM Plex Sans variable TTFs (44.18 MB total) while preserving monospace log fonts and Windows 11 system font as the default.
 
-Game launch requires a live Microsoft account session that passes Xbox/XSTS and Minecraft Java ownership/profile checks; there is no offline or cracked launch mode. Keep account display metadata in memory and access tokens in memory only. The Microsoft refresh credential is protected for the current Windows user with DPAPI and removed on sign-out; the public login application identifier is managed internally and is not stored in SQLite. Redact token values from diagnostics. The account implementation is an adapter so the UI and launch flow do not depend on provider-specific token details.
+## Packaging & Zero-Dependency Deployment
 
-## Packaging decision
-
-Keep packaging separate from the app architecture. For the first Windows prototype, use the WinUI 3 packaged project path so install/uninstall and identity behavior are exercised early. Before public distribution, choose the actual channel (Store, direct download, or both) and then choose MSIX, packaged-with-external-location, or unpackaged accordingly. Microsoft documents these as separate packaging, distribution, and Windows App SDK runtime decisions; unpackaged apps have additional runtime deployment/bootstrap requirements. See [Package and deploy Windows apps](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/) and [Windows App SDK deployment overview](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/deploy-overview).
-
-## Observability and recovery
-
-- Structured rolling logs with a user-visible “Open logs” action.
-- Job IDs in errors so support reports can point to the relevant log span.
-- Explicit install states: `Queued → Resolving → Downloading → Verifying → Committing → Ready`, with `Failed` and `Canceled` terminal/retry states.
-- Startup recovery marks interrupted profile installs so the user can retry them.
-- Never include secrets, full auth responses, or unnecessary personal data in logs.
+- Release builds disable IL trimming (`PublishTrimmed=False`, preserving full reflection safety for `System.Text.Json` and WinRT projections) while keeping `PublishReadyToRun=True` for fast startup.
+- Unpackaged Release builds enable both `SelfContained=true` (.NET 10 runtime) and `WindowsAppSDKSelfContained=true` (Windows App SDK 2.7 side-by-side). PE import verification confirms zero static imports of `vcruntime140.dll`, `msvcp140.dll`, or `WebView2`.
+- `scripts/package-release.ps1` uses repo-local Velopack (`vpk 1.2.161`) to output both the single-file installer (`Sakana_Launcher_<ver>_<arch>_Setup.exe`) and Portable ZIP (`Sakana_Launcher_<ver>_win-<arch>.zip`), plus the GitHub Releases update feed (`releases.win.json` / `.nupkg`).

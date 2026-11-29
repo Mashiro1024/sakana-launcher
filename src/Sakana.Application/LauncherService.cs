@@ -4,7 +4,7 @@ using System.Text.Json;
 
 namespace Sakana.Application;
 
-public sealed class LauncherService(
+public sealed partial class LauncherService(
     ILauncherStore store,
     IMinecraftVersionCatalog versionCatalog,
     IFabricLoaderCatalog fabricLoaderCatalog,
@@ -23,20 +23,25 @@ public sealed class LauncherService(
     IMinecraftLaunchPlanner launchPlanner,
     IMinecraftProcessRunner processRunner,
     ISakanaLogger logger,
-    DownloadConcurrencyOptions? downloadConcurrencyOptions = null) : ILauncherService
+    DownloadConcurrencyOptions? downloadConcurrencyOptions = null,
+    NetworkRuntimeOptions? networkRuntimeOptions = null,
+    IProxyCredentialStore? proxyCredentialStore = null) : ILauncherService
 {
-    private const int MaxRecentGameOutputLines = 500;
-    private const int MinimumMemoryLimitMb = 256;
-    private const int MaximumMemoryLimitMb = 65536;
+    private const int MinimumMemoryLimitMb = InstanceLaunchSettingsValidator.MinimumMemoryLimitMb;
+    private const int MaximumMemoryLimitMb = InstanceLaunchSettingsValidator.MaximumMemoryLimitMb;
+    private readonly object _storageActivityLock = new();
+    private bool _changingDataDirectory;
     private readonly ConcurrentDictionary<Guid, CancellationTokenSource> _activeInstalls = new();
+    private readonly DownloadTaskRegistry _downloadTaskRegistry = new();
     private readonly ConcurrentDictionary<Guid, string> _instanceDirectoryNames = new();
     private readonly ConcurrentDictionary<Guid, byte> _launchReservations = new();
     private readonly ConcurrentDictionary<Guid, byte> _contentReservations = new();
     private readonly ConcurrentDictionary<Guid, byte> _deletingProfiles = new();
     private readonly ConcurrentDictionary<Guid, IMinecraftGameProcess> _activeLaunches = new();
-    private readonly ConcurrentQueue<MinecraftGameProcessOutput> _recentGameOutput = new();
-    private readonly ConcurrentDictionary<Guid, SemaphoreSlim> _gameOutputLogLocks = new();
-    private int _recentGameOutputCount;
+    private InstanceLogBufferManager? _logBufferManager;
+
+    private InstanceLogBufferManager LogBuffer =>
+        LazyInitializer.EnsureInitialized(ref _logBufferManager, () => new InstanceLogBufferManager(GetInstanceGameOutputLogPath, id => _activeLaunches.ContainsKey(id)))!;
 
     public string DataDirectory => store.DataDirectory;
 
@@ -46,10 +51,17 @@ public sealed class LauncherService(
 
     public event Action<MinecraftGameProcessOutput>? GameOutputReceived;
 
+    public event Action<LauncherDownloadTask>? DownloadTaskChanged
+    {
+        add => _downloadTaskRegistry.TaskChanged += value;
+        remove => _downloadTaskRegistry.TaskChanged -= value;
+    }
+
     public async Task InitializeAsync(CancellationToken cancellationToken = default)
     {
         await store.InitializeAsync(cancellationToken);
         await store.RecoverInterruptedInstallationsAsync(cancellationToken);
+        await MigrateAndLoadProxyCredentialsAsync(cancellationToken);
         var profiles = await store.ListProfilesAsync(cancellationToken);
         var duplicateDirectoryNames = profiles
             .GroupBy(profile => profile.Name, StringComparer.OrdinalIgnoreCase)
@@ -73,6 +85,7 @@ public sealed class LauncherService(
             }
 
             _instanceDirectoryNames[profile.Id] = directoryName;
+            WriteInstanceMetadataSidecar(profile, directoryName);
         }
 
         SchedulePendingInstanceCleanup();
@@ -83,8 +96,7 @@ public sealed class LauncherService(
 
     public async Task SaveThemeAsync(ThemePreference theme, CancellationToken cancellationToken = default)
     {
-        var settings = await store.GetSettingsAsync(cancellationToken);
-        await store.SaveSettingsAsync(settings with { Theme = theme }, cancellationToken);
+        await store.UpdateSettingsAsync(settings => settings with { Theme = theme }, cancellationToken);
     }
 
     public async Task SaveMaxConcurrentDownloadsAsync(int maxConcurrentDownloads, CancellationToken cancellationToken = default)
@@ -94,8 +106,7 @@ public sealed class LauncherService(
             throw new ArgumentOutOfRangeException(nameof(maxConcurrentDownloads), "下载并发数必须在 1 到 256 之间。");
         }
 
-        var settings = await store.GetSettingsAsync(cancellationToken);
-        await store.SaveSettingsAsync(settings with { MaxConcurrentDownloads = maxConcurrentDownloads }, cancellationToken);
+        await store.UpdateSettingsAsync(settings => settings with { MaxConcurrentDownloads = maxConcurrentDownloads }, cancellationToken);
         if (downloadConcurrencyOptions is not null)
         {
             downloadConcurrencyOptions.MaxConcurrentDownloads = maxConcurrentDownloads;
@@ -115,9 +126,18 @@ public sealed class LauncherService(
             environmentVariables,
             settings.Fullscreen,
             settings.WindowWidth,
-            settings.WindowHeight);
+            settings.WindowHeight,
+            PreLaunchCommand: settings.PreLaunchCommand ?? string.Empty,
+            PostExitCommand: settings.PostExitCommand ?? string.Empty);
         ValidateLaunchSettings(validationSettings);
-        await store.SaveGlobalLaunchSettingsAsync(settings with { JavaExecutablePath = NormalizeJavaPath(settings.JavaExecutablePath) }, cancellationToken);
+        await store.SaveGlobalLaunchSettingsAsync(
+            settings with
+            {
+                JavaExecutablePath = NormalizeJavaPath(settings.JavaExecutablePath),
+                PreLaunchCommand = (settings.PreLaunchCommand ?? string.Empty).Trim(),
+                PostExitCommand = (settings.PostExitCommand ?? string.Empty).Trim()
+            },
+            cancellationToken);
     }
 
     public async Task SaveLibraryViewPresetsAsync(
@@ -154,18 +174,111 @@ public sealed class LauncherService(
             normalized.Add(preset with { Name = preset.Name.Trim(), SearchQuery = preset.SearchQuery?.Trim() ?? string.Empty });
         }
 
-        var settings = await store.GetSettingsAsync(cancellationToken);
-        await store.SaveSettingsAsync(settings with { LibraryViewPresets = normalized }, cancellationToken);
+        await store.UpdateSettingsAsync(settings => settings with { LibraryViewPresets = normalized }, cancellationToken);
     }
 
     public Task<IReadOnlyList<JavaInstallation>> DetectJavaInstallationsAsync(CancellationToken cancellationToken = default) =>
         javaRuntimeCatalog.DetectInstalledJavaAsync(cancellationToken);
 
-    public Task<JavaInstallation> InstallJavaRuntimeAsync(
+    public async Task<JavaInstallation> InstallJavaRuntimeAsync(
         int majorVersion,
         IProgress<InstallationProgress>? progress = null,
-        CancellationToken cancellationToken = default) =>
-        javaRuntimeCatalog.InstallManagedRuntimeAsync(majorVersion, progress, cancellationToken);
+        CancellationToken cancellationToken = default)
+    {
+        var taskId = Guid.NewGuid();
+        var startedAt = DateTimeOffset.UtcNow;
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        RegisterDownloadTask(taskId, linkedCts);
+        UpsertDownloadTask(new LauncherDownloadTask(
+            taskId,
+            ProfileId: null,
+            LauncherDownloadTaskKind.JavaRuntime,
+            $"Java {majorVersion} 官方运行时",
+            "Mojang 托管 Java 运行时",
+            LauncherDownloadTaskState.Running,
+            0,
+            "正在获取清单…",
+            null,
+            null,
+            startedAt,
+            CanCancel: true));
+
+        var wrappedProgress = new Progress<InstallationProgress>(update =>
+        {
+            progress?.Report(update);
+            var stageLabel = update.Stage == InstallationStage.Verifying ? "正在校验文件" : "正在下载运行时";
+            UpsertDownloadTask(new LauncherDownloadTask(
+                taskId,
+                ProfileId: null,
+                LauncherDownloadTaskKind.JavaRuntime,
+                $"Java {majorVersion} 官方运行时",
+                $"{update.FilesCompleted}/{update.FilesTotal} 个文件",
+                LauncherDownloadTaskState.Running,
+                update.PercentComplete,
+                stageLabel,
+                update.CurrentFile,
+                null,
+                startedAt,
+                CanCancel: true));
+        });
+
+        try
+        {
+            var result = await javaRuntimeCatalog.InstallManagedRuntimeAsync(majorVersion, wrappedProgress, linkedCts.Token);
+            UpsertDownloadTask(new LauncherDownloadTask(
+                taskId,
+                ProfileId: null,
+                LauncherDownloadTaskKind.JavaRuntime,
+                $"Java {majorVersion} 官方运行时",
+                $"已安装 · {result.Version}",
+                LauncherDownloadTaskState.Completed,
+                100,
+                "安装完成",
+                null,
+                null,
+                startedAt,
+                DateTimeOffset.UtcNow));
+            return result;
+        }
+        catch (OperationCanceledException)
+        {
+            UpsertDownloadTask(new LauncherDownloadTask(
+                taskId,
+                ProfileId: null,
+                LauncherDownloadTaskKind.JavaRuntime,
+                $"Java {majorVersion} 官方运行时",
+                "下载已取消",
+                LauncherDownloadTaskState.Cancelled,
+                0,
+                "已取消",
+                null,
+                null,
+                startedAt,
+                DateTimeOffset.UtcNow));
+            throw;
+        }
+        catch (Exception exception)
+        {
+            UpsertDownloadTask(new LauncherDownloadTask(
+                taskId,
+                ProfileId: null,
+                LauncherDownloadTaskKind.JavaRuntime,
+                $"Java {majorVersion} 官方运行时",
+                "下载失败",
+                LauncherDownloadTaskState.Failed,
+                0,
+                "安装失败",
+                null,
+                exception.Message,
+                startedAt,
+                DateTimeOffset.UtcNow));
+            throw;
+        }
+        finally
+        {
+            _downloadTaskRegistry.UnregisterCancellation(taskId);
+        }
+    }
 
     public Task<IReadOnlyList<InstanceProfile>> ListProfilesAsync(CancellationToken cancellationToken = default) =>
         store.ListProfilesAsync(cancellationToken);
@@ -174,8 +287,10 @@ public sealed class LauncherService(
         Guid profileId,
         string name,
         IProgress<InstanceCopyProgress>? progress = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        InstanceCopyOptions? options = null)
     {
+        var copyOptions = options ?? InstanceCopyOptions.All;
         ArgumentNullException.ThrowIfNull(name);
         var normalizedName = InstanceDirectoryName.Validate(NormalizeRequired(name, "Profile name", 64));
         var sourceProfile = await store.GetProfileAsync(profileId, cancellationToken)
@@ -209,7 +324,7 @@ public sealed class LauncherService(
             {
                 progress?.Report(new InstanceCopyProgress("正在扫描实例文件…", 0, 0, 0, 0));
                 (directories, files) = await Task.Run(
-                    () => CollectInstanceFilesForCopy(sourceDirectory, destinationDirectory, cancellationToken),
+                    () => CollectInstanceFilesForCopy(sourceDirectory, destinationDirectory, copyOptions, cancellationToken),
                     cancellationToken);
             }
 
@@ -350,44 +465,110 @@ public sealed class LauncherService(
             throw new ArgumentException("实例名称必须为 1–64 个字符，且不能包含控制字符。", nameof(name));
         }
 
-        var profile = await store.GetProfileAsync(profileId, cancellationToken)
-            ?? throw new KeyNotFoundException("The selected instance profile no longer exists.");
-        await EnsureUniqueProfileNameAsync(normalizedName, profileId, cancellationToken);
-        if (profile.State == InstanceProfileState.Installing || _activeInstalls.ContainsKey(profileId) ||
-            _contentReservations.ContainsKey(profileId) || _launchReservations.ContainsKey(profileId) ||
-            _deletingProfiles.ContainsKey(profileId) ||
-            (_activeLaunches.TryGetValue(profileId, out var activeProcess) && !activeProcess.HasExited))
+        if (!TryReserveStorageActivity(() => _contentReservations.TryAdd(profileId, 0)))
         {
-            throw new InvalidOperationException("请等待实例安装或游戏进程结束后再重命名。");
+            throw new InvalidOperationException("请等待当前实例操作结束后再重命名。");
         }
 
-        if (string.Equals(profile.Name, normalizedName, StringComparison.Ordinal))
-        {
-            return profile;
-        }
-
-        var currentDirectoryName = _instanceDirectoryNames.GetValueOrDefault(profileId, InstanceDirectoryName.ForProfile(profile));
-        var movedDirectory = MoveInstanceDirectoryForRename(profileId, currentDirectoryName, normalizedName);
-        bool renamed;
         try
         {
-            renamed = await store.TryRenameProfileAsync(profileId, normalizedName, cancellationToken);
+            var profile = await store.GetProfileAsync(profileId, cancellationToken)
+                ?? throw new KeyNotFoundException("The selected instance profile no longer exists.");
+            await EnsureUniqueProfileNameAsync(normalizedName, profileId, cancellationToken);
+            if (profile.State == InstanceProfileState.Installing || _activeInstalls.ContainsKey(profileId) ||
+                _launchReservations.ContainsKey(profileId) ||
+                _deletingProfiles.ContainsKey(profileId) ||
+                (_activeLaunches.TryGetValue(profileId, out var activeProcess) && !activeProcess.HasExited))
+            {
+                throw new InvalidOperationException("请等待实例安装或游戏进程结束后再重命名。");
+            }
+
+            if (string.Equals(profile.Name, normalizedName, StringComparison.Ordinal))
+            {
+                return profile;
+            }
+
+            var currentDirectoryName = _instanceDirectoryNames.GetValueOrDefault(profileId, InstanceDirectoryName.ForProfile(profile));
+            await FlushAndCloseInstanceLogWriterAsync(profileId, CancellationToken.None);
+            var movedDirectory = MoveInstanceDirectoryForRename(profileId, currentDirectoryName, normalizedName);
+            var movedBackups = TryMoveWorldBackupsForRename(currentDirectoryName, normalizedName);
+            bool renamed;
+            try
+            {
+                renamed = await store.TryRenameProfileAsync(profileId, normalizedName, cancellationToken);
+            }
+            catch
+            {
+                RollBackWorldBackupsRename(movedBackups);
+                RollBackInstanceDirectoryRename(movedDirectory);
+                throw;
+            }
+
+            if (!renamed)
+            {
+                RollBackWorldBackupsRename(movedBackups);
+                RollBackInstanceDirectoryRename(movedDirectory);
+                throw new InvalidOperationException($"已经有一个名为“{normalizedName}”的实例。");
+            }
+
+            _instanceDirectoryNames[profileId] = normalizedName;
+            var updated = await store.GetProfileAsync(profileId, cancellationToken)
+                ?? throw new KeyNotFoundException("The selected instance profile no longer exists.");
+            WriteInstanceMetadataSidecar(updated, normalizedName);
+            return updated;
+        }
+        finally
+        {
+            _contentReservations.TryRemove(profileId, out _);
+        }
+    }
+
+    private (string Source, string Target)? TryMoveWorldBackupsForRename(string oldDirectoryName, string newDirectoryName)
+    {
+        try
+        {
+            var backupsRoot = Path.GetFullPath(Path.Combine(store.DataDirectory, "backups", "worlds"));
+            var source = Path.GetFullPath(Path.Combine(backupsRoot, oldDirectoryName));
+            var target = Path.GetFullPath(Path.Combine(backupsRoot, newDirectoryName));
+            if (!Directory.Exists(source) || string.Equals(source, target, StringComparison.Ordinal))
+            {
+                return null;
+            }
+
+            if (string.Equals(source, target, StringComparison.OrdinalIgnoreCase))
+            {
+                var intermediate = Path.Combine(backupsRoot, $".rename-{Guid.NewGuid():N}");
+                Directory.Move(source, intermediate);
+                Directory.Move(intermediate, target);
+                return (source, target);
+            }
+
+            if (!Directory.Exists(target))
+            {
+                Directory.Move(source, target);
+                return (source, target);
+            }
         }
         catch
         {
-            RollBackInstanceDirectoryRename(movedDirectory);
-            throw;
         }
 
-        if (!renamed)
+        return null;
+    }
+
+    private static void RollBackWorldBackupsRename((string Source, string Target)? moved)
+    {
+        if (moved is null) return;
+        try
         {
-            RollBackInstanceDirectoryRename(movedDirectory);
-            throw new InvalidOperationException($"已经有一个名为“{normalizedName}”的实例。");
+            if (Directory.Exists(moved.Value.Target) && !Directory.Exists(moved.Value.Source))
+            {
+                Directory.Move(moved.Value.Target, moved.Value.Source);
+            }
         }
-
-        _instanceDirectoryNames[profileId] = normalizedName;
-        return await store.GetProfileAsync(profileId, cancellationToken)
-            ?? throw new KeyNotFoundException("The selected instance profile no longer exists.");
+        catch
+        {
+        }
     }
 
     public async Task<InstanceProfile> SetInstanceOrganizationAsync(
@@ -519,7 +700,7 @@ public sealed class LauncherService(
 
     public async Task<bool> DeleteProfileAsync(Guid profileId, CancellationToken cancellationToken = default)
     {
-        if (!_deletingProfiles.TryAdd(profileId, 0))
+        if (!TryReserveStorageActivity(() => _deletingProfiles.TryAdd(profileId, 0)))
         {
             throw new InvalidOperationException("This instance is already being deleted.");
         }
@@ -543,6 +724,7 @@ public sealed class LauncherService(
             }
 
             EnsureSafeInstanceDirectory(instanceRoot, instanceDirectory);
+            await FlushAndCloseInstanceLogWriterAsync(profileId, CancellationToken.None);
             var importedPackPath = ResolveImportedPackPath(profile.CurseForgePackPath ?? profile.ModrinthPackPath);
             var packFileExists = importedPackPath is not null && File.Exists(importedPackPath);
             var instanceDirectoryExists = Directory.Exists(instanceDirectory);
@@ -594,6 +776,24 @@ public sealed class LauncherService(
             }
 
             _instanceDirectoryNames.TryRemove(profileId, out _);
+            LogBuffer.RemoveInstanceState(profileId);
+
+            // Clean up orphaned managed world backups belonging to the deleted instance.
+            try
+            {
+                var deletedDirName = Path.GetFileName(instanceDirectory);
+                var backupsRoot = Path.GetFullPath(Path.Combine(store.DataDirectory, "backups", "worlds"));
+                var worldBackupsDir = Path.GetFullPath(Path.Combine(backupsRoot, deletedDirName));
+                if (worldBackupsDir.StartsWith(backupsRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) &&
+                    Directory.Exists(worldBackupsDir) &&
+                    (File.GetAttributes(worldBackupsDir) & FileAttributes.ReparsePoint) == 0)
+                {
+                    await Task.Run(() => DeleteDirectoryTreeWithoutFollowingLinks(worldBackupsDir), CancellationToken.None);
+                }
+            }
+            catch
+            {
+            }
 
             if (stagedDirectory is null)
             {
@@ -1025,108 +1225,28 @@ public sealed class LauncherService(
                 ExitCode: null))
             .ToArray();
 
-    public IReadOnlyList<MinecraftGameProcessOutput> GetRecentGameOutput(int limit = 250)
-    {
-        if (limit is < 1 or > MaxRecentGameOutputLines)
-        {
-            throw new ArgumentOutOfRangeException(nameof(limit), $"Output page size must be between 1 and {MaxRecentGameOutputLines}.");
-        }
+    public IReadOnlyList<MinecraftGameProcessOutput> GetRecentGameOutput(int limit = 250) =>
+        LogBuffer.GetRecentOutput(limit);
 
-        return _recentGameOutput.ToArray().TakeLast(limit).ToArray();
-    }
-
-    public async Task<IReadOnlyList<MinecraftGameProcessOutput>> ReadInstanceGameOutputLogAsync(
+    public Task<IReadOnlyList<MinecraftGameProcessOutput>> ReadInstanceGameOutputLogAsync(
         Guid instanceId,
         int limit = 5000,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        LogBuffer.ReadLogAsync(instanceId, limit, cancellationToken);
+
+    public Task ClearInstanceGameOutputLogAsync(Guid instanceId, CancellationToken cancellationToken = default)
     {
         if (instanceId == Guid.Empty)
         {
             throw new ArgumentException("An instance ID is required.", nameof(instanceId));
         }
-        if (limit is < 1 or > 20000)
-        {
-            throw new ArgumentOutOfRangeException(nameof(limit), "The log page size must be between 1 and 20,000 lines.");
-        }
 
-        var path = GetInstanceGameOutputLogPath(instanceId);
-        if (!File.Exists(path))
-        {
-            return Array.Empty<MinecraftGameProcessOutput>();
-        }
-
-        var gate = _gameOutputLogLocks.GetOrAdd(instanceId, static _ => new SemaphoreSlim(1, 1));
-        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
-        {
-            if (!File.Exists(path))
-            {
-                return Array.Empty<MinecraftGameProcessOutput>();
-            }
-
-            var tail = new Queue<MinecraftGameProcessOutput>(Math.Min(limit, 2048));
-            using var reader = new StreamReader(new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite));
-            while (await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false) is { } line)
-            {
-                try
-                {
-                    var entry = System.Text.Json.JsonSerializer.Deserialize<MinecraftGameProcessOutput>(line);
-                    if (entry?.InstanceId != instanceId)
-                    {
-                        continue;
-                    }
-
-                    if (tail.Count == limit)
-                    {
-                        tail.Dequeue();
-                    }
-                    tail.Enqueue(entry);
-                }
-                catch (System.Text.Json.JsonException)
-                {
-                    // Ignore a partially written final line and preserve the rest of the log.
-                }
-            }
-
-            return tail.ToArray();
-        }
-        finally
-        {
-            gate.Release();
-        }
-    }
-
-    public async Task ClearInstanceGameOutputLogAsync(Guid instanceId, CancellationToken cancellationToken = default)
-    {
-        if (instanceId == Guid.Empty)
-        {
-            throw new ArgumentException("An instance ID is required.", nameof(instanceId));
-        }
         if (_activeLaunches.ContainsKey(instanceId) || _launchReservations.ContainsKey(instanceId))
         {
             throw new InvalidOperationException("Stop the game before clearing its log.");
         }
 
-        var gate = _gameOutputLogLocks.GetOrAdd(instanceId, static _ => new SemaphoreSlim(1, 1));
-        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
-        {
-            var path = GetInstanceGameOutputLogPath(instanceId);
-            if (File.Exists(path))
-            {
-                File.Delete(path);
-            }
-
-            var previousPath = path + ".previous";
-            if (File.Exists(previousPath))
-            {
-                File.Delete(previousPath);
-            }
-        }
-        finally
-        {
-            gate.Release();
-        }
+        return LogBuffer.ClearLogAsync(instanceId, cancellationToken);
     }
 
     public Task<IReadOnlyList<MinecraftGameVersion>> GetReleaseVersionsAsync(CancellationToken cancellationToken = default) =>
@@ -1293,8 +1413,10 @@ public sealed class LauncherService(
             throw new ProfileNameInUseException(profile.Name);
         }
 
-        _instanceDirectoryNames[profile.Id] = InstanceDirectoryName.ForProfile(profile);
-        Directory.CreateDirectory(Path.Combine(DataDirectory, "instances", InstanceDirectoryName.ForProfile(profile)));
+        var dirName = InstanceDirectoryName.ForProfile(profile);
+        _instanceDirectoryNames[profile.Id] = dirName;
+        Directory.CreateDirectory(Path.Combine(DataDirectory, "instances", dirName));
+        WriteInstanceMetadataSidecar(profile, dirName);
         return profile;
     }
 
@@ -1311,15 +1433,30 @@ public sealed class LauncherService(
         ArgumentException.ThrowIfNullOrWhiteSpace(instanceName);
         ArgumentNullException.ThrowIfNull(selectedOptionalFiles);
         var sourcePath = Path.GetFullPath(archivePath);
-        if (!File.Exists(sourcePath) || !string.Equals(Path.GetExtension(sourcePath), ".mrpack", StringComparison.OrdinalIgnoreCase))
+        var extension = Path.GetExtension(sourcePath);
+        if (!File.Exists(sourcePath) ||
+            (!string.Equals(extension, ".mrpack", StringComparison.OrdinalIgnoreCase) &&
+             !string.Equals(extension, ".zip", StringComparison.OrdinalIgnoreCase)))
         {
-            throw new ArgumentException("Select an existing Modrinth .mrpack file.", nameof(archivePath));
+            throw new ArgumentException("Select an existing Modrinth .mrpack or .zip file.", nameof(archivePath));
         }
 
         const long maxArchiveBytes = 4L * 1024 * 1024 * 1024;
         if (new FileInfo(sourcePath).Length > maxArchiveBytes)
         {
             throw new InvalidDataException("The selected modpack archive exceeds Sakana's 4 GB import limit.");
+        }
+
+        var normalizedName = InstanceDirectoryName.Validate(instanceName.Trim());
+        await EnsureUniqueProfileNameAsync(normalizedName, exceptProfileId: null, cancellationToken: cancellationToken);
+        EnsureInstanceDirectoryAvailable(normalizedName);
+
+        var description = await modrinthModpackService.InspectAsync(sourcePath, cancellationToken);
+        var validOptionalPaths = description.OptionalFiles.Select(file => file.Path).ToHashSet(StringComparer.Ordinal);
+        var selectedPaths = selectedOptionalFiles.Distinct(StringComparer.Ordinal).ToArray();
+        if (selectedPaths.Any(path => !validOptionalPaths.Contains(path)))
+        {
+            throw new InvalidDataException("The selected optional files do not match the imported modpack.");
         }
 
         var importsDirectory = Path.Combine(DataDirectory, "imports");
@@ -1330,17 +1467,15 @@ public sealed class LauncherService(
         var profileCreated = false;
         try
         {
+            var expectedSourceBytes = new FileInfo(sourcePath).Length;
             await CopyFileAtomicallyAsync(sourcePath, storedPath, cancellationToken);
-            var description = await modrinthModpackService.InspectAsync(storedPath, cancellationToken);
-            var validOptionalPaths = description.OptionalFiles.Select(file => file.Path).ToHashSet(StringComparer.Ordinal);
-            var selectedPaths = selectedOptionalFiles.Distinct(StringComparer.Ordinal).ToArray();
-            if (selectedPaths.Any(path => !validOptionalPaths.Contains(path)))
+            if (new FileInfo(storedPath).Length != expectedSourceBytes)
             {
-                throw new InvalidDataException("The selected optional files do not match the imported modpack.");
+                throw new IOException("The copied modpack archive changed size during import. Please try again.");
             }
 
             var profile = await CreateProfileRecordAsync(
-                InstanceDirectoryName.Validate(instanceName.Trim()),
+                normalizedName,
                 description.MinecraftVersion,
                 description.LoaderType,
                 description.LoaderVersion,
@@ -1399,6 +1534,19 @@ public sealed class LauncherService(
         }
 
         var normalizedName = InstanceDirectoryName.Validate(instanceName.Trim());
+        await EnsureUniqueProfileNameAsync(normalizedName, exceptProfileId: null, cancellationToken: cancellationToken);
+        EnsureInstanceDirectoryAvailable(normalizedName);
+
+        var description = await curseForgeModpackService.InspectAsync(sourcePath, cancellationToken);
+        var optionalFiles = description.Files.Where(file => !file.Required)
+            .Select(file => $"{file.ProjectId}:{file.FileId}")
+            .ToHashSet(StringComparer.Ordinal);
+        var selectedFiles = selectedOptionalFiles.Distinct(StringComparer.Ordinal).ToArray();
+        if (selectedFiles.Any(file => !optionalFiles.Contains(file)))
+        {
+            throw new InvalidDataException("所选可选文件与 CurseForge 整合包清单不匹配。");
+        }
+
         var importsDirectory = Path.Combine(DataDirectory, "imports");
         EnsureNotReparsePoint(importsDirectory);
         Directory.CreateDirectory(importsDirectory);
@@ -1408,15 +1556,11 @@ public sealed class LauncherService(
         var profileCreated = false;
         try
         {
+            var expectedSourceBytes = new FileInfo(sourcePath).Length;
             await CopyFileAtomicallyAsync(sourcePath, storedPath, cancellationToken);
-            var description = await curseForgeModpackService.InspectAsync(storedPath, cancellationToken);
-            var optionalFiles = description.Files.Where(file => !file.Required)
-                .Select(file => $"{file.ProjectId}:{file.FileId}")
-                .ToHashSet(StringComparer.Ordinal);
-            var selectedFiles = selectedOptionalFiles.Distinct(StringComparer.Ordinal).ToArray();
-            if (selectedFiles.Any(file => !optionalFiles.Contains(file)))
+            if (new FileInfo(storedPath).Length != expectedSourceBytes)
             {
-                throw new InvalidDataException("所选可选文件与 CurseForge 整合包清单不匹配。");
+                throw new IOException("复制整合包压缩包时文件大小发生变化，请重试。");
             }
 
             var profile = (await CreateProfileRecordAsync(
@@ -1463,402 +1607,65 @@ public sealed class LauncherService(
         CancellationToken cancellationToken = default) =>
         modrinthModCatalog.GetSupportedModpackVersionsAsync(projectId, cancellationToken);
 
-    public Task<string> DownloadModrinthModpackVersionAsync(
-        string versionId,
-        CancellationToken cancellationToken = default) =>
-        modrinthModCatalog.DownloadModpackVersionAsync(versionId, cancellationToken);
-
-    public async Task<IReadOnlyList<MinecraftModFile>> ListLocalModsAsync(
-        Guid profileId,
-        CancellationToken cancellationToken = default)
-    {
-        var profile = await GetInstalledModLoaderProfileForModsAsync(profileId, cancellationToken);
-        return await localModService.ListAsync(InstanceDirectoryName.ForProfile(profile), cancellationToken);
-    }
-
-    public async Task<LocalModImportResult> ImportLocalModsAsync(
-        Guid profileId,
-        IReadOnlyCollection<string> sourcePaths,
-        CancellationToken cancellationToken = default)
-    {
-        var profile = await GetInstalledModLoaderProfileForModsAsync(profileId, cancellationToken);
-        ReserveContentChanges(profileId);
-        try
-        {
-            return await localModService.ImportAsync(InstanceDirectoryName.ForProfile(profile), sourcePaths, cancellationToken);
-        }
-        finally
-        {
-            _contentReservations.TryRemove(profileId, out _);
-        }
-    }
-
-    public async Task SetLocalModEnabledAsync(
-        Guid profileId,
-        string fileName,
-        bool isEnabled,
-        CancellationToken cancellationToken = default)
-    {
-        var profile = await GetInstalledModLoaderProfileForModsAsync(profileId, cancellationToken);
-        ReserveContentChanges(profileId);
-        try
-        {
-            await localModService.SetEnabledAsync(InstanceDirectoryName.ForProfile(profile), fileName, isEnabled, cancellationToken);
-        }
-        finally
-        {
-            _contentReservations.TryRemove(profileId, out _);
-        }
-    }
-
-    public async Task<ModrinthProjectSearchPage> SearchModrinthModsAsync(
-        Guid profileId,
-        string query,
-        string sortOrder,
-        int offset,
-        CancellationToken cancellationToken = default)
-    {
-        var profile = await GetInstalledModLoaderProfileForModsAsync(profileId, cancellationToken);
-        return await modrinthModCatalog.SearchModsAsync(profile, query, sortOrder, offset, cancellationToken);
-    }
-
-    public async Task<IReadOnlyList<ModrinthModRelease>> GetCompatibleModrinthVersionsAsync(
-        Guid profileId,
-        string projectId,
-        CancellationToken cancellationToken = default)
-    {
-        var profile = await GetInstalledModLoaderProfileForModsAsync(profileId, cancellationToken);
-        return await modrinthModCatalog.GetCompatibleVersionsAsync(profile, projectId, cancellationToken);
-    }
-
-    public async Task<ModrinthModInstallResult> InstallModrinthVersionAsync(
-        Guid profileId,
+    public async Task<string> DownloadModrinthModpackVersionAsync(
         string versionId,
         CancellationToken cancellationToken = default)
     {
-        var profile = await GetInstalledModLoaderProfileForModsAsync(profileId, cancellationToken);
-        ReserveContentChanges(profileId);
+        var taskId = Guid.NewGuid();
+        var startedAt = DateTimeOffset.UtcNow;
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        RegisterDownloadTask(taskId, linkedCts);
+        UpsertDownloadTask(new LauncherDownloadTask(
+            taskId,
+            ProfileId: null,
+            LauncherDownloadTaskKind.ModrinthModpack,
+            "Modrinth 整合包下载",
+            $"版本 {versionId}",
+            LauncherDownloadTaskState.Running,
+            0,
+            "正在下载整合包…",
+            null,
+            null,
+            startedAt,
+            CanCancel: true));
         try
         {
-            return await modrinthModCatalog.InstallVersionAsync(profile, versionId, cancellationToken);
+            var path = await modrinthModCatalog.DownloadModpackVersionAsync(versionId, linkedCts.Token);
+            UpsertDownloadTask(new LauncherDownloadTask(
+                taskId,
+                ProfileId: null,
+                LauncherDownloadTaskKind.ModrinthModpack,
+                "Modrinth 整合包下载",
+                Path.GetFileName(path),
+                LauncherDownloadTaskState.Completed,
+                100,
+                "下载完成",
+                Path.GetFileName(path),
+                null,
+                startedAt,
+                DateTimeOffset.UtcNow));
+            return path;
+        }
+        catch (OperationCanceledException)
+        {
+            UpsertDownloadTask(new LauncherDownloadTask(
+                taskId, null, LauncherDownloadTaskKind.ModrinthModpack,
+                "Modrinth 整合包下载", $"版本 {versionId}",
+                LauncherDownloadTaskState.Cancelled, 0, "已取消", null, null, startedAt, DateTimeOffset.UtcNow));
+            throw;
+        }
+        catch (Exception exception)
+        {
+            UpsertDownloadTask(new LauncherDownloadTask(
+                taskId, null, LauncherDownloadTaskKind.ModrinthModpack,
+                "Modrinth 整合包下载", $"版本 {versionId}",
+                LauncherDownloadTaskState.Failed, 0, "下载失败", null, exception.Message, startedAt, DateTimeOffset.UtcNow));
+            throw;
         }
         finally
         {
-            _contentReservations.TryRemove(profileId, out _);
+            _downloadTaskRegistry.UnregisterCancellation(taskId);
         }
-    }
-
-    public async Task<IReadOnlyList<ModrinthModUpdate>> CheckInstalledModUpdatesAsync(
-        Guid profileId,
-        CancellationToken cancellationToken = default)
-    {
-        var profile = await GetInstalledModLoaderProfileForModsAsync(profileId, cancellationToken);
-        return await modrinthModCatalog.CheckInstalledModUpdatesAsync(profile, cancellationToken);
-    }
-
-    public async Task<ModrinthModInstallResult> UpdateInstalledModAsync(
-        Guid profileId,
-        string fileName,
-        string versionId,
-        CancellationToken cancellationToken = default)
-    {
-        var profile = await GetInstalledModLoaderProfileForModsAsync(profileId, cancellationToken);
-        ReserveContentChanges(profileId);
-        try
-        {
-            return await modrinthModCatalog.UpdateInstalledModAsync(profile, fileName, versionId, cancellationToken);
-        }
-        finally
-        {
-            _contentReservations.TryRemove(profileId, out _);
-        }
-    }
-
-    public async Task<ModrinthProjectSearchPage> SearchModrinthContentAsync(
-        Guid profileId,
-        ModrinthContentKind kind,
-        string query,
-        string sortOrder,
-        int offset,
-        CancellationToken cancellationToken = default)
-    {
-        var profile = await GetInstalledProfileForContentAsync(profileId, cancellationToken);
-        return await modrinthModCatalog.SearchContentAsync(profile, kind, query, sortOrder, offset, cancellationToken);
-    }
-
-    public async Task<IReadOnlyList<ModrinthModRelease>> GetCompatibleModrinthContentVersionsAsync(
-        Guid profileId,
-        ModrinthContentKind kind,
-        string projectId,
-        CancellationToken cancellationToken = default)
-    {
-        var profile = await GetInstalledProfileForContentAsync(profileId, cancellationToken);
-        return await modrinthModCatalog.GetCompatibleContentVersionsAsync(profile, kind, projectId, cancellationToken);
-    }
-
-    public async Task<ModrinthContentInstallResult> InstallModrinthContentVersionAsync(
-        Guid profileId,
-        ModrinthContentKind kind,
-        string versionId,
-        string? worldName = null,
-        CancellationToken cancellationToken = default)
-    {
-        var profile = await GetInstalledProfileForContentAsync(profileId, cancellationToken);
-        ReserveContentChanges(profileId);
-        try
-        {
-            return await modrinthModCatalog.InstallContentVersionAsync(profile, kind, versionId, worldName, cancellationToken);
-        }
-        finally
-        {
-            _contentReservations.TryRemove(profileId, out _);
-        }
-    }
-
-    public async Task<IReadOnlyList<string>> ListMinecraftWorldsAsync(
-        Guid profileId,
-        CancellationToken cancellationToken = default)
-    {
-        var profile = await GetInstalledProfileForContentAsync(profileId, cancellationToken);
-        return await localPackService.ListWorldsAsync(InstanceDirectoryName.ForProfile(profile), cancellationToken);
-    }
-
-    public async Task ExportWorldBackupAsync(
-        Guid profileId,
-        string worldName,
-        string destinationPath,
-        CancellationToken cancellationToken = default)
-    {
-        var profile = await GetInstalledProfileForContentAsync(profileId, cancellationToken);
-        ReserveContentChanges(profileId);
-        try
-        {
-            await localMinecraftWorldService.ExportBackupAsync(
-                InstanceDirectoryName.ForProfile(profile),
-                worldName,
-                destinationPath,
-                cancellationToken);
-        }
-        finally
-        {
-            _contentReservations.TryRemove(profileId, out _);
-        }
-    }
-
-    public async Task<string> ImportWorldBackupAsync(
-        Guid profileId,
-        string archivePath,
-        string worldName,
-        CancellationToken cancellationToken = default)
-    {
-        var profile = await GetInstalledProfileForContentAsync(profileId, cancellationToken);
-        ReserveContentChanges(profileId);
-        try
-        {
-            return await localMinecraftWorldService.ImportBackupAsync(
-                InstanceDirectoryName.ForProfile(profile),
-                archivePath,
-                worldName,
-                cancellationToken);
-        }
-        finally
-        {
-            _contentReservations.TryRemove(profileId, out _);
-        }
-    }
-
-    public async Task<IReadOnlyList<MinecraftServerBookmark>> ListServerBookmarksAsync(Guid profileId, CancellationToken cancellationToken = default)
-    {
-        var profile = await GetInstalledProfileForContentAsync(profileId, cancellationToken);
-        return await localMinecraftServerService.ListAsync(InstanceDirectoryName.ForProfile(profile), cancellationToken);
-    }
-
-    public async Task<MinecraftServerStatus> GetServerBookmarkStatusAsync(Guid profileId, Guid bookmarkId, CancellationToken cancellationToken = default)
-    {
-        var profile = await GetInstalledProfileForContentAsync(profileId, cancellationToken);
-        var bookmarks = await localMinecraftServerService.ListAsync(InstanceDirectoryName.ForProfile(profile), cancellationToken);
-        var bookmark = bookmarks.FirstOrDefault(item => item.Id == bookmarkId)
-            ?? throw new KeyNotFoundException("This saved server no longer exists. Refresh the list and try again.");
-        return await minecraftServerStatusService.PingAsync(bookmark.Address, cancellationToken);
-    }
-
-    public async Task<MinecraftServerBookmark> AddServerBookmarkAsync(Guid profileId, string name, string address, CancellationToken cancellationToken = default)
-    {
-        var profile = await GetInstalledProfileForContentAsync(profileId, cancellationToken);
-        ReserveContentChanges(profileId);
-        try
-        {
-            return await localMinecraftServerService.AddAsync(InstanceDirectoryName.ForProfile(profile), name, address, cancellationToken);
-        }
-        finally
-        {
-            _contentReservations.TryRemove(profileId, out _);
-        }
-    }
-
-    public async Task<MinecraftServerBookmark> UpdateServerBookmarkAsync(
-        Guid profileId,
-        Guid bookmarkId,
-        string name,
-        string address,
-        CancellationToken cancellationToken = default)
-    {
-        var profile = await GetInstalledProfileForContentAsync(profileId, cancellationToken);
-        ReserveContentChanges(profileId);
-        try
-        {
-            return await localMinecraftServerService.UpdateAsync(InstanceDirectoryName.ForProfile(profile), bookmarkId, name, address, cancellationToken);
-        }
-        finally
-        {
-            _contentReservations.TryRemove(profileId, out _);
-        }
-    }
-
-    public async Task RemoveServerBookmarkAsync(Guid profileId, Guid bookmarkId, CancellationToken cancellationToken = default)
-    {
-        var profile = await GetInstalledProfileForContentAsync(profileId, cancellationToken);
-        ReserveContentChanges(profileId);
-        try
-        {
-            await localMinecraftServerService.RemoveAsync(InstanceDirectoryName.ForProfile(profile), bookmarkId, cancellationToken);
-        }
-        finally
-        {
-            _contentReservations.TryRemove(profileId, out _);
-        }
-    }
-
-    public async Task SetServerBookmarkPinnedAsync(Guid profileId, Guid bookmarkId, bool isPinned, CancellationToken cancellationToken = default)
-    {
-        var profile = await GetInstalledProfileForContentAsync(profileId, cancellationToken);
-        ReserveContentChanges(profileId);
-        try
-        {
-            await localMinecraftServerService.SetPinnedAsync(InstanceDirectoryName.ForProfile(profile), bookmarkId, isPinned, cancellationToken);
-        }
-        finally
-        {
-            _contentReservations.TryRemove(profileId, out _);
-        }
-    }
-
-    public async Task<IReadOnlyList<MinecraftLocalPack>> ListLocalPacksAsync(
-        Guid profileId,
-        MinecraftLocalPackKind kind,
-        string? worldName = null,
-        CancellationToken cancellationToken = default)
-    {
-        var profile = await GetInstalledProfileForContentAsync(profileId, cancellationToken);
-        return await localPackService.ListAsync(InstanceDirectoryName.ForProfile(profile), kind, worldName, cancellationToken);
-    }
-
-    public async Task<LocalPackImportResult> ImportLocalPacksAsync(
-        Guid profileId,
-        MinecraftLocalPackKind kind,
-        IReadOnlyCollection<string> sourcePaths,
-        string? worldName = null,
-        CancellationToken cancellationToken = default)
-    {
-        var profile = await GetInstalledProfileForContentAsync(profileId, cancellationToken);
-        ReserveContentChanges(profileId);
-        try
-        {
-            return await localPackService.ImportAsync(InstanceDirectoryName.ForProfile(profile), kind, sourcePaths, worldName, cancellationToken);
-        }
-        finally
-        {
-            _contentReservations.TryRemove(profileId, out _);
-        }
-    }
-
-    public async Task SetLocalPackEnabledAsync(
-        Guid profileId,
-        MinecraftLocalPackKind kind,
-        string fileName,
-        bool isEnabled,
-        string? worldName = null,
-        CancellationToken cancellationToken = default)
-    {
-        var profile = await GetInstalledProfileForContentAsync(profileId, cancellationToken);
-        ReserveContentChanges(profileId);
-        try
-        {
-            await localPackService.SetEnabledAsync(InstanceDirectoryName.ForProfile(profile), kind, fileName, isEnabled, worldName, cancellationToken);
-        }
-        finally
-        {
-            _contentReservations.TryRemove(profileId, out _);
-        }
-    }
-
-    public async Task RemoveLocalPackAsync(
-        Guid profileId,
-        MinecraftLocalPackKind kind,
-        string fileName,
-        string? worldName = null,
-        CancellationToken cancellationToken = default)
-    {
-        var profile = await GetInstalledProfileForContentAsync(profileId, cancellationToken);
-        ReserveContentChanges(profileId);
-        try
-        {
-            await localPackService.RemoveAsync(InstanceDirectoryName.ForProfile(profile), kind, fileName, worldName, cancellationToken);
-        }
-        finally
-        {
-            _contentReservations.TryRemove(profileId, out _);
-        }
-    }
-
-    public async Task RemoveLocalModAsync(
-        Guid profileId,
-        string fileName,
-        CancellationToken cancellationToken = default)
-    {
-        var profile = await GetInstalledModLoaderProfileForModsAsync(profileId, cancellationToken);
-        ReserveContentChanges(profileId);
-        try
-        {
-            await localModService.RemoveAsync(InstanceDirectoryName.ForProfile(profile), fileName, cancellationToken);
-        }
-        finally
-        {
-            _contentReservations.TryRemove(profileId, out _);
-        }
-    }
-
-    private async Task<InstanceProfile> GetInstalledModLoaderProfileForModsAsync(
-        Guid profileId,
-        CancellationToken cancellationToken)
-    {
-        var profile = await store.GetProfileAsync(profileId, cancellationToken)
-            ?? throw new KeyNotFoundException("The selected instance profile no longer exists.");
-        if (profile.LoaderType is not (MinecraftLoaderType.Fabric or MinecraftLoaderType.Quilt or MinecraftLoaderType.Forge or MinecraftLoaderType.NeoForge))
-        {
-            throw new NotSupportedException("Local mod management is available for Fabric, Quilt, Forge, and NeoForge instances.");
-        }
-
-        if (profile.State != InstanceProfileState.Installed)
-        {
-            throw new InvalidOperationException($"Install this {profile.LoaderType} instance before managing its mods.");
-        }
-
-        return profile;
-    }
-
-    private async Task<InstanceProfile> GetInstalledProfileForContentAsync(
-        Guid profileId,
-        CancellationToken cancellationToken)
-    {
-        var profile = await store.GetProfileAsync(profileId, cancellationToken)
-            ?? throw new KeyNotFoundException("The selected instance profile no longer exists.");
-        if (profile.State != InstanceProfileState.Installed)
-        {
-            throw new InvalidOperationException("Install this instance before managing resource or shader packs.");
-        }
-
-        return profile;
     }
 
     private void ReserveContentChanges(Guid profileId)
@@ -1868,7 +1675,7 @@ public sealed class LauncherService(
             throw new InvalidOperationException("This instance is being deleted and cannot be changed.");
         }
 
-        if (!_contentReservations.TryAdd(profileId, 0))
+        if (!TryReserveStorageActivity(() => _contentReservations.TryAdd(profileId, 0)))
         {
             throw new InvalidOperationException("Another content change is already running for this instance.");
         }
@@ -1900,7 +1707,7 @@ public sealed class LauncherService(
         string? modrinthVersionId = null,
         string? modrinthVersionNumber = null)
     {
-        var normalizedName = InstanceDirectoryName.Validate(NormalizeRequired(name, "Profile name", 40));
+        var normalizedName = InstanceDirectoryName.Validate(NormalizeRequired(name, "Profile name", 64));
         var normalizedVersion = NormalizeRequired(versionId, "Minecraft version", 80);
 
         if (normalizedVersion.Any(character =>
@@ -1995,6 +1802,7 @@ public sealed class LauncherService(
     private static (IReadOnlyList<string> Directories, IReadOnlyList<InstanceFileCopy> Files) CollectInstanceFilesForCopy(
         string sourceDirectory,
         string destinationDirectory,
+        InstanceCopyOptions copyOptions,
         CancellationToken cancellationToken)
     {
         var directories = new List<string>();
@@ -2021,8 +1829,15 @@ public sealed class LauncherService(
                     throw new IOException($"Sakana refused to copy redirected instance content: {Path.GetFileName(sourceEntryPath)}");
                 }
 
+                var isDirectory = (attributes & FileAttributes.Directory) != 0;
+                var relativeEntryPath = Path.GetRelativePath(sourceDirectory, sourceEntryPath).Replace('\\', '/');
+                if (ShouldSkipCopyEntry(relativeEntryPath, isDirectory, copyOptions))
+                {
+                    continue;
+                }
+
                 var destinationEntryPath = Path.Combine(destinationPath, Path.GetFileName(sourceEntryPath));
-                if ((attributes & FileAttributes.Directory) != 0)
+                if (isDirectory)
                 {
                     VisitDirectory(sourceEntryPath, destinationEntryPath);
                 }
@@ -2034,41 +1849,92 @@ public sealed class LauncherService(
         }
     }
 
-    private static async Task CopyFileAtomicallyAsync(
+    internal static bool ShouldSkipCopyEntry(string relativeUnixPath, bool isDirectory, InstanceCopyOptions options)
+    {
+        var fileName = Path.GetFileName(relativeUnixPath);
+        if (string.Equals(fileName, "session.lock", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (!options.IncludeModsAndConfigs &&
+            (IsPathOrChild(relativeUnixPath, "game/mods") ||
+             IsPathOrChild(relativeUnixPath, "game/config") ||
+             IsPathOrChild(relativeUnixPath, "game/defaultconfigs")))
+        {
+            return true;
+        }
+
+        if (!options.IncludeResourceAndShaderPacks &&
+            (IsPathOrChild(relativeUnixPath, "game/resourcepacks") ||
+             IsPathOrChild(relativeUnixPath, "game/shaderpacks")))
+        {
+            return true;
+        }
+
+        if (!options.IncludeWorlds && IsPathOrChild(relativeUnixPath, "game/saves"))
+        {
+            return true;
+        }
+
+        if (!options.IncludeScreenshots && IsPathOrChild(relativeUnixPath, "game/screenshots"))
+        {
+            return true;
+        }
+
+        if (!options.IncludeServerBookmarks && !isDirectory &&
+            (relativeUnixPath.Equals("game/servers.dat", StringComparison.OrdinalIgnoreCase) ||
+             relativeUnixPath.Equals("game/servers.dat_old", StringComparison.OrdinalIgnoreCase) ||
+             relativeUnixPath.Equals("game/sakana-servers.json", StringComparison.OrdinalIgnoreCase) ||
+             relativeUnixPath.Equals("sakana-servers.json", StringComparison.OrdinalIgnoreCase)))
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool IsPathOrChild(string path, string prefix) =>
+        path.Equals(prefix, StringComparison.OrdinalIgnoreCase) ||
+        path.StartsWith(prefix + "/", StringComparison.OrdinalIgnoreCase);
+
+    private static Task CopyFileAtomicallyAsync(
         string sourcePath,
         string destinationPath,
         CancellationToken cancellationToken,
         Action<long>? copiedBytes = null)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(destinationPath)!);
-        var temporaryPath = $"{destinationPath}.{Guid.NewGuid():N}.tmp";
-        try
+        return Task.Run(() =>
         {
-            await using var source = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read, 64 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
-            await using (var destination = new FileStream(temporaryPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 64 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan))
+            Directory.CreateDirectory(Path.GetDirectoryName(destinationPath)!);
+            var temporaryPath = $"{destinationPath}.{Guid.NewGuid():N}.tmp";
+            try
             {
-                var buffer = new byte[64 * 1024];
-                long totalCopied = 0;
-                int bytesRead;
-                while ((bytesRead = await source.ReadAsync(buffer, cancellationToken)) > 0)
+                using (var source = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read, 1024 * 1024, FileOptions.SequentialScan))
+                using (var destination = new FileStream(temporaryPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1024 * 1024, FileOptions.SequentialScan))
                 {
-                    await destination.WriteAsync(buffer.AsMemory(0, bytesRead), cancellationToken);
-                    totalCopied += bytesRead;
-                    copiedBytes?.Invoke(totalCopied);
+                    var buffer = new byte[1024 * 1024];
+                    long totalCopied = 0;
+                    int bytesRead;
+                    while ((bytesRead = source.Read(buffer, 0, buffer.Length)) > 0)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        destination.Write(buffer, 0, bytesRead);
+                        totalCopied += bytesRead;
+                        copiedBytes?.Invoke(totalCopied);
+                    }
                 }
 
-                await destination.FlushAsync(cancellationToken);
+                File.Move(temporaryPath, destinationPath, overwrite: false);
             }
-
-            File.Move(temporaryPath, destinationPath, overwrite: false);
-        }
-        finally
-        {
-            if (File.Exists(temporaryPath))
+            finally
             {
-                File.Delete(temporaryPath);
+                if (File.Exists(temporaryPath))
+                {
+                    try { File.Delete(temporaryPath); } catch { }
+                }
             }
-        }
+        }, cancellationToken);
     }
 
     private sealed record InstanceFileCopy(string SourcePath, string DestinationPath, long Length);
@@ -2118,7 +1984,9 @@ public sealed class LauncherService(
             profile.WindowWidth,
             profile.WindowHeight,
             profile.UseGlobalLaunchSettings,
-            profile.MinecraftAccountUuid);
+            profile.MinecraftAccountUuid,
+            profile.PreLaunchCommand,
+            profile.PostExitCommand);
         await store.SetInstanceLaunchSettingsAsync(profileId, settings, cancellationToken);
         return await store.GetProfileAsync(profileId, cancellationToken)
             ?? throw new KeyNotFoundException("The selected instance profile no longer exists.");
@@ -2130,47 +1998,8 @@ public sealed class LauncherService(
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(settings);
-        if (!settings.UseAutomaticMemory &&
-            (settings.MinMemoryMb is < MinimumMemoryLimitMb or > MaximumMemoryLimitMb ||
-             settings.MaxMemoryMb is < MinimumMemoryLimitMb or > MaximumMemoryLimitMb ||
-             settings.MinMemoryMb > settings.MaxMemoryMb))
-        {
-            throw new ArgumentOutOfRangeException(nameof(settings), "Memory values must be whole numbers between 256 MB and 65536 MB, with minimum not greater than maximum.");
-        }
-
-        if (settings.WindowWidth is < 640 or > 16384 || settings.WindowHeight is < 480 or > 16384)
-        {
-            throw new ArgumentOutOfRangeException(nameof(settings), "Game window width must be 640–16384 and height must be 480–16384.");
-        }
-
-        if (settings.CustomJavaArguments.Length > 8192 || settings.CustomJavaArguments.Any(char.IsControl) && settings.CustomJavaArguments.Any(character => character is not '\r' and not '\n' and not '\t'))
-        {
-            throw new ArgumentException("Custom Java arguments are too long or contain unsupported control characters.", nameof(settings));
-        }
-
-        if (settings.CustomEnvironmentVariables.Count > 64)
-        {
-            throw new ArgumentException("Use no more than 64 custom environment variables.", nameof(settings));
-        }
-
-        foreach (var pair in settings.CustomEnvironmentVariables)
-        {
-            if (string.IsNullOrWhiteSpace(pair.Key) || pair.Key.Length > 128 || pair.Key.Contains('=') || pair.Key.Any(char.IsControl) ||
-                pair.Value.Length > 4096 || pair.Value.Any(character => character is '\0' or '\r' or '\n'))
-            {
-                throw new ArgumentException("Environment variables must use a valid name and a single-line value of at most 4096 characters.", nameof(settings));
-            }
-        }
-
-        string? javaPath = null;
-        if (!string.IsNullOrWhiteSpace(settings.JavaExecutablePath))
-        {
-            javaPath = Path.GetFullPath(settings.JavaExecutablePath.Trim());
-            if (!string.Equals(Path.GetFileName(javaPath), "java.exe", StringComparison.OrdinalIgnoreCase))
-            {
-                throw new ArgumentException("Choose java.exe as the custom Java executable.", nameof(settings));
-            }
-        }
+        ValidateLaunchSettings(settings);
+        var javaPath = NormalizeJavaPath(settings.JavaExecutablePath);
 
         if (_activeInstalls.ContainsKey(profileId) || _launchReservations.ContainsKey(profileId) ||
             (_activeLaunches.TryGetValue(profileId, out var runningProcess) && !runningProcess.HasExited))
@@ -2193,359 +2022,26 @@ public sealed class LauncherService(
             throw new ArgumentException("The selected Minecraft account identifier is invalid.", nameof(settings));
         }
 
-        var normalized = settings with { JavaExecutablePath = javaPath, MinecraftAccountUuid = accountUuid };
+        var normalized = settings with
+        {
+            JavaExecutablePath = javaPath,
+            MinecraftAccountUuid = accountUuid,
+            PreLaunchCommand = (settings.PreLaunchCommand ?? string.Empty).Trim(),
+            PostExitCommand = (settings.PostExitCommand ?? string.Empty).Trim()
+        };
         await store.SetInstanceLaunchSettingsAsync(profileId, normalized, cancellationToken);
         return await store.GetProfileAsync(profileId, cancellationToken)
             ?? throw new KeyNotFoundException("The selected instance profile no longer exists.");
     }
 
-    private static IReadOnlyDictionary<string, string> ReadEnvironmentVariables(string json)
-    {
-        try
-        {
-            return JsonSerializer.Deserialize<Dictionary<string, string>>(json)
-                ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        }
-        catch (JsonException exception)
-        {
-            throw new InvalidDataException("The saved custom environment variables are invalid JSON.", exception);
-        }
-    }
+    private static IReadOnlyDictionary<string, string> ReadEnvironmentVariables(string json) =>
+        InstanceLaunchSettingsValidator.ReadEnvironmentVariables(json);
 
-    private static void ValidateLaunchSettings(InstanceLaunchSettings settings)
-    {
-        if (!settings.UseAutomaticMemory &&
-            (settings.MinMemoryMb is < MinimumMemoryLimitMb or > MaximumMemoryLimitMb ||
-             settings.MaxMemoryMb is < MinimumMemoryLimitMb or > MaximumMemoryLimitMb ||
-             settings.MinMemoryMb > settings.MaxMemoryMb))
-        {
-            throw new ArgumentOutOfRangeException(nameof(settings), "Memory values must be whole numbers between 256 MB and 65536 MB, with minimum not greater than maximum.");
-        }
+    private static void ValidateLaunchSettings(InstanceLaunchSettings settings) =>
+        InstanceLaunchSettingsValidator.Validate(settings);
 
-        if (settings.WindowWidth is < 640 or > 16384 || settings.WindowHeight is < 480 or > 16384)
-        {
-            throw new ArgumentOutOfRangeException(nameof(settings), "Game window width must be 640–16384 and height must be 480–16384.");
-        }
-
-        if (settings.CustomJavaArguments.Length > 8192 || settings.CustomJavaArguments.Any(char.IsControl) && settings.CustomJavaArguments.Any(character => character is not '\r' and not '\n' and not '\t'))
-        {
-            throw new ArgumentException("Custom Java arguments are too long or contain unsupported control characters.", nameof(settings));
-        }
-
-        if (settings.CustomEnvironmentVariables is null || settings.CustomEnvironmentVariables.Count > 64)
-        {
-            throw new ArgumentException("Use no more than 64 custom environment variables.", nameof(settings));
-        }
-
-        foreach (var pair in settings.CustomEnvironmentVariables)
-        {
-            if (string.IsNullOrWhiteSpace(pair.Key) || pair.Key.Length > 128 || pair.Key.Contains('=') || pair.Key.Any(char.IsControl) ||
-                pair.Value.Length > 4096 || pair.Value.Any(character => character is '\0' or '\r' or '\n'))
-            {
-                throw new ArgumentException("Environment variables must use a valid name and a single-line value of at most 4096 characters.", nameof(settings));
-            }
-        }
-    }
-
-    private static string? NormalizeJavaPath(string? javaPath)
-    {
-        if (string.IsNullOrWhiteSpace(javaPath)) return null;
-        var fullPath = Path.GetFullPath(javaPath.Trim());
-        if (!string.Equals(Path.GetFileName(fullPath), "java.exe", StringComparison.OrdinalIgnoreCase))
-        {
-            throw new ArgumentException("Choose java.exe as the custom Java executable.", nameof(javaPath));
-        }
-
-        return fullPath;
-    }
-
-    private static InstanceProfile ApplyGlobalLaunchSettings(InstanceProfile profile, GlobalLaunchSettings settings) => profile with
-    {
-        UseAutomaticMemory = settings.UseAutomaticMemory,
-        MinMemoryMb = settings.MinMemoryMb,
-        MaxMemoryMb = settings.MaxMemoryMb,
-        JavaExecutablePath = settings.JavaExecutablePath,
-        CustomJavaArguments = settings.CustomJavaArguments,
-        CustomEnvironmentVariablesJson = settings.CustomEnvironmentVariablesJson,
-        Fullscreen = settings.Fullscreen,
-        WindowWidth = settings.WindowWidth,
-        WindowHeight = settings.WindowHeight
-    };
-
-    public Task<IReadOnlyList<CurseForgeManualDownload>> InstallProfileAsync(Guid profileId, CancellationToken cancellationToken = default)
-    {
-        return RunProfileInstallAsync(profileId, requireInstalled: false, cancellationToken);
-    }
-
-    public Task<IReadOnlyList<CurseForgeManualDownload>> RepairProfileAsync(Guid profileId, CancellationToken cancellationToken = default)
-    {
-        return RunProfileInstallAsync(profileId, requireInstalled: true, cancellationToken);
-    }
-
-    private async Task<IReadOnlyList<CurseForgeManualDownload>> RunProfileInstallAsync(
-        Guid profileId,
-        bool requireInstalled,
-        CancellationToken cancellationToken)
-    {
-        using var installCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        if (!_activeInstalls.TryAdd(profileId, installCancellation))
-        {
-            throw new InvalidOperationException("This instance is already being installed or repaired.");
-        }
-
-        var stateChangedToInstalling = false;
-        try
-        {
-            if (_deletingProfiles.ContainsKey(profileId))
-            {
-                throw new InvalidOperationException("This instance is being deleted and cannot be installed or repaired.");
-            }
-
-            if (_contentReservations.ContainsKey(profileId) || _launchReservations.ContainsKey(profileId) ||
-                (_activeLaunches.TryGetValue(profileId, out var runningProcess) && !runningProcess.HasExited))
-            {
-                throw new InvalidOperationException("Stop the running Minecraft game before installing or repairing this instance.");
-            }
-
-            var profile = await store.GetProfileAsync(profileId, installCancellation.Token)
-                ?? throw new KeyNotFoundException("The selected instance profile no longer exists.");
-
-            if (requireInstalled && profile.State != InstanceProfileState.Installed)
-            {
-                throw new InvalidOperationException("Only an installed instance can be checked and repaired.");
-            }
-
-            if (!requireInstalled && profile.State == InstanceProfileState.Installed)
-            {
-                return Array.Empty<CurseForgeManualDownload>();
-            }
-
-            // Recheck after reserving the install slot so a concurrent launch cannot start
-            // while the repair is replacing a client or shared library file.
-            if (_contentReservations.ContainsKey(profileId) || _launchReservations.ContainsKey(profileId) ||
-                (_activeLaunches.TryGetValue(profileId, out runningProcess) && !runningProcess.HasExited))
-            {
-                throw new InvalidOperationException("Stop the running Minecraft game before installing or repairing this instance.");
-            }
-
-            var progress = new Progress<InstallationProgress>(update => InstallationProgressChanged?.Invoke(update));
-            var launchSettings = await store.GetSettingsAsync(installCancellation.Token);
-            var effectiveProfile = profile.UseGlobalLaunchSettings
-                ? ApplyGlobalLaunchSettings(profile, launchSettings.GlobalLaunchSettings)
-                : profile;
-            await store.SetProfileStateAsync(
-                profileId,
-                InstanceProfileState.Installing,
-                error: null,
-                cancellationToken: installCancellation.Token);
-            stateChangedToInstalling = true;
-            var manualDownloads = await installer.InstallAsync(
-                effectiveProfile,
-                progress,
-                installCancellation.Token,
-                forceRevalidation: requireInstalled);
-            await store.SetProfileStateAsync(
-                profileId,
-                InstanceProfileState.Installed,
-                error: null,
-                cancellationToken: installCancellation.Token);
-            return manualDownloads;
-        }
-        catch (OperationCanceledException)
-        {
-            if (stateChangedToInstalling)
-            {
-                await store.SetProfileStateAsync(profileId, InstanceProfileState.Cancelled, error: null, cancellationToken: CancellationToken.None);
-            }
-            throw;
-        }
-        catch (Exception exception)
-        {
-            if (stateChangedToInstalling)
-            {
-                await store.SetProfileStateAsync(profileId, InstanceProfileState.Failed, exception.Message, CancellationToken.None);
-            }
-            throw;
-        }
-        finally
-        {
-            _activeInstalls.TryRemove(profileId, out _);
-        }
-    }
-
-    public async Task<MinecraftLaunchPlan> PrepareLaunchPlanAsync(
-        Guid profileId,
-        MinecraftAccountSession session,
-        CancellationToken cancellationToken = default,
-        MinecraftQuickPlayTarget? quickPlayTarget = null)
-    {
-        var profile = await store.GetProfileAsync(profileId, cancellationToken)
-            ?? throw new KeyNotFoundException("The selected instance profile no longer exists.");
-
-        if (profile.State != InstanceProfileState.Installed)
-        {
-            throw new InvalidOperationException("Install the game files and matching Java runtime before preparing a launch.");
-        }
-
-        if (profile.UseGlobalLaunchSettings)
-        {
-            var settings = await store.GetSettingsAsync(cancellationToken);
-            profile = ApplyGlobalLaunchSettings(profile, settings.GlobalLaunchSettings);
-        }
-
-        return await launchPlanner.CreatePlanAsync(profile, session, cancellationToken, quickPlayTarget);
-    }
-
-    public async Task<IMinecraftGameProcess> LaunchGameAsync(
-        Guid profileId,
-        MinecraftAccountSession session,
-        CancellationToken cancellationToken = default,
-        MinecraftQuickPlayTarget? quickPlayTarget = null)
-    {
-        if (!_launchReservations.TryAdd(profileId, 0))
-        {
-            throw new InvalidOperationException("This instance is already starting a game process.");
-        }
-
-        try
-        {
-            if (_deletingProfiles.ContainsKey(profileId))
-            {
-                throw new InvalidOperationException("This instance is being deleted and cannot be launched.");
-            }
-
-            if (_activeInstalls.ContainsKey(profileId) || _contentReservations.ContainsKey(profileId))
-            {
-                throw new InvalidOperationException("This instance is being installed or repaired. Try launching it again when the operation finishes.");
-            }
-
-            if (_activeLaunches.ContainsKey(profileId))
-            {
-                throw new InvalidOperationException("This instance already has a running game process.");
-            }
-
-            var plan = await PrepareLaunchPlanAsync(profileId, session, cancellationToken, quickPlayTarget);
-            var gameProcess = await processRunner.StartAsync(plan, cancellationToken);
-            if (!_activeLaunches.TryAdd(profileId, gameProcess))
-            {
-                await gameProcess.DisposeAsync();
-                throw new InvalidOperationException("This instance already has a running game process.");
-            }
-
-            _ = ForwardProcessOutputAsync(gameProcess);
-            var historyEntry = new MinecraftLaunchHistoryEntry(
-                Guid.NewGuid(),
-                profileId,
-                gameProcess.VersionId,
-                gameProcess.StartedAt,
-                EndedAtUtc: null,
-                ExitCode: null);
-            try
-            {
-                await store.AddLaunchHistoryAsync(historyEntry, cancellationToken);
-            }
-            catch (Exception exception)
-            {
-                await TryLogErrorAsync("launch.history_start_failed", "The game started, but Sakana could not record its launch history.", exception);
-            }
-
-            await PublishProcessStatusAsync(new MinecraftGameProcessStatus(
-                profileId,
-                gameProcess.VersionId,
-                gameProcess.ProcessId,
-                gameProcess.StartedAt,
-                DateTimeOffset.UtcNow,
-                MinecraftGameProcessState.Running,
-                ExitCode: null));
-            _ = ReleaseProcessWhenCompleteAsync(profileId, gameProcess, historyEntry.Id);
-            return gameProcess;
-        }
-        finally
-        {
-            _launchReservations.TryRemove(profileId, out _);
-        }
-    }
-
-    public async Task StopGameAsync(Guid profileId, CancellationToken cancellationToken = default)
-    {
-        if (!_activeLaunches.TryGetValue(profileId, out var gameProcess))
-        {
-            return;
-        }
-
-        await gameProcess.StopAsync(cancellationToken);
-    }
-
-    public void CancelInstall(Guid profileId)
-    {
-        if (_activeInstalls.TryGetValue(profileId, out var cancellationSource))
-        {
-            try
-            {
-                cancellationSource.Cancel();
-            }
-            catch (ObjectDisposedException)
-            {
-                // The install completed between reading the active-operation map and signaling it.
-            }
-        }
-    }
-
-    private async Task ReleaseProcessWhenCompleteAsync(
-        Guid profileId,
-        IMinecraftGameProcess gameProcess,
-        Guid historyEntryId)
-    {
-        try
-        {
-            var exitCode = await gameProcess.Completion.ConfigureAwait(false);
-            var endedAtUtc = DateTimeOffset.UtcNow;
-            try
-            {
-                await store.CompleteLaunchHistoryAsync(historyEntryId, endedAtUtc, exitCode, CancellationToken.None)
-                    .ConfigureAwait(false);
-            }
-            catch (Exception exception)
-            {
-                await TryLogErrorAsync("launch.history_complete_failed", "Sakana could not update the completed launch history entry.", exception)
-                    .ConfigureAwait(false);
-            }
-            await PublishProcessStatusAsync(new MinecraftGameProcessStatus(
-                gameProcess.InstanceId,
-                gameProcess.VersionId,
-                gameProcess.ProcessId,
-                gameProcess.StartedAt,
-                endedAtUtc,
-                MinecraftGameProcessState.Exited,
-                exitCode)).ConfigureAwait(false);
-        }
-        catch (Exception exception)
-        {
-            await TryLogErrorAsync("launch.process_completion_failed", "Sakana could not observe the game process exit.", exception)
-                .ConfigureAwait(false);
-            await PublishProcessStatusAsync(new MinecraftGameProcessStatus(
-                gameProcess.InstanceId,
-                gameProcess.VersionId,
-                gameProcess.ProcessId,
-                gameProcess.StartedAt,
-                DateTimeOffset.UtcNow,
-                MinecraftGameProcessState.MonitoringFailed,
-                ExitCode: null)).ConfigureAwait(false);
-        }
-        finally
-        {
-            _activeLaunches.TryRemove(profileId, out _);
-            try
-            {
-                await gameProcess.DisposeAsync().ConfigureAwait(false);
-            }
-            catch (Exception exception)
-            {
-                await TryLogErrorAsync("launch.process_release_failed", "Sakana could not release the completed game process handle.", exception)
-                    .ConfigureAwait(false);
-            }
-        }
-    }
+    private static string? NormalizeJavaPath(string? javaPath) =>
+        InstanceLaunchSettingsValidator.NormalizeJavaPath(javaPath);
 
     private async Task TryLogErrorAsync(string eventName, string message, Exception exception)
     {
@@ -2562,118 +2058,12 @@ public sealed class LauncherService(
     private string GetInstanceGameOutputLogPath(Guid instanceId) =>
         Path.Combine(DataDirectory, "instances", _instanceDirectoryNames.GetValueOrDefault(instanceId, instanceId.ToString("N")), "logs", "game-console.jsonl");
 
-    private async Task PersistGameOutputAsync(MinecraftGameProcessOutput entry)
-    {
-        var gate = _gameOutputLogLocks.GetOrAdd(entry.InstanceId, static _ => new SemaphoreSlim(1, 1));
-        await gate.WaitAsync().ConfigureAwait(false);
-        try
-        {
-            var path = GetInstanceGameOutputLogPath(entry.InstanceId);
-            var directory = Path.GetDirectoryName(path)!;
-            Directory.CreateDirectory(directory);
-            const long maximumLogBytes = 16 * 1024 * 1024;
-            if (File.Exists(path) && new FileInfo(path).Length >= maximumLogBytes)
-            {
-                var previousPath = path + ".previous";
-                File.Move(path, previousPath, overwrite: true);
-            }
+    private Task PersistGameOutputAsync(MinecraftGameProcessOutput entry) =>
+        LogBuffer.PersistAsync(entry);
 
-            await File.AppendAllTextAsync(
-                path,
-                System.Text.Json.JsonSerializer.Serialize(entry) + Environment.NewLine,
-                CancellationToken.None).ConfigureAwait(false);
-        }
-        finally
-        {
-            gate.Release();
-        }
-    }
+    private Task FlushAndCloseInstanceLogWriterAsync(Guid instanceId, CancellationToken cancellationToken) =>
+        LogBuffer.FlushAndCloseAsync(instanceId, cancellationToken);
 
-    private async Task PublishProcessStatusAsync(MinecraftGameProcessStatus status)
-    {
-        if (GameProcessStatusChanged is not { } handlers)
-        {
-            return;
-        }
-
-        foreach (Action<MinecraftGameProcessStatus> handler in handlers.GetInvocationList())
-        {
-            try
-            {
-                handler(status);
-            }
-            catch (Exception exception)
-            {
-                await TryLogErrorAsync("launch.status_subscriber_failed", "A launch status subscriber could not process a game state change.", exception)
-                    .ConfigureAwait(false);
-            }
-        }
-    }
-
-    private async Task ForwardProcessOutputAsync(IMinecraftGameProcess gameProcess)
-    {
-        try
-        {
-            await foreach (var output in gameProcess.ReadOutputAsync().ConfigureAwait(false))
-            {
-                var entry = new MinecraftGameProcessOutput(gameProcess.InstanceId, gameProcess.VersionId, output);
-                try
-                {
-                    await PersistGameOutputAsync(entry).ConfigureAwait(false);
-                }
-                catch (Exception exception)
-                {
-                    await TryLogErrorAsync("launch.output_persist_failed", "Sakana could not save a line from the game console log.", exception)
-                        .ConfigureAwait(false);
-                }
-
-                _recentGameOutput.Enqueue(entry);
-                Interlocked.Increment(ref _recentGameOutputCount);
-                while (Volatile.Read(ref _recentGameOutputCount) > MaxRecentGameOutputLines &&
-                       _recentGameOutput.TryDequeue(out _))
-                {
-                    Interlocked.Decrement(ref _recentGameOutputCount);
-                }
-
-                if (GameOutputReceived is not { } handlers)
-                {
-                    continue;
-                }
-
-                foreach (Action<MinecraftGameProcessOutput> handler in handlers.GetInvocationList())
-                {
-                    try
-                    {
-                        handler(entry);
-                    }
-                    catch (Exception exception)
-                    {
-                        await TryLogErrorAsync("launch.output_subscriber_failed", "A process output subscriber failed.", exception)
-                            .ConfigureAwait(false);
-                    }
-                }
-            }
-        }
-        catch (Exception exception)
-        {
-            await TryLogErrorAsync("launch.output_read_failed", "Sakana could not continue reading game output.", exception)
-                .ConfigureAwait(false);
-        }
-    }
-
-    private static string NormalizeRequired(string value, string label, int maxLength)
-    {
-        var normalized = value.Trim();
-        if (normalized.Length == 0)
-        {
-            throw new ArgumentException($"{label} is required.", label);
-        }
-
-        if (normalized.Length > maxLength)
-        {
-            throw new ArgumentException($"{label} must be {maxLength} characters or fewer.", label);
-        }
-
-        return normalized;
-    }
+    private static string NormalizeRequired(string value, string label, int maxLength) =>
+        InstanceLaunchSettingsValidator.NormalizeRequired(value, label, maxLength);
 }

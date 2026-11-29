@@ -1,50 +1,70 @@
 # Sakana Launcher
 
-Sakana is an independent Windows 11 launcher for Minecraft: Java Edition, built with WinUI 3. It focuses on isolated instances, Modrinth modpacks, and in-launcher customization.
+Sakana is an independent Windows 11 launcher for Minecraft: Java Edition, built with WinUI 3 and .NET 10. It focuses on isolated instances, the Modrinth online ecosystem, multi-format local modpack import, advanced mod management, and native Fluent customization.
 
 **AI development disclosure:** Sakana is developed with substantial assistance from AI tools.
 
 > Sakana is not an official Minecraft product and is not approved by or associated with Mojang or Microsoft.
 
-## Project status
+## Highlights
 
-Sakana is in early development. Features and workflows are still changing, and some integrations need more real-world verification.
+- **Isolated instances**: Create and manage Vanilla, Fabric, Quilt, Forge, and NeoForge instances with groups, tags, search, and custom icons.
+- **Multi-format local import**: Auto-detect and import Modrinth `.mrpack`, CurseForge `manifest.json` `.zip` (pure local parsing with manual completion list), MultiMC / Prism `.zip`, generic `.zip` modpacks (auto layout/version/loader inference), Sakana `.sakanapack`, and `.minecraft` / PCL2 / HMCL directories.
+- **Advanced mod management**: Virtualized mod lists, duplicate `ModId` conflict detection, status filtering and sorting, mod inspector, selective batch updates, Markdown/TXT modlist export, and smart `.mrpack` export with automatic Modrinth SHA-512 matching.
+- **Worlds, servers & media**: Per-instance world NBT inspection, atomic ZIP backup/restore, server list import with Quick Play, real-time UTF-8/GBK game logs with crash diagnosis, and a screenshot gallery.
+- **Accounts & skin wardrobe**: Multi-account Microsoft OAuth 2.0 PKCE sign-in, 3D front/back skin/cape/elytra preview, and local skin wardrobe.
+- **6 UI languages & open-source fonts**: Live switching between `简体中文（中国大陆）`, `繁體中文（中國台灣）`, `English`, `日本語`, `한국어`, and `Українська`, plus selectable SIL OFL 1.1 fonts (Google Noto Sans/Serif CJK, Inter, IBM Plex Sans) alongside the Windows 11 system font.
+- **Zero-dependency distribution & updates**: Self-contained Velopack single-file installer (`Setup.exe` with delta updates) and Portable ZIP (`Sakana_Launcher.exe`).
 
-Current development includes:
+See the [roadmap](docs/ROADMAP.md) for architecture and implementation notes.
 
-- Creating and managing isolated Vanilla, Fabric, Quilt, Forge, and NeoForge instances.
-- Importing and exporting Modrinth `.mrpack` files, browsing Modrinth modpacks, and reviewing or applying linked pack updates.
-- Searching for compatible Modrinth mods, resource packs, shaders, and data packs, plus local content management.
-- Managing per-instance worlds and server shortcuts, including Quick Play and safe per-world ZIP backup/restore.
-- Viewing game logs and screenshots from dedicated launcher pages.
-- Managing multiple Microsoft accounts and previewing the active account's full-body skin from the front or back.
-- Organizing instances with groups, tags, search, and per-instance custom icons.
-- Global and per-instance Java, memory, JVM argument, environment variable, and game-window settings.
-- Configuring bounded parallel downloads from launcher settings.
-- Microsoft device-code sign-in flow and Minecraft account checks.
+## Runtime & Zero-Dependency Notes (Windows 11)
 
-Forge and NeoForge still need end-to-end installation and launch verification. Minecraft account verification requires a Microsoft app registration authorized for Minecraft Services. CurseForge modpack ZIP import is supported. CurseForge API downloads require an approved API key, and files that are not available for third-party distribution are left to the user to download from their official CurseForge pages and import into an instance. Sakana does not bypass author distribution settings or mirror CurseForge files. This project is developed with substantial assistance from AI tools.
+Release builds produced by `scripts/package-release.ps1` are verified for clean Windows 11 (22000+) systems:
 
-See the [roadmap](docs/ROADMAP.md) for current implementation status and planned work.
+- **.NET 10 Runtime**: Bundled (`SelfContained=true`, includes `coreclr.dll` / `hostfxr.dll`). No preinstalled .NET runtime required.
+- **Windows App SDK 2.7 Runtime**: Bundled side-by-side (`WindowsAppSDKSelfContained=true`, includes `Microsoft.ui.xaml.dll` / `Microsoft.WindowsAppRuntime.dll`). No external Windows App Runtime install required.
+- **Visual C++ Redistributable**: Verified via PE import inspection — zero bundled binaries statically import `vcruntime140.dll` or `msvcp140.dll` (all use Windows 11's built-in Universal CRT).
+- **WebView2 Runtime**: Not used and not required (sign-in uses the system browser with loopback OAuth; UI and 3D skin preview are fully native).
+- **Bundled Fonts (SIL OFL 1.1)**: Visually optional when using `跟随系统默认` (Windows 11 system fonts), bundled to support offline built-in switching to Google Noto CJK / Inter / IBM Plex Sans (WinUI 3 requires local `ms-appx:///Assets/Fonts/` files).
 
-## Requirements
+## Versioning
+
+Sakana uses Calendar-Cycle Versioning (`YY.Cycle.Patch`, configured in `Directory.Build.props`):
+
+- `26.1.1` — 2026, 1st release cycle, 1st stable release
+- `26.1.2` — bugfix release in the same cycle
+- `26.2.0` — 2nd release cycle of 2026
+- `27.1.0` — 1st release cycle of 2027
+
+## Build & Package from Source
+
+### Requirements (Development)
 
 - Windows 11
 - .NET 10 SDK
 - WinUI 3 / Windows App SDK 2.7
 
-## Build and run
+### Run locally
 
-Open `Sakana.slnx` in Visual Studio, or run the app project from PowerShell:
+Open `Sakana.slnx` in Visual Studio, or run from PowerShell:
 
 ```powershell
 Set-Location .\src\Sakana.App
 dotnet run
 ```
 
-The first install downloads Minecraft files and Java components from their official metadata and file hosts. Sakana stores its data under `%LOCALAPPDATA%\Sakana`.
+### Build Velopack Setup.exe + Portable ZIP
 
-## Project documentation
+```powershell
+.\scripts\package-release.ps1 -Runtime win-x64
+```
+
+Outputs `Sakana_Launcher_26.1.1_x64_Setup.exe`, `Sakana_Launcher_26.1.1_win-x64.zip`, Velopack update feed (`releases.win.json` / `.nupkg`), and `SHA256SUMS-win-x64.txt` under `artifacts\releases\win-x64\`.
+
+Sakana stores launcher data under `%LOCALAPPDATA%\Sakana`.
+
+## Project Documentation
 
 - [Product brief](docs/PRODUCT_BRIEF.md)
 - [Architecture](docs/ARCHITECTURE.md)
@@ -52,14 +72,16 @@ The first install downloads Minecraft files and Java components from their offic
 - [Microsoft account setup](docs/ACCOUNT_SETUP.md)
 - [Mod ecosystem](docs/MOD_ECOSYSTEM.md)
 
-## Privacy and accounts
+## Privacy and Accounts
 
-Sakana requires a Microsoft account that owns Minecraft: Java Edition before launching the game. It does not offer offline or cracked launching. Refresh credentials are protected for the current Windows user with DPAPI; do not share passwords, device codes, or access tokens.
+Sakana requires a Microsoft account that owns Minecraft: Java Edition before launching the game. It does not offer offline or cracked launching. Refresh credentials and optional proxy credentials are protected for the current Windows user with Windows Credential Manager + DPAPI.
 
 ## License
 
-Sakana's own code is licensed under the [MIT License](LICENSE). Third-party NuGet packages, bundled assets, and external services remain subject to their respective licenses and terms.
+Sakana's own source code is licensed under the **GNU General Public License v3.0 or later (`GPL-3.0-or-later`)** — see [LICENSE](LICENSE).
 
-## Third-party services
+Third-party NuGet packages, bundled SIL OFL 1.1 fonts (`src/Sakana.App/Assets/Fonts/LICENSES.txt`), and external services remain subject to their respective licenses and terms.
 
-Sakana uses Mojang/Microsoft services for Minecraft metadata, game files, Java runtime components, and account verification. Modrinth is the supported online mod and content provider. Each provider's terms apply when using its services.
+## Third-party Services
+
+Sakana uses Mojang/Microsoft services for Minecraft metadata, game files, Java runtime components, and account verification, and Modrinth for online mods and content. Each provider's terms apply when using its services.

@@ -15,7 +15,8 @@ public sealed class MinecraftAccountSession(
     bool isDemoUser = false,
     string? legacySessionId = null,
     string? skinTextureUrl = null,
-    string? skinVariant = null)
+    string? skinVariant = null,
+    IReadOnlyList<MinecraftCapeInfo>? capes = null)
 {
     public string PlayerName { get; } = playerName;
     public string PlayerUuid { get; } = playerUuid;
@@ -28,6 +29,7 @@ public sealed class MinecraftAccountSession(
     public string? LegacySessionId { get; } = legacySessionId;
     public string? SkinTextureUrl { get; } = skinTextureUrl;
     public string? SkinVariant { get; } = skinVariant;
+    public IReadOnlyList<MinecraftCapeInfo> Capes { get; } = capes ?? [];
 
     public override string ToString() => $"MinecraftAccountSession(PlayerName={PlayerName}, PlayerUuid={PlayerUuid}, AccessToken=[redacted])";
 }

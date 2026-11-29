@@ -15,15 +15,18 @@ public sealed class MojangJavaRuntimeManager : IJavaRuntimeCatalog
     private const string RuntimeCatalogUrl =
         "https://launchermeta.mojang.com/v1/products/java-runtime/2ec0cc96c44e5a76b9c8b7c39df7210883d12871/all.json";
 
+    private static readonly TimeSpan DetectionCacheTtl = TimeSpan.FromSeconds(20);
     private static readonly JsonDocumentOptions JsonOptions = new() { MaxDepth = 64 };
 
     private readonly HttpClient _httpClient;
     private readonly string _dataDirectory;
     private readonly string _cacheDirectory;
     private readonly ParallelArtifactDownloader _downloader;
+    private IReadOnlyList<JavaInstallation>? _cachedInstallations;
+    private DateTimeOffset _cachedInstallationsAtUtc;
 
     public MojangJavaRuntimeManager(HttpClient httpClient, string dataDirectory, DownloadConcurrencyOptions? downloadConcurrencyOptions = null)
-        : this(httpClient, dataDirectory, new ParallelArtifactDownloader(httpClient, downloadConcurrencyOptions))
+        : this(httpClient, dataDirectory, ParallelArtifactDownloader.GetOrCreateShared(httpClient, downloadConcurrencyOptions))
     {
     }
 
@@ -38,16 +41,29 @@ public sealed class MojangJavaRuntimeManager : IJavaRuntimeCatalog
     internal string GetInstalledRuntimeExecutablePath(MojangJavaVersion? javaVersion)
     {
         var requirement = ResolveRequirement(javaVersion);
+        var component = ValidateSegment(requirement.Component, "Java runtime component");
         var platform = GetWindowsPlatform();
-        return Path.Combine(
-            _dataDirectory,
-            "runtimes",
-            ValidateSegment(requirement.Component, "Java runtime component"),
-            platform,
-            requirement.Component,
-            "bin",
-            "java.exe");
+        var nativePath = GetManagedExecutablePath(component, platform);
+        if (CanEmulateLegacyRuntime(platform, requirement.MajorVersion) && !File.Exists(nativePath))
+        {
+            var x64Path = GetManagedExecutablePath(component, "windows-x64");
+            if (File.Exists(x64Path)) return x64Path;
+        }
+
+        return nativePath;
     }
+
+    private string GetManagedExecutablePath(string component, string platform) =>
+        Path.Combine(_dataDirectory, "runtimes", component, platform, component, "bin", "java.exe");
+
+    private static bool CanEmulateLegacyRuntime(string platform, int majorVersion) =>
+        platform == "windows-arm64" && majorVersion is 8 or 16 && OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000);
+
+    internal static MojangJavaVersion? SelectRequiredJavaVersion(MojangJavaVersion? vanilla, MojangJavaVersion? loader) =>
+        (loader?.MajorVersion ?? 0) > (vanilla?.MajorVersion ?? 8) ? loader : vanilla;
+
+    internal static bool IsCompatiblePreferredJava(int installedMajor, int requiredMajor, bool useGlobalSettings) =>
+        useGlobalSettings ? installedMajor == requiredMajor : installedMajor >= requiredMajor;
 
     public async Task<IReadOnlyList<JavaInstallation>> DetectInstalledJavaAsync(CancellationToken cancellationToken = default)
     {
@@ -74,11 +90,54 @@ public sealed class MojangJavaRuntimeManager : IJavaRuntimeCatalog
         });
         await Task.WhenAll(checks);
 
-        return installations
+        var result = installations
             .DistinctBy(item => item.ExecutablePath, StringComparer.OrdinalIgnoreCase)
             .OrderByDescending(item => item.MajorVersion)
+            .ThenBy(item => GetJavaSourcePriority(item.ExecutablePath, _dataDirectory))
             .ThenBy(item => item.ExecutablePath, StringComparer.OrdinalIgnoreCase)
             .ToArray();
+        _cachedInstallations = result;
+        _cachedInstallationsAtUtc = DateTimeOffset.UtcNow;
+        return result;
+    }
+
+    internal async ValueTask<IReadOnlyList<JavaInstallation>> GetCachedOrDetectInstalledJavaAsync(CancellationToken cancellationToken = default)
+    {
+        var snapshot = _cachedInstallations;
+        if (snapshot is not null &&
+            DateTimeOffset.UtcNow - _cachedInstallationsAtUtc < DetectionCacheTtl &&
+            snapshot.All(item => File.Exists(item.ExecutablePath)))
+        {
+            return snapshot;
+        }
+
+        return await DetectInstalledJavaAsync(cancellationToken);
+    }
+
+    internal Task<JavaInstallation?> ProbeJavaExecutableAsync(string executablePath, CancellationToken cancellationToken = default) =>
+        ReadJavaInstallationAsync(executablePath, cancellationToken);
+
+    internal static int GetJavaSourcePriority(string executablePath, string dataDirectory)
+    {
+        var source = JavaRuntimeInspector.ClassifySource(executablePath, dataDirectory);
+        if (source.IsManagedBySakana)
+        {
+            return 0;
+        }
+
+        var normalized = executablePath.Replace('/', '\\');
+        if (normalized.Contains(@"\Program Files (x86)\", StringComparison.OrdinalIgnoreCase))
+        {
+            return 5;
+        }
+
+        return source.Label switch
+        {
+            "官方启动器" => 1,
+            "Microsoft JDK" or "Eclipse Temurin" or "Azul Zulu" or "Amazon Corretto" => 2,
+            "IDE 内置 JBR" => 4,
+            _ => 3
+        };
     }
 
     public async Task<JavaInstallation> InstallManagedRuntimeAsync(
@@ -106,6 +165,46 @@ public sealed class MojangJavaRuntimeManager : IJavaRuntimeCatalog
             ?? throw new InvalidDataException($"The downloaded Java {majorVersion} runtime could not be started.");
     }
 
+    public Task<bool> UninstallManagedRuntimeAsync(
+        string executablePath,
+        CancellationToken cancellationToken = default) =>
+        Task.Run(() =>
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(executablePath);
+            var fullExe = Path.GetFullPath(executablePath.Trim());
+            var managedRoot = Path.GetFullPath(Path.Combine(_dataDirectory, "runtimes"));
+            var rootPrefix = managedRoot.EndsWith(Path.DirectorySeparatorChar)
+                ? managedRoot
+                : managedRoot + Path.DirectorySeparatorChar;
+            if (!fullExe.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException("只能卸载由 Sakana 托管下载的 Java 运行时，不会修改系统或第三方 JDK。");
+            }
+
+            var relative = fullExe[rootPrefix.Length..];
+            var firstSep = relative.IndexOf(Path.DirectorySeparatorChar);
+            if (firstSep <= 0)
+            {
+                throw new InvalidDataException("无效的托管 Java 运行时路径。");
+            }
+
+            var componentFolder = Path.GetFullPath(Path.Combine(managedRoot, relative[..firstSep]));
+            if (!componentFolder.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase) || !Directory.Exists(componentFolder))
+            {
+                return false;
+            }
+
+            if ((File.GetAttributes(componentFolder) & FileAttributes.ReparsePoint) != 0)
+            {
+                throw new InvalidOperationException("拒绝删除符号链接目录。");
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            Directory.Delete(componentFolder, recursive: true);
+            _cachedInstallations = null;
+            return true;
+        }, cancellationToken);
+
     internal async Task<string> EnsureRuntimeAsync(
         Guid instanceId,
         MojangJavaVersion? javaVersion,
@@ -113,23 +212,28 @@ public sealed class MojangJavaRuntimeManager : IJavaRuntimeCatalog
         CancellationToken cancellationToken,
         bool forceRevalidation = false,
         string? preferredJavaExecutablePath = null,
-        bool preferManagedRuntime = false)
+        bool preferManagedRuntime = false,
+        bool allowFallbackOnVersionMismatch = false)
     {
         var requirement = ResolveRequirement(javaVersion);
         if (!string.IsNullOrWhiteSpace(preferredJavaExecutablePath))
         {
-            var preferred = await ReadJavaInstallationAsync(Path.GetFullPath(preferredJavaExecutablePath), cancellationToken);
-            if (preferred is null || preferred.MajorVersion != requirement.MajorVersion)
+            var preferredFullPath = JavaRuntimeInspector.NormalizeExecutablePath(preferredJavaExecutablePath);
+            var preferred = await ReadJavaInstallationAsync(preferredFullPath, cancellationToken);
+            if (preferred is not null && IsCompatiblePreferredJava(preferred.MajorVersion, requirement.MajorVersion, allowFallbackOnVersionMismatch))
             {
-                throw new InvalidOperationException($"The selected Java executable must be Java {requirement.MajorVersion}. Choose a matching Java version or use automatic selection.");
+                return preferred.ExecutablePath;
             }
 
-            return preferred.ExecutablePath;
+            if (!allowFallbackOnVersionMismatch)
+            {
+                throw new InvalidOperationException($"The selected Java executable must be Java {requirement.MajorVersion} or newer. Choose a compatible Java version or use automatic selection.");
+            }
         }
 
         if (!preferManagedRuntime)
         {
-            var installedJava = await DetectInstalledJavaAsync(cancellationToken);
+            var installedJava = await GetCachedOrDetectInstalledJavaAsync(cancellationToken);
             var compatibleJava = installedJava.FirstOrDefault(item => item.MajorVersion == requirement.MajorVersion);
             if (compatibleJava is not null)
             {
@@ -147,6 +251,17 @@ public sealed class MojangJavaRuntimeManager : IJavaRuntimeCatalog
         var component = ValidateSegment(requirement.Component, "Java runtime component");
         var catalogBytes = await GetRuntimeCatalogAsync(cancellationToken);
         var runtimeEntry = SelectRuntimeEntry(catalogBytes, platform, component);
+        if (runtimeEntry is null && CanEmulateLegacyRuntime(platform, requirement.MajorVersion))
+        {
+            platform = "windows-x64";
+            runtimeEntry = SelectRuntimeEntry(catalogBytes, platform, component);
+        }
+
+        if (runtimeEntry is null)
+        {
+            throw new InvalidOperationException($"Mojang does not currently publish the Java runtime component {component} for {platform}.");
+        }
+
         var manifestBytes = await GetVerifiedPackageManifestAsync(runtimeEntry.ManifestUrl, runtimeEntry.ManifestSha1, cancellationToken);
 
         var runtimeRelativeRoot = Path.Combine("runtimes", component, platform, component);
@@ -491,27 +606,36 @@ public sealed class MojangJavaRuntimeManager : IJavaRuntimeCatalog
         try
         {
             if (!process.Start()) return null;
-            var standardError = process.StandardError.ReadToEndAsync(cancellationToken);
-            var standardOutput = process.StandardOutput.ReadToEndAsync(cancellationToken);
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeout.CancelAfter(TimeSpan.FromSeconds(3));
+            timeout.CancelAfter(TimeSpan.FromSeconds(10));
+            var standardError = process.StandardError.ReadToEndAsync(timeout.Token);
+            var standardOutput = process.StandardOutput.ReadToEndAsync(timeout.Token);
             try
             {
                 await process.WaitForExitAsync(timeout.Token);
+                var output = $"{await standardError}\n{await standardOutput}";
+                // On 64-bit Windows, filter out explicit 32-bit JVMs (Minecraft 1.17+ LWJGL natives are 64-bit only
+                // and 32-bit JVMs crash when allocating >1.5 GB heap).
+                if (Environment.Is64BitOperatingSystem &&
+                    (output.Contains("32-Bit", StringComparison.OrdinalIgnoreCase) ||
+                     (output.Contains("Client VM", StringComparison.OrdinalIgnoreCase) && !output.Contains("64-Bit", StringComparison.OrdinalIgnoreCase))))
+                {
+                    return null;
+                }
+
+                var match = Regex.Match(output, "(?:version \\\"(?<version>[^\\\"]+)\\\"|openjdk (?<version>\\d+(?:\\.\\d+)*(?:[-+][0-9A-Za-z._-]+)?))", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+                if (!match.Success) return null;
+                var version = match.Groups["version"].Value;
+                var majorRaw = version.StartsWith("1.", StringComparison.Ordinal) ? version[2..] : version;
+                var majorMatch = Regex.Match(majorRaw, @"^\d+", RegexOptions.CultureInvariant);
+                if (!majorMatch.Success || !int.TryParse(majorMatch.Value, NumberStyles.None, CultureInfo.InvariantCulture, out var major)) return null;
+                return new JavaInstallation(version, major, Path.GetFullPath(executablePath));
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
-                try { process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
+                try { process.Kill(entireProcessTree: true); } catch { }
                 return null;
             }
-
-            var output = $"{await standardError}\n{await standardOutput}";
-            var match = Regex.Match(output, "(?:version \\\"(?<version>[^\\\"]+)\\\"|openjdk (?<version>\\d+(?:\\.\\d+)*))", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-            if (!match.Success) return null;
-            var version = match.Groups["version"].Value;
-            var majorText = version.StartsWith("1.", StringComparison.Ordinal) ? version[2..].Split('.')[0] : version.Split('.')[0];
-            if (!int.TryParse(majorText, NumberStyles.None, CultureInfo.InvariantCulture, out var major)) return null;
-            return new JavaInstallation(version, major, Path.GetFullPath(executablePath));
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
@@ -595,14 +719,14 @@ public sealed class MojangJavaRuntimeManager : IJavaRuntimeCatalog
         return bytes;
     }
 
-    private static RuntimeEntry SelectRuntimeEntry(byte[] catalogBytes, string platform, string component)
+    private static RuntimeEntry? SelectRuntimeEntry(byte[] catalogBytes, string platform, string component)
     {
         using var document = JsonDocument.Parse(catalogBytes, JsonOptions);
         if (!document.RootElement.TryGetProperty(platform, out var platformCatalog) ||
             !platformCatalog.TryGetProperty(component, out var componentVersions) ||
             componentVersions.ValueKind != JsonValueKind.Array || componentVersions.GetArrayLength() == 0)
         {
-            throw new InvalidOperationException($"Mojang does not currently publish the Java runtime component {component} for {platform}.");
+            return null;
         }
 
         var selectedEntry = componentVersions.EnumerateArray()

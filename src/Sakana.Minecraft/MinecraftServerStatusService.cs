@@ -4,6 +4,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Sakana.Application;
 using Sakana.Domain;
 
@@ -142,10 +143,12 @@ public sealed class MinecraftServerStatusService : IMinecraftServerStatusService
         return status with { IsOnline = true, LatencyMilliseconds = latency };
     }
 
+    private static readonly Regex FormattingCodePattern = new("§(?:#[0-9A-F]{6}|[0-9A-FK-ORX])", RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
     private static MinecraftServerStatus ParseStatus(JsonElement root)
     {
         var versionName = root.TryGetProperty("version", out var version) && version.TryGetProperty("name", out var name)
-            ? name.GetString()
+            ? StripFormattingCodes(name.GetString())
             : null;
         int? onlinePlayers = null;
         int? maxPlayers = null;
@@ -156,11 +159,17 @@ public sealed class MinecraftServerStatusService : IMinecraftServerStatusService
         }
 
         var description = root.TryGetProperty("description", out var descriptionNode)
-            ? ReadTextComponent(descriptionNode).Trim()
+            ? StripFormattingCodes(ReadTextComponent(descriptionNode))?.Trim() ?? string.Empty
             : string.Empty;
         if (description.Length > 240) description = description[..237] + "…";
 
         return new MinecraftServerStatus(true, null, versionName, onlinePlayers, maxPlayers, description, null);
+    }
+
+    private static string? StripFormattingCodes(string? value)
+    {
+        if (string.IsNullOrEmpty(value)) return value;
+        return FormattingCodePattern.Replace(value, string.Empty);
     }
 
     private static string ReadTextComponent(JsonElement element)

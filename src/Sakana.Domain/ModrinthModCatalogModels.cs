@@ -49,3 +49,53 @@ public sealed record ModrinthModUpdate(
     string FileName,
     string CurrentVersionNumber,
     ModrinthModRelease AvailableRelease);
+
+public sealed record ModrinthProjectGalleryImage(
+    string Url,
+    string? Title,
+    string? Description,
+    bool Featured);
+
+public sealed record ModrinthProjectDetails(
+    string ProjectId,
+    string Slug,
+    string Title,
+    string Description,
+    string Body,
+    string ProjectType,
+    long Downloads,
+    long Followers,
+    string? IconUrl,
+    string? LicenseId,
+    string? SourceUrl,
+    string? IssuesUrl,
+    string? WikiUrl,
+    string? ClientSide,
+    string? ServerSide,
+    IReadOnlyList<string> Categories,
+    IReadOnlyList<string> GameVersions,
+    IReadOnlyList<string> Loaders,
+    IReadOnlyList<ModrinthProjectGalleryImage> Gallery);
+
+public sealed record ModrinthTrackedModInfo(
+    string FileName,
+    string ProjectId,
+    string VersionId,
+    string VersionNumber);
+
+public sealed record ModrinthModIdentificationResult(
+    int ScannedCount,
+    int AlreadyTrackedCount,
+    int NewlyIdentifiedCount,
+    int UnmatchedCount,
+    IReadOnlyList<string> IdentifiedFileNames);
+
+public sealed record ModDependencyUnresolvedItem(
+    string ModId,
+    string Reason);
+
+public sealed record ModDependencyInstallResult(
+    IReadOnlyList<string> InstalledModIds,
+    IReadOnlyList<string> InstalledFileNames,
+    IReadOnlyList<string> EnabledFileNames,
+    IReadOnlyList<ModDependencyUnresolvedItem> Unresolved);

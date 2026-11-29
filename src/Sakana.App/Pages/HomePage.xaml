@@ -5,7 +5,7 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:viewModels="using:Sakana.App.ViewModels">
     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-        <Grid Padding="28,24,28,32">
+        <Grid Padding="28,24,28,36">
             <VisualStateManager.VisualStateGroups>
                 <VisualStateGroup>
                     <VisualState x:Name="WideState">
@@ -18,59 +18,114 @@
                             <AdaptiveTrigger MinWindowWidth="0" />
                         </VisualState.StateTriggers>
                         <VisualState.Setters>
-                            <Setter Target="HeroEmblemGrid.Visibility" Value="Collapsed" />
-                            <Setter Target="StatusCardBorder.(Grid.Row)" Value="1" />
-                            <Setter Target="StatusCardBorder.(Grid.Column)" Value="0" />
-                            <Setter Target="StatusCardBorder.(Grid.ColumnSpan)" Value="2" />
-                            <Setter Target="OverviewCardBorder.(Grid.ColumnSpan)" Value="2" />
-                            <Setter Target="ActiveProcessCardBorder.(Grid.Row)" Value="1" />
-                            <Setter Target="ActiveProcessCardBorder.(Grid.Column)" Value="0" />
-                            <Setter Target="ActiveProcessCardBorder.(Grid.ColumnSpan)" Value="2" />
-                            <Setter Target="HistoryCardBorder.(Grid.ColumnSpan)" Value="2" />
+                            <Setter Target="HeaderButtonsPanel.(Grid.Row)" Value="1" />
+                            <Setter Target="HeaderButtonsPanel.(Grid.Column)" Value="0" />
+                            <Setter Target="HeaderButtonsPanel.HorizontalAlignment" Value="Left" />
+                            <Setter Target="HeaderButtonsPanel.Margin" Value="0,12,0,0" />
+                            <Setter Target="InstancesOverviewCard.(Grid.Row)" Value="0" />
+                            <Setter Target="InstancesOverviewCard.(Grid.Column)" Value="0" />
+                            <Setter Target="InstancesOverviewCard.(Grid.ColumnSpan)" Value="2" />
+                            <Setter Target="RunningGamesCard.(Grid.Row)" Value="1" />
+                            <Setter Target="RunningGamesCard.(Grid.Column)" Value="0" />
+                            <Setter Target="RunningGamesCard.(Grid.ColumnSpan)" Value="2" />
+                            <Setter Target="RecentLaunchesCard.(Grid.Row)" Value="2" />
+                            <Setter Target="RecentLaunchesCard.(Grid.Column)" Value="0" />
+                            <Setter Target="RecentLaunchesCard.(Grid.ColumnSpan)" Value="2" />
+                            <Setter Target="LauncherOverviewCard.(Grid.Row)" Value="3" />
+                            <Setter Target="LauncherOverviewCard.(Grid.Column)" Value="0" />
+                            <Setter Target="LauncherOverviewCard.(Grid.ColumnSpan)" Value="2" />
                         </VisualState.Setters>
                     </VisualState>
                 </VisualStateGroup>
             </VisualStateManager.VisualStateGroups>
 
-            <StackPanel MaxWidth="1360" HorizontalAlignment="Stretch" Spacing="20">
-                <StackPanel Spacing="4">
-                    <TextBlock Text="SAKANA  /  MINECRAFT JAVA" FontSize="12" FontWeight="SemiBold" CharacterSpacing="120" Foreground="{ThemeResource SakanaAccentBrush}" />
-                    <TextBlock Text="欢迎回来" FontSize="28" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
-                    <TextBlock Text="把你的 Minecraft 世界整理在一个清晰、安静的空间里。" FontSize="14" Foreground="{ThemeResource SakanaMutedBrush}" />
-                </StackPanel>
+            <StackPanel MaxWidth="1200" HorizontalAlignment="Stretch" Spacing="18">
+                <!-- Clean Action Header -->
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
 
-                <Border CornerRadius="16" Padding="26" Background="{ThemeResource SakanaSurfaceBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
-                    <Grid ColumnSpacing="20">
+                    <StackPanel Spacing="2">
+                        <TextBlock Text="欢迎回来" FontSize="26" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
+                        <TextBlock Text="一键启动最近实例，或进入实例库管理配置。" FontSize="13" Foreground="{ThemeResource SakanaMutedBrush}" TextWrapping="Wrap" />
+                    </StackPanel>
+
+                    <StackPanel
+                        x:Name="HeaderButtonsPanel"
+                        Grid.Column="1"
+                        Orientation="Horizontal"
+                        Spacing="8"
+                        HorizontalAlignment="Right"
+                        VerticalAlignment="Center">
+                        <Button Content="打开实例库" Click="OpenLibrary_Click" Padding="14,8" />
+                        <Button Content="＋  新建实例" Click="CreateProfile_Click" Padding="15,8" Style="{ThemeResource AccentButtonStyle}" FontWeight="SemiBold" />
+                    </StackPanel>
+                </Grid>
+
+                <InfoBar x:Name="LoadErrorInfoBar" IsOpen="False" Visibility="{x:Bind LoadErrorInfoBar.IsOpen, Mode=OneWay}" Severity="Error" Title="首页操作提示" IsClosable="True" />
+
+                <!-- Quick Continue Playing Bar -->
+                <Border
+                    x:Name="QuickContinueCard"
+                    Visibility="Collapsed"
+                    Padding="20,16"
+                    CornerRadius="14"
+                    Background="{ThemeResource SakanaSurfaceBrush}"
+                    BorderBrush="{ThemeResource SakanaStrokeBrush}"
+                    BorderThickness="1">
+                    <Grid ColumnSpacing="16">
                         <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
 
-                        <StackPanel Spacing="12" VerticalAlignment="Center">
-                            <Border Background="{ThemeResource SakanaAccentSoftBrush}" CornerRadius="8" Padding="10,4" HorizontalAlignment="Left">
-                                <TextBlock Text="VANILLA · FABRIC · QUILT · FORGE · NEOFORGE" FontSize="11" FontWeight="SemiBold" CharacterSpacing="80" Foreground="{ThemeResource SakanaAccentBrush}" />
-                            </Border>
-                            <TextBlock Text="你的下一段冒险，&#10;从这里开始。" FontSize="30" FontWeight="SemiBold" TextWrapping="Wrap" Foreground="{ThemeResource SakanaTextBrush}" />
-                            <TextBlock Text="创建独立实例，自由选择原版或主流模组加载器，自动准备匹配的游戏文件与 Java 运行时。" FontSize="14" TextWrapping="Wrap" Foreground="{ThemeResource SakanaMutedBrush}" MaxWidth="560" />
-                            <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,2,0,0">
-                                <Button Content="打开实例库" Click="OpenLibrary_Click" Padding="16,9" Style="{ThemeResource AccentButtonStyle}" FontWeight="SemiBold" />
-                                <Button Content="浏览或创建配置" Click="CreateProfile_Click" Padding="16,9" />
-                            </StackPanel>
+                        <Border Width="48" Height="48" CornerRadius="12" Background="{ThemeResource SakanaAccentSoftBrush}">
+                            <Path
+                                Width="22"
+                                Height="22"
+                                Stretch="Uniform"
+                                Fill="{ThemeResource SakanaAccentBrush}"
+                                Data="M12,2 L21,7 L21,17 L12,22 L3,17 L3,7 Z M12,4.2 L5.4,8 L12,11.8 L18.6,8 Z M4.8,9.8 L4.8,15.9 L11.1,19.5 L11.1,13.4 Z M19.2,9.8 L12.9,13.4 L12.9,19.5 L19.2,15.9 Z" />
+                        </Border>
+
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                            <TextBlock Text="继续游玩" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource SakanaAccentBrush}" />
+                            <TextBlock x:Name="QuickContinueName" FontSize="18" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" TextTrimming="CharacterEllipsis" />
+                            <TextBlock x:Name="QuickContinueVersion" FontSize="13" Foreground="{ThemeResource SakanaMutedBrush}" TextTrimming="CharacterEllipsis" />
                         </StackPanel>
 
-                        <Grid x:Name="HeroEmblemGrid" Grid.Column="1" Width="220" MinHeight="190">
-                            <Ellipse Width="210" Height="210" HorizontalAlignment="Center" VerticalAlignment="Center" Fill="{ThemeResource SakanaAccentSoftBrush}" Opacity="0.9" />
-                            <Ellipse Width="148" Height="148" HorizontalAlignment="Center" VerticalAlignment="Center" Fill="{ThemeResource SakanaAccentBrush}" Opacity="0.2" />
-                            <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="8">
-                                <Image Source="ms-appx:///Assets/Square150x150Logo.scale-200.png" Width="76" Height="76" HorizontalAlignment="Center" />
-                                <TextBlock Text="S A K A N A" FontSize="11" FontWeight="SemiBold" CharacterSpacing="240" HorizontalAlignment="Center" Foreground="{ThemeResource SakanaTextBrush}" />
-                            </StackPanel>
-                        </Grid>
+                        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                            <Button
+                                x:Name="QuickContinueLaunchButton"
+                                Click="QuickContinueLaunch_Click"
+                                Padding="18,9"
+                                Style="{ThemeResource AccentButtonStyle}"
+                                FontWeight="SemiBold">
+                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                    <FontIcon Glyph="&#xE768;" FontSize="12" />
+                                    <TextBlock Text="一键启动" />
+                                </StackPanel>
+                            </Button>
+                            <Button
+                                x:Name="QuickContinueStopButton"
+                                Content="停止游戏"
+                                Click="QuickContinueStop_Click"
+                                Visibility="Collapsed"
+                                Padding="14,9" />
+                            <Button x:Name="QuickContinueDetailButton" Content="管理详情" Click="QuickContinueDetail_Click" Padding="12,9" />
+                            <Button Content="查看日志" Click="OpenLogs_Click" Padding="12,9" />
+                        </StackPanel>
                     </Grid>
                 </Border>
 
-                <InfoBar x:Name="LoadErrorInfoBar" IsOpen="False" Severity="Error" Title="首页数据加载失败" Message="无法读取实例配置或启动记录。请检查本地数据目录，并查看 Sakana 日志。" />
-
+                <!-- Main 2x2 Row-Aligned Dashboard Grid -->
                 <Grid ColumnSpacing="16" RowSpacing="16">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="2*" />
@@ -79,139 +134,88 @@
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
-                    </Grid.RowDefinitions>
-
-                    <Border x:Name="OverviewCardBorder" Padding="20" CornerRadius="14" Background="{ThemeResource SakanaSurfaceBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
-                        <StackPanel Spacing="14">
-                            <Grid>
-                                <StackPanel Spacing="2">
-                                    <TextBlock Text="实例概览" FontSize="18" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
-                                    <TextBlock Text="{x:Bind ViewModel.ProfileCountText, Mode=OneWay}" FontSize="13" Foreground="{ThemeResource SakanaMutedBrush}" />
-                                </StackPanel>
-                                <Button Content="管理实例" Click="OpenLibrary_Click" HorizontalAlignment="Right" VerticalAlignment="Center" />
-                            </Grid>
-                            <Border x:Name="EmptyProfilesState" Padding="16" CornerRadius="10" Background="{ThemeResource SakanaSurfaceRaisedBrush}">
-                                <TextBlock Text="还没有实例配置。前往实例库创建一个配置，开始整理你的游戏版本。" TextWrapping="Wrap" Foreground="{ThemeResource SakanaMutedBrush}" />
-                            </Border>
-                            <ItemsControl x:Name="ProfileItems" ItemsSource="{x:Bind ViewModel.ProfileSummaries, Mode=OneWay}" Visibility="Collapsed">
-                                <ItemsControl.ItemsPanel>
-                                    <ItemsPanelTemplate>
-                                        <StackPanel Spacing="8" />
-                                    </ItemsPanelTemplate>
-                                </ItemsControl.ItemsPanel>
-                                <ItemsControl.ItemTemplate>
-                                    <DataTemplate x:DataType="viewModels:HomeInstanceSummary">
-                                        <Border Padding="12" CornerRadius="10" Background="{ThemeResource SakanaSurfaceRaisedBrush}">
-                                            <Grid ColumnSpacing="12">
-                                                <Grid.ColumnDefinitions>
-                                                    <ColumnDefinition Width="Auto" />
-                                                    <ColumnDefinition Width="*" />
-                                                    <ColumnDefinition Width="Auto" />
-                                                </Grid.ColumnDefinitions>
-                                                <Border Width="40" Height="40" CornerRadius="10" Background="{ThemeResource SakanaAccentSoftBrush}">
-                                                    <Path
-                                                        Width="18"
-                                                        Height="18"
-                                                        Stretch="Uniform"
-                                                        Fill="{ThemeResource SakanaAccentBrush}"
-                                                        Data="M12,2 L21,7 L21,17 L12,22 L3,17 L3,7 Z M12,4.2 L5.4,8 L12,11.8 L18.6,8 Z M4.8,9.8 L4.8,15.9 L11.1,19.5 L11.1,13.4 Z M19.2,9.8 L12.9,13.4 L12.9,19.5 L19.2,15.9 Z" />
-                                                </Border>
-                                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
-                                                    <TextBlock Text="{x:Bind Name}" FontSize="14" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" TextTrimming="CharacterEllipsis" />
-                                                    <TextBlock Text="{x:Bind VersionLabel}" FontSize="12" Foreground="{ThemeResource SakanaMutedBrush}" TextTrimming="CharacterEllipsis" />
-                                                </StackPanel>
-                                                <Border Grid.Column="2" Padding="8,3" CornerRadius="99" Background="{ThemeResource SakanaSuccessSoftBrush}" VerticalAlignment="Center" Visibility="{x:Bind ReadyVisibility}">
-                                                    <TextBlock Text="{x:Bind StateLabel}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource SakanaSuccessBrush}" />
-                                                </Border>
-                                                <Border Grid.Column="2" Padding="8,3" CornerRadius="99" Background="{ThemeResource SakanaNeutralBadgeBrush}" VerticalAlignment="Center" Visibility="{x:Bind PendingVisibility}">
-                                                    <TextBlock Text="{x:Bind StateLabel}" FontSize="12" Foreground="{ThemeResource SakanaMutedBrush}" />
-                                                </Border>
-                                            </Grid>
-                                        </Border>
-                                    </DataTemplate>
-                                </ItemsControl.ItemTemplate>
-                            </ItemsControl>
-                        </StackPanel>
-                    </Border>
-
-                    <Border x:Name="StatusCardBorder" Grid.Column="1" Padding="20" CornerRadius="14" Background="{ThemeResource SakanaSurfaceBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
-                        <StackPanel Spacing="12">
-                            <TextBlock Text="工作区状态" FontSize="18" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
-                            <TextBlock Text="{x:Bind ViewModel.ReadySummaryText, Mode=OneWay}" FontSize="13" TextWrapping="Wrap" Foreground="{ThemeResource SakanaMutedBrush}" />
-                            <Border Height="1" Background="{ThemeResource SakanaStrokeBrush}" />
-                            <StackPanel Orientation="Horizontal" Spacing="8">
-                                <Ellipse Width="8" Height="8" Fill="{ThemeResource SakanaSuccessBrush}" VerticalAlignment="Center" />
-                                <TextBlock Text="本地实例存储已就绪" FontSize="13" Foreground="{ThemeResource SakanaTextBrush}" />
-                            </StackPanel>
-                            <TextBlock Text="设置、实例目录与账户凭据均安全保存在本地设备上。" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource SakanaMutedBrush}" />
-                        </StackPanel>
-                    </Border>
-                </Grid>
-
-                <Grid ColumnSpacing="16" RowSpacing="16">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="2*" />
-                        <ColumnDefinition Width="1*" />
-                    </Grid.ColumnDefinitions>
-                    <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
 
-                    <Border x:Name="HistoryCardBorder" Padding="20" CornerRadius="14" Background="{ThemeResource SakanaSurfaceBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
+                    <!-- Row 0, Col 0: Instances Overview (Compact Summary — full list lives in Library) -->
+                    <Border
+                        x:Name="InstancesOverviewCard"
+                        Grid.Row="0"
+                        Grid.Column="0"
+                        VerticalAlignment="Stretch"
+                        Padding="20"
+                        CornerRadius="14"
+                        Background="{ThemeResource SakanaSurfaceBrush}"
+                        BorderBrush="{ThemeResource SakanaStrokeBrush}"
+                        BorderThickness="1">
                         <StackPanel Spacing="14">
-                            <Grid>
-                                <StackPanel Spacing="2">
-                                    <TextBlock Text="最近启动" FontSize="18" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
-                                    <TextBlock Text="最近 12 次游戏运行记录" FontSize="13" Foreground="{ThemeResource SakanaMutedBrush}" />
+                            <Grid ColumnSpacing="10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Spacing="2" VerticalAlignment="Center">
+                                    <TextBlock Text="实例概览" FontSize="18" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Text="{x:Bind ViewModel.ProfileCountText, Mode=OneWay}" FontSize="13" Foreground="{ThemeResource SakanaMutedBrush}" TextTrimming="CharacterEllipsis" />
                                 </StackPanel>
-                                <Button Content="查看实例库" Click="OpenLibrary_Click" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                <Button Grid.Column="1" Content="管理实例" Click="OpenLibrary_Click" HorizontalAlignment="Right" VerticalAlignment="Center" />
                             </Grid>
-                            <Border x:Name="HistoryEmptyState" Padding="16" CornerRadius="10" Background="{ThemeResource SakanaSurfaceRaisedBrush}">
-                                <TextBlock Text="还没有启动记录。连接 Microsoft 账户并启动 Minecraft 后，最近运行情况会显示在这里。" TextWrapping="Wrap" Foreground="{ThemeResource SakanaMutedBrush}" />
+                            <Border x:Name="EmptyProfilesState" Padding="18" CornerRadius="10" Background="{ThemeResource SakanaSurfaceRaisedBrush}">
+                                <StackPanel Spacing="10">
+                                    <TextBlock Text="还没有实例配置。创建一个实例或导入整合包，开始整理你的游戏版本。" TextWrapping="Wrap" Foreground="{ThemeResource SakanaMutedBrush}" />
+                                    <Button Content="前往实例库创建" Click="CreateProfile_Click" Style="{ThemeResource AccentButtonStyle}" HorizontalAlignment="Left" />
+                                </StackPanel>
                             </Border>
-                            <ItemsControl x:Name="HistoryItems" ItemsSource="{x:Bind ViewModel.RecentLaunches, Mode=OneWay}" Visibility="Collapsed">
-                                <ItemsControl.ItemsPanel>
-                                    <ItemsPanelTemplate>
-                                        <StackPanel Spacing="8" />
-                                    </ItemsPanelTemplate>
-                                </ItemsControl.ItemsPanel>
-                                <ItemsControl.ItemTemplate>
-                                    <DataTemplate x:DataType="viewModels:LaunchHistoryCardViewModel">
-                                        <Border Padding="12" CornerRadius="10" Background="{ThemeResource SakanaSurfaceRaisedBrush}">
-                                            <Grid ColumnSpacing="12">
-                                                <Grid.ColumnDefinitions>
-                                                    <ColumnDefinition Width="Auto" />
-                                                    <ColumnDefinition Width="*" />
-                                                </Grid.ColumnDefinitions>
-                                                <Border Width="38" Height="38" CornerRadius="10" Background="{ThemeResource SakanaAccentSoftBrush}">
-                                                    <SymbolIcon Symbol="Play" Foreground="{ThemeResource SakanaAccentBrush}" />
-                                                </Border>
-                                                <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
-                                                    <Grid ColumnSpacing="8">
-                                                        <Grid.ColumnDefinitions>
-                                                            <ColumnDefinition Width="*" />
-                                                            <ColumnDefinition Width="Auto" />
-                                                        </Grid.ColumnDefinitions>
-                                                        <TextBlock Text="{x:Bind InstanceName}" FontSize="14" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
-                                                        <TextBlock Grid.Column="1" Text="{x:Bind StatusText}" FontSize="12" Foreground="{ThemeResource SakanaAccentBrush}" />
-                                                    </Grid>
-                                                    <TextBlock Text="{x:Bind VersionText}" FontSize="12" Foreground="{ThemeResource SakanaMutedBrush}" />
-                                                    <TextBlock Text="{x:Bind StartedAtText}" FontSize="11" Foreground="{ThemeResource SakanaMutedBrush}" />
-                                                </StackPanel>
-                                            </Grid>
-                                        </Border>
-                                    </DataTemplate>
-                                </ItemsControl.ItemTemplate>
-                            </ItemsControl>
+                            <Grid x:Name="ProfilesSummaryPanel" ColumnSpacing="10" Visibility="Collapsed">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+
+                                <Border Grid.Column="0" Padding="14,12" CornerRadius="10" Background="{ThemeResource SakanaSurfaceRaisedBrush}">
+                                    <StackPanel Spacing="3">
+                                        <TextBlock Text="全部实例" FontSize="12" Foreground="{ThemeResource SakanaMutedBrush}" />
+                                        <TextBlock Text="{x:Bind ViewModel.TotalInstancesCountText, Mode=OneWay}" FontSize="22" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
+                                        <TextBlock Text="{x:Bind ViewModel.LoaderBreakdownText, Mode=OneWay}" FontSize="11" Foreground="{ThemeResource SakanaMutedBrush}" TextTrimming="CharacterEllipsis" />
+                                    </StackPanel>
+                                </Border>
+
+                                <Border Grid.Column="1" Padding="14,12" CornerRadius="10" Background="{ThemeResource SakanaSurfaceRaisedBrush}">
+                                    <StackPanel Spacing="3">
+                                        <TextBlock Text="环境已就绪" FontSize="12" Foreground="{ThemeResource SakanaMutedBrush}" />
+                                        <TextBlock Text="{x:Bind ViewModel.ReadyInstancesCountText, Mode=OneWay}" FontSize="22" FontWeight="SemiBold" Foreground="{ThemeResource SakanaSuccessBrush}" />
+                                        <TextBlock Text="随时一键启动" FontSize="11" Foreground="{ThemeResource SakanaMutedBrush}" TextTrimming="CharacterEllipsis" />
+                                    </StackPanel>
+                                </Border>
+
+                                <Border Grid.Column="2" Padding="14,12" CornerRadius="10" Background="{ThemeResource SakanaSurfaceRaisedBrush}">
+                                    <StackPanel Spacing="3">
+                                        <TextBlock Text="待安装 / 处理" FontSize="12" Foreground="{ThemeResource SakanaMutedBrush}" />
+                                        <TextBlock Text="{x:Bind ViewModel.PendingInstancesCountText, Mode=OneWay}" FontSize="22" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
+                                        <TextBlock Text="{x:Bind ViewModel.PendingInstancesHintText, Mode=OneWay}" FontSize="11" Foreground="{ThemeResource SakanaMutedBrush}" TextTrimming="CharacterEllipsis" />
+                                    </StackPanel>
+                                </Border>
+                            </Grid>
                         </StackPanel>
                     </Border>
 
-                    <Border x:Name="ActiveProcessCardBorder" Grid.Column="1" Padding="20" CornerRadius="14" Background="{ThemeResource SakanaSurfaceBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
+                    <!-- Row 0, Col 1: Running Games (parallel with Instances Overview) -->
+                    <Border
+                        x:Name="RunningGamesCard"
+                        Grid.Row="0"
+                        Grid.Column="1"
+                        VerticalAlignment="Stretch"
+                        Padding="20"
+                        CornerRadius="14"
+                        Background="{ThemeResource SakanaSurfaceBrush}"
+                        BorderBrush="{ThemeResource SakanaStrokeBrush}"
+                        BorderThickness="1">
                         <StackPanel Spacing="14">
                             <StackPanel Spacing="2">
                                 <TextBlock Text="运行中的游戏" FontSize="18" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
-                                <TextBlock Text="实时进程状态" FontSize="13" Foreground="{ThemeResource SakanaMutedBrush}" />
+                                <TextBlock Text="实时进程与运行时长" FontSize="13" Foreground="{ThemeResource SakanaMutedBrush}" />
                             </StackPanel>
                             <Border x:Name="ActiveProcessEmptyState" Padding="16" CornerRadius="10" Background="{ThemeResource SakanaSurfaceRaisedBrush}">
                                 <TextBlock Text="当前没有运行中的 Minecraft 进程。" TextWrapping="Wrap" Foreground="{ThemeResource SakanaMutedBrush}" />
@@ -225,19 +229,216 @@
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate x:DataType="viewModels:ActiveGameProcessViewModel">
                                         <Border Padding="14" CornerRadius="10" Background="{ThemeResource SakanaSurfaceRaisedBrush}">
-                                            <StackPanel Spacing="6">
-                                                <StackPanel Orientation="Horizontal" Spacing="8">
-                                                    <Ellipse Width="8" Height="8" Fill="{ThemeResource SakanaSuccessBrush}" VerticalAlignment="Center" />
-                                                    <TextBlock Text="正在运行" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource SakanaSuccessBrush}" />
-                                                </StackPanel>
-                                                <TextBlock Text="{x:Bind VersionText}" FontSize="15" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
+                                            <StackPanel Spacing="5">
+                                                <Grid ColumnSpacing="8">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                                        <Ellipse Width="8" Height="8" Fill="{ThemeResource SakanaSuccessBrush}" VerticalAlignment="Center" />
+                                                        <TextBlock Text="正在运行" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource SakanaSuccessBrush}" />
+                                                    </StackPanel>
+                                                    <TextBlock Grid.Column="1" Text="{x:Bind ElapsedTimeText, Mode=OneWay}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource SakanaAccentBrush}" />
+                                                </Grid>
+                                                <TextBlock Text="{x:Bind TitleText}" FontSize="15" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" TextTrimming="CharacterEllipsis" />
+                                                <TextBlock Text="{x:Bind VersionText}" FontSize="12" Foreground="{ThemeResource SakanaMutedBrush}" />
                                                 <TextBlock Text="{x:Bind ProcessIdText}" FontSize="12" Foreground="{ThemeResource SakanaMutedBrush}" />
                                                 <TextBlock Text="{x:Bind StartedAtText}" FontSize="12" Foreground="{ThemeResource SakanaMutedBrush}" />
+                                                <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,4,0,0">
+                                                    <Button Content="停止" Tag="{x:Bind InstanceId}" Click="StopInstance_Click" Padding="12,5" />
+                                                    <Button Content="查看日志" Click="OpenLogs_Click" Padding="12,5" />
+                                                </StackPanel>
                                             </StackPanel>
                                         </Border>
                                     </DataTemplate>
                                 </ItemsControl.ItemTemplate>
                             </ItemsControl>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Row 1, Col 0: Recent Launches -->
+                    <Border
+                        x:Name="RecentLaunchesCard"
+                        Grid.Row="1"
+                        Grid.Column="0"
+                        VerticalAlignment="Stretch"
+                        Padding="20"
+                        CornerRadius="14"
+                        Background="{ThemeResource SakanaSurfaceBrush}"
+                        BorderBrush="{ThemeResource SakanaStrokeBrush}"
+                        BorderThickness="1">
+                        <StackPanel Spacing="14">
+                            <Grid ColumnSpacing="10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Spacing="2" VerticalAlignment="Center">
+                                    <TextBlock Text="最近启动" FontSize="18" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Text="最近 5 次游戏运行记录" FontSize="13" Foreground="{ThemeResource SakanaMutedBrush}" TextTrimming="CharacterEllipsis" />
+                                </StackPanel>
+                                <Button Grid.Column="1" Content="查看日志" Click="OpenLogs_Click" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                            </Grid>
+                            <Border x:Name="HistoryEmptyState" Padding="16" CornerRadius="10" Background="{ThemeResource SakanaSurfaceRaisedBrush}">
+                                <TextBlock Text="还没有启动记录。连接 Microsoft 账户并启动 Minecraft 后，最近运行情况会显示在这里。" TextWrapping="Wrap" Foreground="{ThemeResource SakanaMutedBrush}" />
+                            </Border>
+                            <ItemsControl x:Name="HistoryItems" ItemsSource="{x:Bind ViewModel.RecentLaunches, Mode=OneWay}" Visibility="Collapsed">
+                                <ItemsControl.ItemsPanel>
+                                    <ItemsPanelTemplate>
+                                        <StackPanel Spacing="6" />
+                                    </ItemsPanelTemplate>
+                                </ItemsControl.ItemsPanel>
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="viewModels:LaunchHistoryCardViewModel">
+                                        <Border Padding="12,9" CornerRadius="10" Background="{ThemeResource SakanaSurfaceRaisedBrush}">
+                                            <Grid ColumnSpacing="10">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto" />
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <Border Width="32" Height="32" CornerRadius="8" Background="{ThemeResource SakanaAccentSoftBrush}" VerticalAlignment="Center">
+                                                    <FontIcon Glyph="&#xE768;" FontSize="12" Foreground="{ThemeResource SakanaAccentBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                </Border>
+                                                <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center">
+                                                    <TextBlock Text="{x:Bind InstanceName}" FontSize="13" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" TextTrimming="CharacterEllipsis" />
+                                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                                        <TextBlock Text="{x:Bind VersionText}" FontSize="11" Foreground="{ThemeResource SakanaMutedBrush}" />
+                                                        <TextBlock Text="·" FontSize="11" Foreground="{ThemeResource SakanaMutedBrush}" />
+                                                        <TextBlock Text="{x:Bind StartedAtText}" FontSize="11" Foreground="{ThemeResource SakanaMutedBrush}" />
+                                                    </StackPanel>
+                                                </StackPanel>
+                                                <TextBlock Grid.Column="2" Text="{x:Bind StatusText}" FontSize="12" Foreground="{ThemeResource SakanaAccentBrush}" VerticalAlignment="Center" />
+                                            </Grid>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Row 1, Col 1: Launcher Overview & Quick Tools (strictly parallel with Recent Launches) -->
+                    <Border
+                        x:Name="LauncherOverviewCard"
+                        Grid.Row="1"
+                        Grid.Column="1"
+                        VerticalAlignment="Stretch"
+                        Padding="20"
+                        CornerRadius="14"
+                        Background="{ThemeResource SakanaSurfaceBrush}"
+                        BorderBrush="{ThemeResource SakanaStrokeBrush}"
+                        BorderThickness="1">
+                        <StackPanel Spacing="12">
+                            <Grid ColumnSpacing="10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Spacing="2" VerticalAlignment="Center">
+                                    <TextBlock Text="启动器概况" FontSize="18" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Text="账户、统计与快捷工具" FontSize="13" Foreground="{ThemeResource SakanaMutedBrush}" TextTrimming="CharacterEllipsis" />
+                                </StackPanel>
+                                <Button Grid.Column="1" Content="设置" Click="OpenSettings_Click" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                            </Grid>
+
+                            <!-- Live Environment Summary Rows -->
+                            <StackPanel Spacing="8">
+                                <!-- Active Account -->
+                                <Button Click="OpenAccounts_Click" Padding="0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Background="Transparent" BorderThickness="0">
+                                    <Border Padding="12,10" CornerRadius="10" Background="{ThemeResource SakanaSurfaceRaisedBrush}">
+                                        <Grid ColumnSpacing="10">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <Border Width="30" Height="30" CornerRadius="7" Background="{ThemeResource SakanaAccentSoftBrush}" VerticalAlignment="Center">
+                                                <Grid>
+                                                    <FontIcon Glyph="&#xE77B;" FontSize="15" Foreground="{ThemeResource SakanaAccentBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="{x:Bind ViewModel.AccountAvatarFallbackVisibility, Mode=OneWay}" />
+                                                    <Image Source="{x:Bind ViewModel.AccountAvatarImage, Mode=OneWay}" Stretch="UniformToFill" Visibility="{x:Bind ViewModel.AccountAvatarImageVisibility, Mode=OneWay}" />
+                                                </Grid>
+                                            </Border>
+                                            <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center">
+                                                <TextBlock Text="{x:Bind ViewModel.AccountNameText, Mode=OneWay}" FontSize="13" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" TextTrimming="CharacterEllipsis" />
+                                                <TextBlock Text="{x:Bind ViewModel.AccountStatusText, Mode=OneWay}" FontSize="11" Foreground="{ThemeResource SakanaMutedBrush}" TextTrimming="CharacterEllipsis" />
+                                            </StackPanel>
+                                            <Ellipse Grid.Column="2" Width="8" Height="8" Fill="{ThemeResource SakanaSuccessBrush}" VerticalAlignment="Center" Visibility="{x:Bind ViewModel.AccountReadyVisibility, Mode=OneWay}" />
+                                            <Ellipse Grid.Column="2" Width="8" Height="8" Fill="{ThemeResource SakanaWarningBrush}" VerticalAlignment="Center" Visibility="{x:Bind ViewModel.AccountWarningVisibility, Mode=OneWay}" />
+                                            <Ellipse Grid.Column="2" Width="8" Height="8" Fill="{ThemeResource SakanaMutedBrush}" VerticalAlignment="Center" Visibility="{x:Bind ViewModel.AccountMutedVisibility, Mode=OneWay}" />
+                                        </Grid>
+                                    </Border>
+                                </Button>
+
+                                <!-- Playtime & Launches -->
+                                <Border Padding="12,10" CornerRadius="10" Background="{ThemeResource SakanaSurfaceRaisedBrush}">
+                                    <Grid ColumnSpacing="10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <FontIcon Glyph="&#xE916;" FontSize="16" Foreground="{ThemeResource SakanaAccentBrush}" VerticalAlignment="Center" />
+                                        <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center">
+                                            <TextBlock Text="{x:Bind ViewModel.TotalPlaytimeText, Mode=OneWay}" FontSize="13" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" TextTrimming="CharacterEllipsis" />
+                                            <TextBlock Text="{x:Bind ViewModel.TotalLaunchSummaryText, Mode=OneWay}" FontSize="11" Foreground="{ThemeResource SakanaMutedBrush}" TextTrimming="CharacterEllipsis" />
+                                        </StackPanel>
+                                    </Grid>
+                                </Border>
+
+                                <!-- Download Source & Local Storage -->
+                                <Button Click="OpenDownloads_Click" Padding="0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Background="Transparent" BorderThickness="0">
+                                    <Border Padding="12,10" CornerRadius="10" Background="{ThemeResource SakanaSurfaceRaisedBrush}">
+                                        <Grid ColumnSpacing="10">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+                                            <FontIcon Glyph="&#xE896;" FontSize="16" Foreground="{ThemeResource SakanaAccentBrush}" VerticalAlignment="Center" />
+                                            <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center">
+                                                <TextBlock Text="{x:Bind ViewModel.NetworkSourceText, Mode=OneWay}" FontSize="13" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" TextTrimming="CharacterEllipsis" />
+                                                <TextBlock Text="{x:Bind ViewModel.StorageUsageText, Mode=OneWay}" FontSize="11" Foreground="{ThemeResource SakanaMutedBrush}" TextTrimming="CharacterEllipsis" />
+                                            </StackPanel>
+                                        </Grid>
+                                    </Border>
+                                </Button>
+                            </StackPanel>
+
+                            <!-- Quick Action 2x2 Grid -->
+                            <Grid ColumnSpacing="8" RowSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                </Grid.RowDefinitions>
+
+                                <Button Grid.Row="0" Grid.Column="0" Click="OpenDiscover_Click" HorizontalAlignment="Stretch" Padding="10,8">
+                                    <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Center">
+                                        <FontIcon Glyph="&#xE774;" FontSize="13" />
+                                        <TextBlock Text="发现内容" FontSize="12" />
+                                    </StackPanel>
+                                </Button>
+                                <Button Grid.Row="0" Grid.Column="1" Click="OpenSkins_Click" HorizontalAlignment="Stretch" Padding="10,8">
+                                    <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Center">
+                                        <FontIcon Glyph="&#xE779;" FontSize="13" />
+                                        <TextBlock Text="皮肤衣柜" FontSize="12" />
+                                    </StackPanel>
+                                </Button>
+                                <Button Grid.Row="1" Grid.Column="0" Click="OpenImport_Click" HorizontalAlignment="Stretch" Padding="10,8">
+                                    <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Center">
+                                        <FontIcon Glyph="&#xE8B5;" FontSize="13" />
+                                        <TextBlock Text="导入实例" FontSize="12" />
+                                    </StackPanel>
+                                </Button>
+                                <Button Grid.Row="1" Grid.Column="1" Click="OpenDataDirectory_Click" HorizontalAlignment="Stretch" Padding="10,8">
+                                    <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Center">
+                                        <FontIcon Glyph="&#xE838;" FontSize="13" />
+                                        <TextBlock Text="数据目录" FontSize="12" />
+                                    </StackPanel>
+                                </Button>
+                            </Grid>
                         </StackPanel>
                     </Border>
                 </Grid>

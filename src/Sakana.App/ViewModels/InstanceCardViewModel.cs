@@ -10,24 +10,37 @@ namespace Sakana.App.ViewModels;
 public sealed class InstanceCardViewModel : ViewModelBase
 {
     private InstanceProfile _profile;
-    private readonly GlobalLaunchSettings _globalLaunchSettings;
+    private GlobalLaunchSettings _globalLaunchSettings;
     private readonly string _dataDirectory;
     private double _progressValue;
     private string _progressStatus = string.Empty;
     private bool _isRunning;
     private bool _isLaunching;
+    private bool _lastLaunchFailed;
     private int? _processId;
+    private DateTimeOffset? _runningSinceUtc;
     private string? _lastLaunchStatus;
     private ImageSource? _iconImage;
     private bool? _quickPlaySupported;
     private string _quickPlaySupportText = "正在检查快速启动支持…";
+    private string _playtimeBadgeText = string.Empty;
+    private bool _isTransientImport;
 
-    public InstanceCardViewModel(InstanceProfile profile, GlobalLaunchSettings? globalLaunchSettings = null, string? dataDirectory = null)
+    public InstanceCardViewModel(InstanceProfile profile, GlobalLaunchSettings? globalLaunchSettings = null, string? dataDirectory = null, bool isTransientImport = false)
     {
         _profile = profile;
         _globalLaunchSettings = globalLaunchSettings ?? GlobalLaunchSettings.Default;
         _dataDirectory = dataDirectory ?? string.Empty;
+        _isTransientImport = isTransientImport;
         UpdateIconImage();
+    }
+
+    public bool IsTransientImport => _isTransientImport;
+
+    public void SetTransientProgress(string status, double percent = 0)
+    {
+        ProgressValue = percent;
+        ProgressStatus = status;
     }
 
     public Guid Id => _profile.Id;
@@ -62,7 +75,7 @@ public sealed class InstanceCardViewModel : ViewModelBase
         MinecraftLoaderType.Quilt => "Quilt",
         MinecraftLoaderType.Forge => "Forge",
         MinecraftLoaderType.NeoForge => "NeoForge",
-        _ => "原版"
+        _ => Services.AppLanguageService.T("原版")
     };
     public string OrganizationLabel
     {
@@ -96,14 +109,18 @@ public sealed class InstanceCardViewModel : ViewModelBase
     public bool Fullscreen => _profile.Fullscreen;
     public int WindowWidth => _profile.WindowWidth;
     public int WindowHeight => _profile.WindowHeight;
+    public string PreLaunchCommand => _profile.PreLaunchCommand ?? string.Empty;
+    public string PostExitCommand => _profile.PostExitCommand ?? string.Empty;
     public string MemoryLabel => UseAutomaticMemory
-        ? "内存 · 自动分配"
-        : $"内存 · {MinMemoryMb}–{MaxMemoryMb} MB";
+        ? Services.AppLanguageService.T("内存 · 自动分配")
+        : Services.AppLanguageService.Format("内存 · {0}–{1} MB", MinMemoryMb, MaxMemoryMb);
     public string CompactMemoryLabel => UseAutomaticMemory
-        ? "自动内存"
+        ? Services.AppLanguageService.T("自动内存")
         : $"{MinMemoryMb}–{MaxMemoryMb} MB";
+    public string PlaytimeBadgeText => _playtimeBadgeText;
+    public Visibility PlaytimeBadgeVisibility => string.IsNullOrEmpty(_playtimeBadgeText) ? Visibility.Collapsed : Visibility.Visible;
     public string? LastError => _profile.LastError;
-    public string QuickPlaySupportText => _quickPlaySupportText;
+    public string QuickPlaySupportText => Services.AppLanguageService.T(_quickPlaySupportText);
     public Visibility QuickPlaySupportVisibility => _profile.State == InstanceProfileState.Installed
         ? Visibility.Visible
         : Visibility.Collapsed;
@@ -113,13 +130,15 @@ public sealed class InstanceCardViewModel : ViewModelBase
     public bool IsRunning => _isRunning;
     public bool IsLaunching => _isLaunching;
 
-    public string LaunchStatusText => _isLaunching
+    public string LaunchStatusText => Services.AppLanguageService.T(_isLaunching
         ? "正在启动 Minecraft…"
         : _isRunning
-            ? $"正在运行 · PID {_processId}"
-            : _lastLaunchStatus ?? string.Empty;
+            ? _runningSinceUtc is DateTimeOffset since
+                ? $"正在运行 · {ActiveGameProcessViewModel.FormatElapsed(DateTimeOffset.UtcNow - since)} · PID {_processId}"
+                : $"正在运行 · PID {_processId}"
+            : _lastLaunchStatus ?? string.Empty);
 
-    public string StateText => _profile.State switch
+    public string StateText => Services.AppLanguageService.T(_profile.State switch
     {
         InstanceProfileState.Installing => string.IsNullOrWhiteSpace(_progressStatus) ? "正在准备安装" : _progressStatus,
         InstanceProfileState.Installed => _isLaunching || _isRunning || _lastLaunchStatus is not null
@@ -128,21 +147,23 @@ public sealed class InstanceCardViewModel : ViewModelBase
         InstanceProfileState.Cancelled => "安装已取消",
         InstanceProfileState.Failed => "安装失败",
         _ => "尚未安装"
-    };
+    });
 
-    public string StateBadgeText => _profile.State switch
+    public string StateBadgeText => Services.AppLanguageService.T(_profile.State switch
     {
         InstanceProfileState.Installing => "安装中",
         InstanceProfileState.Installed when _isLaunching => "正在启动…",
-        InstanceProfileState.Installed when _isRunning => $"运行中 · PID {_processId}",
+        InstanceProfileState.Installed when _isRunning => _runningSinceUtc is DateTimeOffset since
+            ? $"运行中 · {ActiveGameProcessViewModel.FormatElapsed(DateTimeOffset.UtcNow - since)}"
+            : $"运行中 · PID {_processId}",
         InstanceProfileState.Installed when _lastLaunchStatus is not null => _lastLaunchStatus,
         InstanceProfileState.Installed => "环境已就绪",
         InstanceProfileState.Cancelled => "已取消",
         InstanceProfileState.Failed => "安装失败",
         _ => "待安装"
-    };
+    });
 
-    public Visibility StateReadyVisibility => _profile.State == InstanceProfileState.Installed && !_isLaunching && !_isRunning
+    public Visibility StateReadyVisibility => _profile.State == InstanceProfileState.Installed && !_isLaunching && !_isRunning && !_lastLaunchFailed
         ? Visibility.Visible
         : Visibility.Collapsed;
 
@@ -155,7 +176,8 @@ public sealed class InstanceCardViewModel : ViewModelBase
         ? Visibility.Visible
         : Visibility.Collapsed;
 
-    public Visibility StateErrorVisibility => _profile.State == InstanceProfileState.Failed
+    public Visibility StateErrorVisibility => _profile.State == InstanceProfileState.Failed ||
+                                             (_profile.State == InstanceProfileState.Installed && !_isLaunching && !_isRunning && _lastLaunchFailed)
         ? Visibility.Visible
         : Visibility.Collapsed;
 
@@ -202,7 +224,11 @@ public sealed class InstanceCardViewModel : ViewModelBase
         ? Visibility.Visible
         : Visibility.Collapsed;
 
-    public Visibility LaunchActionVisibility => _profile.State == InstanceProfileState.Installed && !_isRunning
+    public Visibility LaunchActionVisibility => _profile.State == InstanceProfileState.Installed && !_isRunning && !_isLaunching
+        ? Visibility.Visible
+        : Visibility.Collapsed;
+
+    public Visibility LaunchingActionVisibility => _profile.State == InstanceProfileState.Installed && _isLaunching
         ? Visibility.Visible
         : Visibility.Collapsed;
 
@@ -213,7 +239,7 @@ public sealed class InstanceCardViewModel : ViewModelBase
         : Visibility.Collapsed;
 
     public Visibility ManageModsActionVisibility =>
-        _profile.State == InstanceProfileState.Installed && SupportsModManagement
+        _profile.State == InstanceProfileState.Installed && SupportsModManagement && !_isRunning && !_isLaunching
             ? Visibility.Visible
             : Visibility.Collapsed;
 
@@ -233,6 +259,15 @@ public sealed class InstanceCardViewModel : ViewModelBase
     {
         _profile = _profile with { State = state, LastError = lastError };
         NotifyStateProperties();
+    }
+
+    public void SetPlaytime(InstancePlaytimeStats? stats)
+    {
+        var compact = Services.PlaytimeFormatter.FormatCompactChip(stats);
+        if (_playtimeBadgeText == compact) return;
+        _playtimeBadgeText = compact;
+        OnPropertyChanged(nameof(PlaytimeBadgeText));
+        OnPropertyChanged(nameof(PlaytimeBadgeVisibility));
     }
 
     public void SetQuickPlaySupport(bool? supportsQuickPlay)
@@ -256,9 +291,15 @@ public sealed class InstanceCardViewModel : ViewModelBase
         OnPropertyChanged(nameof(QuickPlayChipVisibility));
     }
 
-    public void Apply(InstanceProfile profile)
+    public void Apply(InstanceProfile profile, GlobalLaunchSettings? globalLaunchSettings = null)
     {
         _profile = profile;
+        _isTransientImport = false;
+        if (globalLaunchSettings is not null)
+        {
+            _globalLaunchSettings = globalLaunchSettings;
+        }
+
         UpdateIconImage();
         if (profile.State != InstanceProfileState.Installing)
         {
@@ -284,6 +325,8 @@ public sealed class InstanceCardViewModel : ViewModelBase
         OnPropertyChanged(nameof(Fullscreen));
         OnPropertyChanged(nameof(WindowWidth));
         OnPropertyChanged(nameof(WindowHeight));
+        OnPropertyChanged(nameof(PreLaunchCommand));
+        OnPropertyChanged(nameof(PostExitCommand));
         OnPropertyChanged(nameof(MemoryLabel));
         OnPropertyChanged(nameof(CompactMemoryLabel));
         OnPropertyChanged(nameof(LoaderDisplayName));
@@ -353,7 +396,11 @@ public sealed class InstanceCardViewModel : ViewModelBase
             {
                 try
                 {
-                    var bitmap = new BitmapImage { DecodePixelWidth = 128 };
+                    var bitmap = new BitmapImage
+                    {
+                        DecodePixelWidth = 128,
+                        CreateOptions = BitmapCreateOptions.IgnoreImageCache
+                    };
                     bitmap.UriSource = new Uri(Path.GetFullPath(iconPath), UriKind.Absolute);
                     _iconImage = bitmap;
                 }
@@ -391,12 +438,21 @@ public sealed class InstanceCardViewModel : ViewModelBase
             return;
         }
 
-        _profile = _profile with { State = InstanceProfileState.Installing, LastError = null };
+        var stateChanged = _profile.State != InstanceProfileState.Installing || _profile.LastError is not null;
+        if (stateChanged)
+        {
+            _profile = _profile with { State = InstanceProfileState.Installing, LastError = null };
+        }
+
         ProgressValue = progress.PercentComplete;
+        var stageLabel = StageLabel(progress);
         ProgressStatus = progress.TotalBytes > 0
-            ? $"{StageLabel(progress.Stage)} · {progress.PercentComplete:0}% · {progress.FilesCompleted}/{progress.FilesTotal} 个文件"
-            : $"{StageLabel(progress.Stage)} · {progress.FilesCompleted}/{progress.FilesTotal} 个文件";
-        NotifyStateProperties();
+            ? $"{stageLabel} · {progress.PercentComplete:0}% · {progress.FilesCompleted}/{progress.FilesTotal} 个文件"
+            : $"{stageLabel} · {progress.FilesCompleted}/{progress.FilesTotal} 个文件";
+        if (stateChanged)
+        {
+            NotifyStateProperties();
+        }
     }
 
     public void SetLaunching(bool isLaunching)
@@ -405,16 +461,19 @@ public sealed class InstanceCardViewModel : ViewModelBase
         if (isLaunching)
         {
             _lastLaunchStatus = null;
+            _lastLaunchFailed = false;
         }
 
         NotifyLaunchProperties();
     }
 
-    public void SetRunning(bool isRunning, int? processId = null, int? exitCode = null)
+    public void SetRunning(bool isRunning, int? processId = null, int? exitCode = null, DateTimeOffset? startedAtUtc = null)
     {
         _isLaunching = false;
         _isRunning = isRunning;
         _processId = isRunning ? processId : null;
+        _runningSinceUtc = isRunning ? (startedAtUtc ?? _runningSinceUtc ?? DateTimeOffset.UtcNow) : null;
+        _lastLaunchFailed = !isRunning && exitCode is int code && code != 0;
         _lastLaunchStatus = isRunning
             ? null
             : exitCode is null
@@ -425,17 +484,28 @@ public sealed class InstanceCardViewModel : ViewModelBase
         NotifyLaunchProperties();
     }
 
+    public void RefreshElapsed()
+    {
+        if (!_isRunning) return;
+        OnPropertyChanged(nameof(StateBadgeText));
+        OnPropertyChanged(nameof(LaunchStatusText));
+        OnPropertyChanged(nameof(StateText));
+    }
+
     public void ApplyProcessStatus(MinecraftGameProcessStatus status)
     {
         if (status.State == MinecraftGameProcessState.Running)
         {
-            SetRunning(true, status.ProcessId);
+            SetRunning(true, status.ProcessId, startedAtUtc: status.StartedAtUtc);
             return;
         }
 
         _isLaunching = false;
         _isRunning = false;
         _processId = null;
+        _runningSinceUtc = null;
+        _lastLaunchFailed = status.State == MinecraftGameProcessState.MonitoringFailed ||
+                            (status.ExitCode is int code && code != 0);
         _lastLaunchStatus = status.State == MinecraftGameProcessState.MonitoringFailed
             ? "无法确认游戏进程状态"
             : status.ExitCode is null
@@ -479,17 +549,21 @@ public sealed class InstanceCardViewModel : ViewModelBase
         OnPropertyChanged(nameof(StateErrorVisibility));
         OnPropertyChanged(nameof(LaunchStatusText));
         OnPropertyChanged(nameof(LaunchActionVisibility));
+        OnPropertyChanged(nameof(LaunchingActionVisibility));
         OnPropertyChanged(nameof(StopActionVisibility));
         OnPropertyChanged(nameof(LaunchActionEnabled));
         OnPropertyChanged(nameof(LaunchSettingsVisibility));
+        OnPropertyChanged(nameof(ManageModsActionVisibility));
         OnPropertyChanged(nameof(ManageModsActionEnabled));
         OnPropertyChanged(nameof(RepairActionVisibility));
     }
 
-    private static string StageLabel(InstallationStage stage) => stage switch
+    private static string StageLabel(InstallationProgress progress) => progress.Stage switch
     {
+        InstallationStage.Resolving when progress.CurrentFile?.StartsWith("安装 ", StringComparison.Ordinal) == true => "正在运行安装器",
         InstallationStage.Resolving => "正在解析版本",
         InstallationStage.Verifying => "正在校验文件",
+        InstallationStage.Extracting when progress.FilesTotal > 0 && !string.IsNullOrWhiteSpace(progress.CurrentFile) => "正在解压文件",
         InstallationStage.Extracting => "正在准备原生库",
         InstallationStage.Completed => "安装完成",
         _ => "正在下载"

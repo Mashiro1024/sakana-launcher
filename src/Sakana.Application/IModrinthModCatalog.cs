@@ -67,4 +67,21 @@ public interface IModrinthModCatalog
     Task<string> DownloadModpackVersionAsync(
         string versionId,
         CancellationToken cancellationToken = default);
+
+    Task<ModrinthProjectDetails> GetProjectDetailsAsync(
+        string projectId,
+        CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<ModrinthTrackedModInfo>> GetTrackedInstalledModsAsync(
+        InstanceProfile profile,
+        CancellationToken cancellationToken = default);
+
+    Task<ModrinthModIdentificationResult> IdentifyLocalModsAsync(
+        InstanceProfile profile,
+        CancellationToken cancellationToken = default);
+
+    Task<ModDependencyInstallResult> ResolveAndInstallMissingDependenciesAsync(
+        InstanceProfile profile,
+        IReadOnlyCollection<string> missingModIds,
+        CancellationToken cancellationToken = default);
 }

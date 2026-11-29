@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Sakana.Application;
+using Sakana.Domain;
 
 namespace Sakana.Infrastructure;
 
@@ -11,7 +12,7 @@ public sealed class JsonFileSakanaLogger : ISakanaLogger
     public JsonFileSakanaLogger(string dataDirectory)
     {
         _logDirectory = Path.Combine(dataDirectory, "logs");
-        Directory.CreateDirectory(_logDirectory);
+        TryCreateLogDirectory();
     }
 
     public Task InformationAsync(string eventName, string message, CancellationToken cancellationToken = default) =>
@@ -32,17 +33,27 @@ public sealed class JsonFileSakanaLogger : ISakanaLogger
             timestamp,
             level,
             eventName,
-            message,
+            SensitiveDataRedactor.Redact(message),
             exception?.GetType().FullName,
-            exception?.Message,
-            exception?.StackTrace);
+            exception is null ? null : SensitiveDataRedactor.Redact(exception.Message),
+            exception is null ? null : SensitiveDataRedactor.Redact(exception.StackTrace),
+            exception?.InnerException is { } inner ? SensitiveDataRedactor.Redact(inner.ToString()) : null);
         var line = JsonSerializer.Serialize(entry) + Environment.NewLine;
         var filePath = Path.Combine(_logDirectory, $"sakana-{timestamp:yyyyMMdd}.jsonl");
 
-        await _writeLock.WaitAsync(cancellationToken);
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return;
+        }
+
+        await _writeLock.WaitAsync().ConfigureAwait(false);
         try
         {
-            await File.AppendAllTextAsync(filePath, line, cancellationToken);
+            if (!Directory.Exists(_logDirectory)) TryCreateLogDirectory();
+            await File.AppendAllTextAsync(filePath, line, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
         }
         catch (IOException)
         {
@@ -58,6 +69,21 @@ public sealed class JsonFileSakanaLogger : ISakanaLogger
         }
     }
 
+    private void TryCreateLogDirectory()
+    {
+        try
+        {
+            Directory.CreateDirectory(_logDirectory);
+            WindowsSecureVault.TryRestrictPathToCurrentUser(_logDirectory);
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
+    }
+
     private sealed record LogEntry(
         DateTimeOffset TimestampUtc,
         string Level,
@@ -65,5 +91,6 @@ public sealed class JsonFileSakanaLogger : ISakanaLogger
         string Message,
         string? ExceptionType,
         string? ExceptionMessage,
-        string? StackTrace);
+        string? StackTrace,
+        string? InnerException);
 }

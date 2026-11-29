@@ -18,7 +18,7 @@ public sealed class ModrinthModpackService(HttpClient httpClient, DownloadConcur
     private const long MaximumContentBytes = 20L * 1024 * 1024 * 1024;
     private const int MaximumArchiveEntries = 30000;
     private const int MaximumManifestFiles = 20000;
-    private static readonly string[] AllowedDownloadDomains = ["modrinth.com", "github.com", "githubusercontent.com", "gitlab.com"];
+    private static readonly string[] AllowedDownloadDomains = ["modrinth.com", "github.com", "githubusercontent.com", "gitlab.com", "forgecdn.net"];
     private static readonly HashSet<string> PersonalRootFiles = new(StringComparer.OrdinalIgnoreCase)
     {
         "options.txt", "optionsof.txt", "servers.dat", "servers.dat_old", "usercache.json", "usernamecache.json", "launcher_profiles.json"
@@ -28,7 +28,7 @@ public sealed class ModrinthModpackService(HttpClient httpClient, DownloadConcur
         PropertyNameCaseInsensitive = true
     };
 
-    private readonly ParallelArtifactDownloader _downloader = new(httpClient, downloadConcurrencyOptions);
+    private readonly ParallelArtifactDownloader _downloader = ParallelArtifactDownloader.GetOrCreateShared(httpClient, downloadConcurrencyOptions);
 
     public async Task<ModrinthModpackDescription> InspectAsync(string archivePath, CancellationToken cancellationToken = default)
     {
@@ -203,7 +203,7 @@ public sealed class ModrinthModpackService(HttpClient httpClient, DownloadConcur
         var installedFiles = 0;
         var updatedFiles = 0;
         var preservedLocalFiles = 0;
-        var retainedRemovedFiles = oldFiles.Keys.Count(path => !newFiles.ContainsKey(path));
+        var retainedRemovedFiles = 0;
 
         var preserveUpdateRoot = false;
         try
@@ -319,6 +319,41 @@ public sealed class ModrinthModpackService(HttpClient httpClient, DownloadConcur
 
                 if (hasCurrentFile) updatedFiles++;
                 else installedFiles++;
+            }
+
+            // Safely remove unmodified files that existed in the old modpack but were removed in the new version
+            // (e.g., superseded mod JARs like sodium-0.5.8.jar -> sodium-0.5.11.jar) to prevent duplicate-mod crashes.
+            foreach (var removedRelativePath in oldFiles.Keys
+                         .Where(path => !newFiles.ContainsKey(path))
+                         .OrderBy(path => path, StringComparer.OrdinalIgnoreCase))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (IsPersonalDataPath(removedRelativePath))
+                {
+                    retainedRemovedFiles++;
+                    continue;
+                }
+
+                var currentPath = GetLocalPackFilePath(gameDirectory, removedRelativePath);
+                if (currentPath is null || !File.Exists(currentPath))
+                {
+                    continue;
+                }
+
+                EnsureSafeGameTarget(gameDirectory, currentPath);
+                var localHash = (await ComputeFileHashesAsync(currentPath, cancellationToken)).Sha1;
+                if (!string.Equals(localHash, oldFiles[removedRelativePath].Sha1, StringComparison.OrdinalIgnoreCase))
+                {
+                    // Preserve user-modified removed files so we never destroy player tweaks.
+                    retainedRemovedFiles++;
+                    continue;
+                }
+
+                var backupPath = Path.Combine(backupRoot, removedRelativePath.Replace('/', Path.DirectorySeparatorChar));
+                Directory.CreateDirectory(Path.GetDirectoryName(backupPath)!);
+                await CopyFileForTransactionAsync(currentPath, backupPath, cancellationToken);
+                changes.Add(new FileUpdateJournalEntry(currentPath, backupPath, HadOriginal: true));
+                File.Delete(currentPath);
             }
 
             await persistUpdatedProfileAsync(selectedOptional, cancellationToken);
@@ -561,7 +596,7 @@ public sealed class ModrinthModpackService(HttpClient httpClient, DownloadConcur
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     var entry = archive.CreateEntry($"overrides/{item.RelativePath}", CompressionLevel.Optimal);
-                    await using var source = new FileStream(item.FullPath, FileMode.Open, FileAccess.Read, FileShare.Read, 128 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
+                    await using var source = new FileStream(item.FullPath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 128 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
                     await using var destination = entry.Open();
                     await source.CopyToAsync(destination, 128 * 1024, cancellationToken);
                 }
@@ -717,7 +752,7 @@ public sealed class ModrinthModpackService(HttpClient httpClient, DownloadConcur
     {
         using var sha1 = IncrementalHash.CreateHash(HashAlgorithmName.SHA1);
         using var sha512 = IncrementalHash.CreateHash(HashAlgorithmName.SHA512);
-        await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 128 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
+        await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 128 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
         var buffer = new byte[128 * 1024];
         long length = 0;
         while (true)
@@ -894,9 +929,11 @@ public sealed class ModrinthModpackService(HttpClient httpClient, DownloadConcur
             throw new FileNotFoundException("The selected modpack file could not be found.", fullArchivePath);
         }
 
-        if (!string.Equals(Path.GetExtension(fullArchivePath), ".mrpack", StringComparison.OrdinalIgnoreCase))
+        var extension = Path.GetExtension(fullArchivePath);
+        if (!string.Equals(extension, ".mrpack", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(extension, ".zip", StringComparison.OrdinalIgnoreCase))
         {
-            throw new InvalidDataException("Select a Modrinth .mrpack archive.");
+            throw new InvalidDataException("Select a Modrinth .mrpack or .zip archive.");
         }
 
         if (new FileInfo(fullArchivePath).Length > MaximumArchiveBytes)
@@ -911,14 +948,22 @@ public sealed class ModrinthModpackService(HttpClient httpClient, DownloadConcur
             throw new InvalidDataException($"The modpack contains too many archive entries (maximum {MaximumArchiveEntries}).");
         }
 
-        var manifestEntries = archive.Entries.Where(entry => string.Equals(entry.FullName, ManifestPath, StringComparison.Ordinal)).ToArray();
+        var manifestEntries = archive.Entries
+            .Where(entry => string.Equals(entry.FullName.Replace('\\', '/'), ManifestPath, StringComparison.OrdinalIgnoreCase))
+            .ToArray();
         if (manifestEntries.Length != 1 || manifestEntries[0].Length > MaximumManifestBytes)
         {
             throw new InvalidDataException("The archive must contain exactly one modrinth.index.json file at its root, no larger than 8 MB.");
         }
 
         var manifestBytes = await ReadEntryBoundedAsync(manifestEntries[0], MaximumManifestBytes, cancellationToken);
-        var manifest = JsonSerializer.Deserialize<PackManifest>(manifestBytes, JsonOptions)
+        var manifestSpan = manifestBytes.AsSpan();
+        if (manifestSpan.Length >= 3 && manifestSpan[0] == 0xEF && manifestSpan[1] == 0xBB && manifestSpan[2] == 0xBF)
+        {
+            manifestSpan = manifestSpan[3..];
+        }
+
+        var manifest = JsonSerializer.Deserialize<PackManifest>(manifestSpan, JsonOptions)
             ?? throw new InvalidDataException("The modrinth.index.json file is empty or invalid.");
         ValidateManifest(manifest);
         ValidateOverrides(archive);
@@ -943,89 +988,128 @@ public sealed class ModrinthModpackService(HttpClient httpClient, DownloadConcur
 
         await using var archiveFile = new FileStream(archivePath, FileMode.Open, FileAccess.Read, FileShare.Read, 64 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
         using var archive = new ZipArchive(archiveFile, ZipArchiveMode.Read, leaveOpen: false);
-        foreach (var entry in archive.Entries)
+        foreach (var (entry, relativePath) in EnumerateOverrideEntries(archive))
         {
-            if (!entry.FullName.StartsWith("overrides/", StringComparison.Ordinal) || entry.FullName.EndsWith("/", StringComparison.Ordinal))
-            {
-                continue;
-            }
-
-            var relativePath = ValidateRelativePackPath(entry.FullName["overrides/".Length..]);
             var hash = await ComputeEntrySha1Async(entry, relativePath, cancellationToken);
-            if (!files.TryAdd(relativePath, new PackFileSnapshot(hash)))
-            {
-                throw new InvalidDataException($"The modrinth.index.json and overrides both contain {relativePath}.");
-            }
+            files[relativePath] = new PackFileSnapshot(hash);
         }
 
         return files;
     }
 
+    private static bool TryGetOverrideRelativePath(string fullName, out string relativePath, out bool isClientOverride)
+    {
+        var normalized = fullName.Replace('\\', '/');
+        if (normalized.StartsWith("client-overrides/", StringComparison.OrdinalIgnoreCase) && !normalized.EndsWith("/", StringComparison.Ordinal))
+        {
+            relativePath = ValidateRelativePackPath(normalized["client-overrides/".Length..]);
+            isClientOverride = true;
+            return true;
+        }
+
+        if (normalized.StartsWith("overrides/", StringComparison.OrdinalIgnoreCase) && !normalized.EndsWith("/", StringComparison.Ordinal))
+        {
+            relativePath = ValidateRelativePackPath(normalized["overrides/".Length..]);
+            isClientOverride = false;
+            return true;
+        }
+
+        relativePath = string.Empty;
+        isClientOverride = false;
+        return false;
+    }
+
+    private static IReadOnlyList<(ZipArchiveEntry Entry, string RelativePath)> EnumerateOverrideEntries(ZipArchive archive)
+    {
+        // Per Modrinth mrpack v1 spec, client-overrides take precedence over shared overrides.
+        // Deduplicate by relative path so client-overrides cleanly win during both install and update.
+        var resolved = new Dictionary<string, (ZipArchiveEntry Entry, string RelativePath)>(StringComparer.OrdinalIgnoreCase);
+        var order = new List<string>();
+        var clientOverrides = new List<(ZipArchiveEntry Entry, string RelativePath)>();
+
+        foreach (var entry in archive.Entries)
+        {
+            if (TryGetOverrideRelativePath(entry.FullName, out var relativePath, out var isClientOverride))
+            {
+                if (isClientOverride)
+                {
+                    clientOverrides.Add((entry, relativePath));
+                }
+                else
+                {
+                    if (!resolved.ContainsKey(relativePath)) order.Add(relativePath);
+                    resolved[relativePath] = (entry, relativePath);
+                }
+            }
+        }
+
+        foreach (var item in clientOverrides)
+        {
+            if (!resolved.ContainsKey(item.RelativePath)) order.Add(item.RelativePath);
+            resolved[item.RelativePath] = item;
+        }
+
+        return order.Select(path => resolved[path]).ToArray();
+    }
+
     private static IReadOnlyCollection<string> GetOverridePaths(string archivePath)
     {
         using var archive = ZipFile.OpenRead(archivePath);
-        return archive.Entries
-            .Where(entry => entry.FullName.StartsWith("overrides/", StringComparison.Ordinal) && !entry.FullName.EndsWith("/", StringComparison.Ordinal))
-            .Select(entry => ValidateRelativePackPath(entry.FullName["overrides/".Length..]))
+        return EnumerateOverrideEntries(archive)
+            .Select(item => item.RelativePath)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToArray();
     }
 
-    private static async Task ExtractOverridesToDirectoryAsync(
+    private static Task ExtractOverridesToDirectoryAsync(
         string archivePath,
         string destinationRoot,
         CancellationToken cancellationToken)
     {
-        using var archive = ZipFile.OpenRead(archivePath);
-        var entries = archive.Entries
-            .Where(entry => entry.FullName.StartsWith("overrides/", StringComparison.Ordinal) && !entry.FullName.EndsWith("/", StringComparison.Ordinal))
-            .ToArray();
-        long totalBytes = 0;
-        foreach (var entry in entries)
+        return Task.Run(() =>
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            var relativePath = ValidateRelativePackPath(entry.FullName["overrides/".Length..]);
-            if (entry.Length > MaximumOverrideFileBytes || (totalBytes = checked(totalBytes + entry.Length)) > MaximumOverridesBytes)
+            using var archive = ZipFile.OpenRead(archivePath);
+            var entries = EnumerateOverrideEntries(archive);
+            var createdDirectories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var buffer = new byte[64 * 1024];
+            long totalBytes = 0;
+            foreach (var (entry, relativePath) in entries)
             {
-                throw new InvalidDataException($"The modpack override exceeds Sakana's extraction limits: {relativePath}");
-            }
-
-            var destinationPath = ResolveDataPathForGame(destinationRoot, relativePath);
-            var destinationDirectory = Path.GetDirectoryName(destinationPath)!;
-            Directory.CreateDirectory(destinationDirectory);
-            var temporaryPath = $"{destinationPath}.{Guid.NewGuid():N}.tmp";
-            try
-            {
-                await using var source = entry.Open();
-                await using (var output = new FileStream(temporaryPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 64 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan))
+                cancellationToken.ThrowIfCancellationRequested();
+                if (entry.Length > MaximumOverrideFileBytes || (totalBytes = checked(totalBytes + entry.Length)) > MaximumOverridesBytes)
                 {
-                    var buffer = new byte[64 * 1024];
-                    long entryBytes = 0;
-                    while (true)
-                    {
-                        var read = await source.ReadAsync(buffer, cancellationToken);
-                        if (read == 0) break;
-                        entryBytes += read;
-                        if (entryBytes > entry.Length || entryBytes > MaximumOverrideFileBytes)
-                        {
-                            throw new InvalidDataException($"The modpack override expanded beyond its declared size: {relativePath}");
-                        }
-
-                        await output.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
-                    }
-
-                    if (entryBytes != entry.Length)
-                    {
-                        throw new InvalidDataException($"The modpack override size did not match its archive entry: {relativePath}");
-                    }
+                    throw new InvalidDataException($"The modpack override exceeds Sakana's extraction limits: {relativePath}");
                 }
 
-                File.Move(temporaryPath, destinationPath, overwrite: false);
+                var destinationPath = ResolveDataPathForGame(destinationRoot, relativePath);
+                var destinationDirectory = Path.GetDirectoryName(destinationPath)!;
+                if (createdDirectories.Add(destinationDirectory))
+                {
+                    Directory.CreateDirectory(destinationDirectory);
+                }
+
+                using var source = entry.Open();
+                using var output = new FileStream(destinationPath, FileMode.Create, FileAccess.Write, FileShare.None, 64 * 1024, FileOptions.SequentialScan);
+                long entryBytes = 0;
+                while (true)
+                {
+                    var read = source.Read(buffer, 0, buffer.Length);
+                    if (read == 0) break;
+                    entryBytes += read;
+                    if (entryBytes > entry.Length || entryBytes > MaximumOverrideFileBytes)
+                    {
+                        throw new InvalidDataException($"The modpack override expanded beyond its declared size: {relativePath}");
+                    }
+
+                    output.Write(buffer, 0, read);
+                }
+
+                if (entryBytes != entry.Length)
+                {
+                    throw new InvalidDataException($"The modpack override size did not match its archive entry: {relativePath}");
+                }
             }
-            finally
-            {
-                if (File.Exists(temporaryPath)) File.Delete(temporaryPath);
-            }
-        }
+        }, cancellationToken);
     }
 
     private static void EnsureSafeGameTarget(string gameDirectory, string targetPath, bool isDirectory = false)
@@ -1223,8 +1307,15 @@ public sealed class ModrinthModpackService(HttpClient httpClient, DownloadConcur
                 throw new InvalidDataException("The modpack's declared files exceed the 20 GB import limit.");
             }
 
-            ValidateHash(file.Hashes.Sha1, 40, "SHA-1", file.Path);
-            ValidateHash(file.Hashes.Sha512, 128, "SHA-512", file.Path);
+            var hasValidSha1 = !string.IsNullOrWhiteSpace(file.Hashes.Sha1);
+            var hasValidSha512 = !string.IsNullOrWhiteSpace(file.Hashes.Sha512);
+            if (!hasValidSha1 && !hasValidSha512)
+            {
+                throw new InvalidDataException($"The modpack is missing SHA-1 and SHA-512 hashes for {file.Path}.");
+            }
+
+            if (hasValidSha1) ValidateHash(file.Hashes.Sha1, 40, "SHA-1", file.Path);
+            if (hasValidSha512) ValidateHash(file.Hashes.Sha512, 128, "SHA-512", file.Path);
             if (!Enum.TryParse<PackEnvironment>(file.Env?.Client ?? nameof(PackEnvironment.Required), ignoreCase: true, out var clientEnvironment))
             {
                 throw new InvalidDataException($"The modpack contains an invalid client environment for {file.Path}.");
@@ -1242,10 +1333,14 @@ public sealed class ModrinthModpackService(HttpClient httpClient, DownloadConcur
                     throw new InvalidDataException($"The modpack provides too many download mirrors for {file.Path}.");
                 }
 
-                foreach (var url in file.Downloads)
+                var prioritizedUrls = FilterAndPrioritizeDownloadUrls(file.Downloads);
+                if (prioritizedUrls.Count == 0)
                 {
-                    ValidateDownloadUrl(url, file.Path);
+                    throw new InvalidDataException($"The modpack contains no supported HTTPS download URL for {file.Path}. Sakana accepts HTTPS downloads from Modrinth, GitHub, GitLab, and CurseForge CDN hosts.");
                 }
+
+                file.Downloads.Clear();
+                file.Downloads.AddRange(prioritizedUrls);
             }
         }
     }
@@ -1253,22 +1348,17 @@ public sealed class ModrinthModpackService(HttpClient httpClient, DownloadConcur
     private static void ValidateOverrides(ZipArchive archive)
     {
         long totalExpandedBytes = 0;
-        var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seenShared = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seenClient = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var entry in archive.Entries)
         {
-            if (!entry.FullName.StartsWith("overrides/", StringComparison.Ordinal))
+            if (!TryGetOverrideRelativePath(entry.FullName, out var relative, out var isClientOverride))
             {
                 continue;
             }
 
-            var relative = entry.FullName["overrides/".Length..];
-            if (relative.Length == 0 || relative.EndsWith('/'))
-            {
-                continue;
-            }
-
-            relative = ValidateRelativePackPath(relative);
-            if (!seenPaths.Add(relative))
+            var seenSet = isClientOverride ? seenClient : seenShared;
+            if (!seenSet.Add(relative))
             {
                 throw new InvalidDataException($"The modpack contains the same override path more than once: {relative}");
             }
@@ -1382,11 +1472,32 @@ public sealed class ModrinthModpackService(HttpClient httpClient, DownloadConcur
 
     private static void ValidateDownloadUrl(string url, string path)
     {
-        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps ||
-            !IsAllowedHost(uri.Host, AllowedDownloadDomains))
+        if (!IsAllowedDownloadUrl(url))
         {
-            throw new InvalidDataException($"The modpack contains an unsupported download URL for {path}. Sakana accepts HTTPS downloads from Modrinth, GitHub, and GitLab hosts.");
+            throw new InvalidDataException($"The modpack contains an unsupported download URL for {path}. Sakana accepts HTTPS downloads from Modrinth, GitHub, GitLab, and CurseForge CDN hosts.");
         }
+    }
+
+    private static bool IsAllowedDownloadUrl(string url) =>
+        Uri.TryCreate(url, UriKind.Absolute, out var uri) &&
+        uri.Scheme == Uri.UriSchemeHttps &&
+        IsAllowedHost(uri.Host, AllowedDownloadDomains);
+
+    private static List<string> FilterAndPrioritizeDownloadUrls(IEnumerable<string> rawUrls)
+    {
+        return rawUrls
+            .Where(url => !string.IsNullOrWhiteSpace(url) && IsAllowedDownloadUrl(url))
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(url => GetDownloadHostPriority(new Uri(url, UriKind.Absolute).Host))
+            .ToList();
+    }
+
+    private static int GetDownloadHostPriority(string host)
+    {
+        if (IsAllowedHost(host, ["modrinth.com"])) return 0;
+        if (IsAllowedHost(host, ["github.com", "githubusercontent.com", "gitlab.com"])) return 1;
+        if (IsAllowedHost(host, ["forgecdn.net"])) return 2;
+        return 3;
     }
 
     private static bool IsAllowedHost(string host, IReadOnlyList<string> allowedDomains) =>
@@ -1464,90 +1575,98 @@ public sealed class ModrinthModpackService(HttpClient httpClient, DownloadConcur
         }
     }
 
-    private static async Task ApplyOverridesAsync(
+    private static Task ApplyOverridesAsync(
         Guid instanceId,
         string archivePath,
         string gameDirectory,
         IProgress<InstallationProgress>? progress,
         CancellationToken cancellationToken)
     {
-        using var archive = ZipFile.OpenRead(archivePath);
-        var overrideEntries = archive.Entries
-            .Where(entry => entry.FullName.StartsWith("overrides/", StringComparison.Ordinal) &&
-                !entry.FullName.EndsWith("/", StringComparison.Ordinal))
-            .ToArray();
-        long totalBytes = overrideEntries.Sum(entry => entry.Length);
-        long extractedBytes = 0;
-        var completed = 0;
-        long actuallyWrittenBytes = 0;
-
-        foreach (var entry in overrideEntries)
+        return Task.Run(() =>
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            var relativePath = ValidateRelativePackPath(entry.FullName["overrides/".Length..]);
-            var destination = ResolveDataPathForGame(gameDirectory, relativePath);
-            Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-            if (!File.Exists(destination))
+            using var archive = ZipFile.OpenRead(archivePath);
+            var overrideEntries = EnumerateOverrideEntries(archive);
+            if (overrideEntries.Count == 0) return;
+
+            long totalBytes = overrideEntries.Sum(item => item.Entry.Length);
+            long extractedBytes = 0;
+            var completed = 0;
+            long actuallyWrittenBytes = 0;
+            var createdDirectories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var buffer = new byte[64 * 1024];
+            var lastProgressTicks = 0L;
+
+            foreach (var (entry, relativePath) in overrideEntries)
             {
-                var temporaryPath = $"{destination}.{Guid.NewGuid():N}.part";
-                try
+                cancellationToken.ThrowIfCancellationRequested();
+                var destination = ResolveDataPathForGame(gameDirectory, relativePath);
+                var destDir = Path.GetDirectoryName(destination)!;
+                if (createdDirectories.Add(destDir))
                 {
-                    await using var source = entry.Open();
-                    await using (var output = new FileStream(temporaryPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 64 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan))
-                    {
-                        var buffer = new byte[64 * 1024];
-                        long entryBytes = 0;
-                        while (true)
-                        {
-                            var read = await source.ReadAsync(buffer, cancellationToken);
-                            if (read == 0)
-                            {
-                                break;
-                            }
-
-                            entryBytes += read;
-                            actuallyWrittenBytes += read;
-                            if (entryBytes > entry.Length || entryBytes > MaximumOverrideFileBytes || actuallyWrittenBytes > MaximumOverridesBytes)
-                            {
-                                throw new InvalidDataException($"The modpack override expanded beyond its declared size: {relativePath}");
-                            }
-
-                            await output.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
-                        }
-
-                        if (entryBytes != entry.Length)
-                        {
-                            throw new InvalidDataException($"The modpack override size did not match its archive entry: {relativePath}");
-                        }
-                    }
-
-                    if (new FileInfo(temporaryPath).Length != entry.Length)
-                    {
-                        throw new InvalidDataException($"The modpack override failed its size check: {relativePath}");
-                    }
-
-                    File.Move(temporaryPath, destination, overwrite: false);
+                    Directory.CreateDirectory(destDir);
                 }
-                finally
+
+                if (!File.Exists(destination))
                 {
-                    if (File.Exists(temporaryPath))
+                    var writeSucceeded = false;
+                    try
                     {
-                        File.Delete(temporaryPath);
+                        using (var source = entry.Open())
+                        using (var output = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None, 64 * 1024, FileOptions.SequentialScan))
+                        {
+                            long entryBytes = 0;
+                            while (true)
+                            {
+                                var read = source.Read(buffer, 0, buffer.Length);
+                                if (read == 0)
+                                {
+                                    break;
+                                }
+
+                                entryBytes += read;
+                                actuallyWrittenBytes += read;
+                                if (entryBytes > entry.Length || entryBytes > MaximumOverrideFileBytes || actuallyWrittenBytes > MaximumOverridesBytes)
+                                {
+                                    throw new InvalidDataException($"The modpack override expanded beyond its declared size: {relativePath}");
+                                }
+
+                                output.Write(buffer, 0, read);
+                            }
+
+                            if (entryBytes != entry.Length)
+                            {
+                                throw new InvalidDataException($"The modpack override size did not match its archive entry: {relativePath}");
+                            }
+                        }
+
+                        writeSucceeded = true;
                     }
+                    finally
+                    {
+                        if (!writeSucceeded && File.Exists(destination))
+                        {
+                            try { File.Delete(destination); } catch { }
+                        }
+                    }
+                }
+
+                extractedBytes += entry.Length;
+                completed++;
+                var nowTicks = Environment.TickCount64;
+                if (progress is not null && (completed == 1 || completed == overrideEntries.Count || nowTicks - lastProgressTicks >= 100))
+                {
+                    lastProgressTicks = nowTicks;
+                    progress.Report(new InstallationProgress(
+                        instanceId,
+                        InstallationStage.Extracting,
+                        extractedBytes,
+                        totalBytes,
+                        completed,
+                        overrideEntries.Count,
+                        relativePath));
                 }
             }
-
-            extractedBytes += entry.Length;
-            completed++;
-            progress?.Report(new InstallationProgress(
-                instanceId,
-                InstallationStage.Extracting,
-                extractedBytes,
-                totalBytes,
-                completed,
-                overrideEntries.Length,
-                Path.GetFileName(relativePath)));
-        }
+        }, cancellationToken);
     }
 
     private enum PackEnvironment

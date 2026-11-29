@@ -1,5 +1,7 @@
+using System.Collections.Specialized;
 using Sakana.Application;
 using Sakana.App.ViewModels;
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 
@@ -13,8 +15,9 @@ public sealed partial class DownloadsPage : Page
 
     public DownloadsPage(ILauncherService launcherService)
     {
-        ViewModel = new DownloadsViewModel(launcherService);
+        ViewModel = new DownloadsViewModel(launcherService, DispatcherQueue.GetForCurrentThread());
         InitializeComponent();
+        ViewModel.Items.CollectionChanged += OnItemsChanged;
         Loaded += Page_Loaded;
         Unloaded += Page_Unloaded;
     }
@@ -28,27 +31,75 @@ public sealed partial class DownloadsPage : Page
             await ViewModel.RefreshAsync();
             UpdateEmptyState();
             LoadErrorInfoBar.IsOpen = false;
+            Services.AppLanguageService.ApplyToElementTree(this);
         }
         catch (Exception exception)
         {
             await App.CurrentApp.Logger.ErrorAsync("downloads.load_failed", "Could not load installation status.", exception);
+            LoadErrorInfoBar.Severity = InfoBarSeverity.Error;
+            LoadErrorInfoBar.Title = "无法读取下载状态";
+            LoadErrorInfoBar.Message = exception.Message;
             LoadErrorInfoBar.IsOpen = true;
         }
     }
 
-    private void Page_Unloaded(object sender, RoutedEventArgs e) => ViewModel.Dispose();
-
-    private void CancelInstall_Click(object sender, RoutedEventArgs e)
+    private void Page_Unloaded(object sender, RoutedEventArgs e)
     {
-        if (sender is Button { Tag: Guid profileId })
+        ViewModel.Items.CollectionChanged -= OnItemsChanged;
+        ViewModel.Dispose();
+    }
+
+    private void OnItemsChanged(object? sender, NotifyCollectionChangedEventArgs e) => UpdateEmptyState();
+
+    private void CancelTask_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: Guid taskId })
         {
-            ViewModel.CancelInstall(profileId);
+            ViewModel.CancelTask(taskId);
         }
     }
 
+    private async void RetryTask_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: DownloadTaskItemViewModel task } || task.ProfileId is not Guid profileId)
+        {
+            return;
+        }
+
+        LoadErrorInfoBar.IsOpen = false;
+        try
+        {
+            await ViewModel.RetryProfileTaskAsync(profileId, task.Kind);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception exception)
+        {
+            await App.CurrentApp.Logger.ErrorAsync("downloads.retry_failed", "Could not retry download task.", exception);
+            LoadErrorInfoBar.Severity = InfoBarSeverity.Error;
+            LoadErrorInfoBar.Title = "重试任务失败";
+            LoadErrorInfoBar.Message = exception.Message;
+            LoadErrorInfoBar.IsOpen = true;
+        }
+    }
+
+    private void ClearCompleted_Click(object sender, RoutedEventArgs e)
+    {
+        ViewModel.ClearCompleted();
+        UpdateEmptyState();
+    }
+
+    private void OpenLibrary_Click(object sender, RoutedEventArgs e) =>
+        App.CurrentApp.RequestNavigation("library");
+
+    private void OpenNetworkSettings_Click(object sender, RoutedEventArgs e) =>
+        App.CurrentApp.RequestNavigation("settings", "downloads");
+
     private void UpdateEmptyState()
     {
-        EmptyState.Visibility = ViewModel.HasItems ? Visibility.Collapsed : Visibility.Visible;
-        JobsList.Visibility = ViewModel.HasItems ? Visibility.Visible : Visibility.Collapsed;
+        var hasItems = ViewModel.Items.Count > 0;
+        EmptyState.Visibility = hasItems ? Visibility.Collapsed : Visibility.Visible;
+        JobsList.Visibility = hasItems ? Visibility.Visible : Visibility.Collapsed;
     }
 }

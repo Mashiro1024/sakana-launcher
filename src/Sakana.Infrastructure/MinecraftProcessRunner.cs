@@ -1,6 +1,9 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.Unicode;
 using System.Threading.Channels;
 using Sakana.Application;
 using Sakana.Domain;
@@ -10,6 +13,89 @@ namespace Sakana.Infrastructure;
 public sealed class MinecraftProcessRunner : IMinecraftProcessRunner
 {
     private const int OutputBufferCapacity = 2048;
+    private const int MaximumLineBytes = 256 * 1024;
+
+    /// <summary>
+    /// Decodes a raw stdout/stderr line emitted by a Minecraft JVM or its native libraries (e.g. OpenAL32.dll).
+    /// Valid UTF-8 lines decode directly as UTF-8; non-UTF-8 lines fall back to the active Windows ANSI code page
+    /// (e.g. GBK/CP936 on zh-CN Windows) and GB18030 so mixed UTF-8/GBK game logs never garble.
+    /// </summary>
+    public static string DecodeConsoleLineBytes(ReadOnlySpan<byte> bytes)
+    {
+        if (bytes.IsEmpty)
+        {
+            return string.Empty;
+        }
+
+        if (Utf8.IsValid(bytes))
+        {
+            return Encoding.UTF8.GetString(bytes);
+        }
+
+        if (OperatingSystem.IsWindows())
+        {
+            const uint cpAcp = 0;
+            const uint cpUtf8 = 65001;
+            const uint cpGb18030 = 54936;
+            const uint mbErrInvalidChars = 0x00000008;
+
+            var acp = GetACP();
+            if (acp != cpUtf8 && TryMultiByteToWideChar(acp, mbErrInvalidChars, bytes, out var acpText))
+            {
+                return acpText;
+            }
+
+            if (acp != cpGb18030 && TryMultiByteToWideChar(cpGb18030, mbErrInvalidChars, bytes, out var gbText))
+            {
+                return gbText;
+            }
+
+            if (acp != cpUtf8 && TryMultiByteToWideChar(cpAcp, 0, bytes, out var fallbackAcpText))
+            {
+                return fallbackAcpText;
+            }
+        }
+
+        return Encoding.UTF8.GetString(bytes);
+    }
+
+    private static bool TryMultiByteToWideChar(uint codePage, uint flags, ReadOnlySpan<byte> bytes, out string text)
+    {
+        text = string.Empty;
+        if (bytes.IsEmpty)
+        {
+            return true;
+        }
+
+        ref var firstByte = ref MemoryMarshal.GetReference(bytes);
+        var requiredChars = MultiByteToWideChar(codePage, flags, ref firstByte, bytes.Length, null, 0);
+        if (requiredChars <= 0)
+        {
+            return false;
+        }
+
+        var buffer = new char[requiredChars];
+        var written = MultiByteToWideChar(codePage, flags, ref firstByte, bytes.Length, buffer, requiredChars);
+        if (written <= 0)
+        {
+            return false;
+        }
+
+        text = new string(buffer, 0, written);
+        return true;
+    }
+
+    [DllImport("kernel32.dll")]
+    private static extern uint GetACP();
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern int MultiByteToWideChar(
+        uint codePage,
+        uint dwFlags,
+        ref byte lpMultiByteStr,
+        int cbMultiByte,
+        [Out] char[]? lpWideCharStr,
+        int cchWideChar);
 
     public Task<IMinecraftGameProcess> StartAsync(
         MinecraftLaunchPlan plan,
@@ -35,7 +121,9 @@ public sealed class MinecraftProcessRunner : IMinecraftProcessRunner
             UseShellExecute = false,
             CreateNoWindow = true,
             RedirectStandardOutput = true,
-            RedirectStandardError = true
+            RedirectStandardError = true,
+            StandardOutputEncoding = System.Text.Encoding.UTF8,
+            StandardErrorEncoding = System.Text.Encoding.UTF8
         };
         foreach (var argument in plan.Arguments)
         {
@@ -88,7 +176,6 @@ public sealed class MinecraftProcessRunner : IMinecraftProcessRunner
 
     private sealed class MinecraftGameProcess : IMinecraftGameProcess
     {
-        private const string RedactedValue = "[redacted]";
         private readonly Process _process;
         private readonly Channel<MinecraftProcessOutput> _output;
         private readonly Task _standardOutputPump;
@@ -112,8 +199,8 @@ public sealed class MinecraftProcessRunner : IMinecraftProcessRunner
                 SingleWriter = false
             });
 
-            _standardOutputPump = PumpAsync(process.StandardOutput, MinecraftOutputStream.StandardOutput);
-            _standardErrorPump = PumpAsync(process.StandardError, MinecraftOutputStream.StandardError);
+            _standardOutputPump = PumpBytesAsync(process.StandardOutput.BaseStream, MinecraftOutputStream.StandardOutput);
+            _standardErrorPump = PumpBytesAsync(process.StandardError.BaseStream, MinecraftOutputStream.StandardError);
             _completion = CompleteAsync();
         }
 
@@ -146,13 +233,25 @@ public sealed class MinecraftProcessRunner : IMinecraftProcessRunner
                 {
                     // It exited while StopAsync was checking its state.
                 }
-                catch (Win32Exception) when (_completion.IsCompleted)
+                catch (Win32Exception) when (_completion.IsCompleted || TryProcessHasExited(_process))
                 {
                     // It exited while StopAsync was signaling it.
                 }
             }
 
             await _completion.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        private static bool TryProcessHasExited(Process process)
+        {
+            try
+            {
+                return process.HasExited;
+            }
+            catch
+            {
+                return true;
+            }
         }
 
         public async ValueTask DisposeAsync()
@@ -166,16 +265,99 @@ public sealed class MinecraftProcessRunner : IMinecraftProcessRunner
             _process.Dispose();
         }
 
-        private async Task PumpAsync(StreamReader reader, MinecraftOutputStream stream)
+        private async Task PumpBytesAsync(Stream rawStream, MinecraftOutputStream stream)
         {
+            var readBuffer = new byte[8192];
+            using var lineBuffer = new MemoryStream(512);
+            var isFirstLine = true;
+            var pendingCarriageReturn = false;
+
+            void FlushLine()
+            {
+                var length = (int)lineBuffer.Length;
+                if (length == 0)
+                {
+                    _output.Writer.TryWrite(new MinecraftProcessOutput(DateTimeOffset.UtcNow, stream, string.Empty));
+                    isFirstLine = false;
+                    return;
+                }
+
+                var span = lineBuffer.GetBuffer().AsSpan(0, length);
+                if (isFirstLine && span.Length >= 3 && span[0] == 0xEF && span[1] == 0xBB && span[2] == 0xBF)
+                {
+                    span = span[3..];
+                }
+
+                isFirstLine = false;
+                var decoded = DecodeConsoleLineBytes(span);
+                lineBuffer.SetLength(0);
+                _output.Writer.TryWrite(new MinecraftProcessOutput(
+                    DateTimeOffset.UtcNow,
+                    stream,
+                    Redact(decoded)));
+            }
+
             try
             {
-                while (await reader.ReadLineAsync().ConfigureAwait(false) is { } line)
+                while (true)
                 {
-                    _output.Writer.TryWrite(new MinecraftProcessOutput(
-                        DateTimeOffset.UtcNow,
-                        stream,
-                        Redact(line)));
+                    var bytesRead = await rawStream.ReadAsync(readBuffer.AsMemory()).ConfigureAwait(false);
+                    if (bytesRead == 0)
+                    {
+                        break;
+                    }
+
+                    var i = 0;
+                    if (pendingCarriageReturn)
+                    {
+                        pendingCarriageReturn = false;
+                        if (readBuffer[0] == (byte)'\n')
+                        {
+                            i = 1;
+                        }
+                    }
+
+                    var segmentStart = i;
+                    for (; i < bytesRead; i++)
+                    {
+                        var b = readBuffer[i];
+                        if (b is (byte)'\n' or (byte)'\r')
+                        {
+                            var count = i - segmentStart;
+                            if (count > 0 && lineBuffer.Length < MaximumLineBytes)
+                            {
+                                var take = (int)Math.Min(count, MaximumLineBytes - lineBuffer.Length);
+                                lineBuffer.Write(readBuffer, segmentStart, take);
+                            }
+
+                            FlushLine();
+                            if (b == (byte)'\r')
+                            {
+                                if (i + 1 < bytesRead && readBuffer[i + 1] == (byte)'\n')
+                                {
+                                    i++;
+                                }
+                                else if (i + 1 == bytesRead)
+                                {
+                                    pendingCarriageReturn = true;
+                                }
+                            }
+
+                            segmentStart = i + 1;
+                        }
+                    }
+
+                    if (segmentStart < bytesRead && lineBuffer.Length < MaximumLineBytes)
+                    {
+                        var remaining = bytesRead - segmentStart;
+                        var take = (int)Math.Min(remaining, MaximumLineBytes - lineBuffer.Length);
+                        lineBuffer.Write(readBuffer, segmentStart, take);
+                    }
+                }
+
+                if (lineBuffer.Length > 0)
+                {
+                    FlushLine();
                 }
             }
             catch (ObjectDisposedException)
@@ -193,7 +375,9 @@ public sealed class MinecraftProcessRunner : IMinecraftProcessRunner
             try
             {
                 await _process.WaitForExitAsync().ConfigureAwait(false);
-                await Task.WhenAll(_standardOutputPump, _standardErrorPump).ConfigureAwait(false);
+                var pumps = Task.WhenAll(_standardOutputPump, _standardErrorPump);
+                // Bound post-exit pipe drain so a grandchild inheriting stdout/stderr handles never hangs completion.
+                await Task.WhenAny(pumps, Task.Delay(TimeSpan.FromSeconds(2))).ConfigureAwait(false);
                 return _process.ExitCode;
             }
             finally
@@ -202,14 +386,7 @@ public sealed class MinecraftProcessRunner : IMinecraftProcessRunner
             }
         }
 
-        private string Redact(string line)
-        {
-            foreach (var value in _sensitiveValues)
-            {
-                line = line.Replace(value, RedactedValue, StringComparison.Ordinal);
-            }
-
-            return line;
-        }
+        private string Redact(string line) =>
+            SensitiveDataRedactor.Redact(line, _sensitiveValues);
     }
 }

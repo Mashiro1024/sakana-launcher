@@ -1,0 +1,35 @@
+Sakana Launcher Bundled Fonts — Open Source Licenses
+====================================================
+
+All bundled fonts in this directory are licensed under the SIL Open Font License, Version 1.1 (OFL-1.1),
+which permits free commercial and non-commercial use, bundling, and redistribution.
+
+1. Noto Sans CJK SC (NotoSansCJKsc-Regular.otf)
+   Copyright (c) Google LLC & Adobe Systems Incorporated.
+   Source: https://github.com/notofonts/noto-cjk
+   License: SIL Open Font License 1.1 (https://openfontlicense.org/)
+
+2. Noto Serif CJK SC (NotoSerifCJKsc-Regular.otf)
+   Copyright (c) Google LLC & Adobe Systems Incorporated.
+   Source: https://github.com/notofonts/noto-cjk
+   License: SIL Open Font License 1.1 (https://openfontlicense.org/)
+
+3. Noto Sans Variable (NotoSans-VF.ttf)
+   Copyright (c) Google LLC.
+   Source: https://github.com/google/fonts/tree/main/ofl/notosans
+   License: SIL Open Font License 1.1 (https://openfontlicense.org/)
+
+4. Noto Serif Variable (NotoSerif-VF.ttf)
+   Copyright (c) Google LLC.
+   Source: https://github.com/google/fonts/tree/main/ofl/notoserif
+   License: SIL Open Font License 1.1 (https://openfontlicense.org/)
+
+5. Inter Variable (Inter-VF.ttf)
+   Copyright (c) The Inter Project Authors (Rasmus Andersson).
+   Source: https://github.com/rsms/inter / https://github.com/google/fonts/tree/main/ofl/inter
+   License: SIL Open Font License 1.1 (https://openfontlicense.org/)
+
+6. IBM Plex Sans Variable (IBMPlexSans-VF.ttf)
+   Copyright (c) IBM Corp.
+   Source: https://github.com/IBM/plex / https://github.com/google/fonts/tree/main/ofl/ibmplexsans
+   License: SIL Open Font License 1.1 (https://openfontlicense.org/)

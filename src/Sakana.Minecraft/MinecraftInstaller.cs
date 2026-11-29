@@ -19,6 +19,7 @@ public sealed class MinecraftInstaller : IMinecraftInstaller
     private readonly MojangJavaRuntimeManager _javaRuntimeManager;
     private readonly IModrinthModpackService _modrinthModpackService;
     private readonly ICurseForgeModpackService _curseForgeModpackService;
+    private readonly NetworkRuntimeOptions? _networkRuntimeOptions;
 
     public MinecraftInstaller(
         HttpClient httpClient,
@@ -30,7 +31,8 @@ public sealed class MinecraftInstaller : IMinecraftInstaller
         MojangJavaRuntimeManager javaRuntimeManager,
         IModrinthModpackService modrinthModpackService,
         ICurseForgeModpackService curseForgeModpackService,
-        DownloadConcurrencyOptions? downloadConcurrencyOptions = null)
+        DownloadConcurrencyOptions? downloadConcurrencyOptions = null,
+        NetworkRuntimeOptions? networkRuntimeOptions = null)
     {
         _httpClient = httpClient;
         _dataDirectory = dataDirectory;
@@ -38,10 +40,11 @@ public sealed class MinecraftInstaller : IMinecraftInstaller
         _fabricLoaderCatalog = fabricLoaderCatalog;
         _quiltLoaderCatalog = quiltLoaderCatalog;
         _forgeNeoForgeLoaderCatalog = forgeNeoForgeLoaderCatalog;
-        _downloader = new ParallelArtifactDownloader(httpClient, downloadConcurrencyOptions);
+        _downloader = ParallelArtifactDownloader.GetOrCreateShared(httpClient, downloadConcurrencyOptions);
         _javaRuntimeManager = javaRuntimeManager;
         _modrinthModpackService = modrinthModpackService;
         _curseForgeModpackService = curseForgeModpackService;
+        _networkRuntimeOptions = networkRuntimeOptions;
     }
 
     public async Task<IReadOnlyList<CurseForgeManualDownload>> InstallAsync(
@@ -161,15 +164,16 @@ public sealed class MinecraftInstaller : IMinecraftInstaller
             cancellationToken,
             forceRevalidation);
 
-        var requiredJavaMajor = vanillaMetadata.JavaVersion?.MajorVersion ?? 8;
+        var requiredJavaMajor = metadata.JavaVersion?.MajorVersion ?? 8;
         Report(InstallationStage.Resolving, 0, 0, 0, 0, $"Java {requiredJavaMajor}");
         var javaExecutablePath = await _javaRuntimeManager.EnsureRuntimeAsync(
             profile.Id,
-            vanillaMetadata.JavaVersion,
+            metadata.JavaVersion,
             progress,
             cancellationToken,
             forceRevalidation,
-            profile.JavaExecutablePath);
+            profile.JavaExecutablePath,
+            allowFallbackOnVersionMismatch: profile.UseGlobalLaunchSettings);
 
         if (nativeArtifacts.Count > 0)
         {
@@ -194,6 +198,13 @@ public sealed class MinecraftInstaller : IMinecraftInstaller
                 cancellationToken,
                 forceRevalidation);
             metadata = MergeLoaderProfile(vanillaMetadata, loaderProfile, profile.LoaderType);
+            if ((metadata.JavaVersion?.MajorVersion ?? 8) > requiredJavaMajor)
+            {
+                await _javaRuntimeManager.EnsureRuntimeAsync(
+                    profile.Id, metadata.JavaVersion, progress, cancellationToken, forceRevalidation,
+                    profile.JavaExecutablePath, allowFallbackOnVersionMismatch: profile.UseGlobalLaunchSettings);
+            }
+
             var loaderArtifacts = new List<InstallArtifact>();
             var loaderNativeArtifacts = new List<InstallArtifact>();
             AddLibraryArtifacts(loaderProfile.Libraries, loaderArtifacts, loaderNativeArtifacts, instanceDirectoryName);
@@ -247,8 +258,7 @@ public sealed class MinecraftInstaller : IMinecraftInstaller
             try
             {
                 var existingProfile = MojangMetadataClient.DeserializeForgeFamilyProfile(existingJson, loaderType, loaderVersion, minecraftVersionId);
-                var existingJar = FindLoaderClientJar(gameDirectory, existingProfile.Id);
-                if (File.Exists(existingJar) || HasInstalledLegacyForgeLibrary(existingProfile, InstanceDirectoryName.ForProfile(profile)))
+                if (HasInstalledForgeFamilyArtifacts(_dataDirectory, gameDirectory, existingProfile, loaderType, minecraftVersionId, loaderVersion))
                 {
                     return existingProfile;
                 }
@@ -260,12 +270,7 @@ public sealed class MinecraftInstaller : IMinecraftInstaller
         }
 
         var installerUrl = BuildInstallerUrl(loaderType, minecraftVersionId, loaderVersion);
-        var checksumText = await _httpClient.GetStringAsync($"{installerUrl}.sha1", cancellationToken);
-        var expectedSha1 = checksumText.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
-        if (expectedSha1 is null || expectedSha1.Length != 40 || !expectedSha1.All(Uri.IsHexDigit))
-        {
-            throw new InvalidDataException($"The official {loaderType} installer did not provide a valid SHA-1 checksum.");
-        }
+        var expectedSha1 = await FetchInstallerSha1Async(installerUrl, loaderType, cancellationToken);
 
         var installerFileName = $"{loaderType.ToString().ToLowerInvariant()}-{minecraftVersionId}-{loaderVersion}-installer.jar";
         var installerRelativePath = Path.Combine("cache", "loaders", loaderType.ToString().ToLowerInvariant(), installerFileName);
@@ -273,10 +278,12 @@ public sealed class MinecraftInstaller : IMinecraftInstaller
         await _downloader.DownloadAllAsync(
             profile.Id,
             _dataDirectory,
-            [new InstallArtifact(installerRelativePath, installerUrl, expectedSha1.ToLowerInvariant(), null)],
+            [new InstallArtifact(installerRelativePath, installerUrl, expectedSha1, null)],
             progress,
             cancellationToken,
             forceRevalidation);
+
+        ValidateInstallerJarStructure(installerPath, loaderType);
 
         progress?.Report(new InstallationProgress(profile.Id, InstallationStage.Resolving, 0, 0, 0, 0, $"安装 {loaderType} {loaderVersion}"));
         Directory.CreateDirectory(gameDirectory);
@@ -290,6 +297,131 @@ public sealed class MinecraftInstaller : IMinecraftInstaller
             await WriteAtomicallyAsync(launcherProfilesPath, Encoding.UTF8.GetBytes("{\"profiles\":{}}"), cancellationToken);
         }
 
+        var useBmclMirror = ShouldUseBmclMirrorForInstaller();
+        var (exitCode, details) = await RunForgeFamilyInstallerAsync(
+            javaExecutablePath,
+            installerPath,
+            gameDirectory,
+            loaderType,
+            mirrorUrl: useBmclMirror ? "https://bmclapi2.bangbang93.com/maven/" : null,
+            cancellationToken);
+        if (exitCode != 0 && useBmclMirror)
+        {
+            // Fallback once without --mirror for legacy installers or brand-new artifacts not yet synced to BMCLAPI.
+            (exitCode, details) = await RunForgeFamilyInstallerAsync(
+                javaExecutablePath,
+                installerPath,
+                gameDirectory,
+                loaderType,
+                mirrorUrl: null,
+                cancellationToken);
+        }
+
+        if (exitCode != 0)
+        {
+            throw new InvalidOperationException($"The official {loaderType} installer failed with exit code {exitCode}. {details}");
+        }
+
+        var installedProfile = FindInstalledLoaderProfile(gameDirectory, loaderType, loaderVersion, minecraftVersionId);
+        if (!HasInstalledForgeFamilyArtifacts(_dataDirectory, gameDirectory, installedProfile, loaderType, minecraftVersionId, loaderVersion))
+        {
+            var installedJarPath = FindLoaderClientJar(gameDirectory, installedProfile.Id);
+            throw new InvalidDataException($"The {loaderType} installer completed without producing its client artifacts ({Path.GetFileName(installedJarPath)}).");
+        }
+
+        var installedProfileJsonPath = Path.Combine(gameDirectory, "versions", installedProfile.Id, $"{installedProfile.Id}.json");
+        var installedProfileJson = await File.ReadAllBytesAsync(installedProfileJsonPath, cancellationToken);
+        await WriteAtomicallyAsync(loaderProfilePath, installedProfileJson, cancellationToken);
+        return installedProfile;
+    }
+
+    private bool ShouldUseBmclMirrorForInstaller()
+    {
+        if (_networkRuntimeOptions is null || _networkRuntimeOptions.IsMirrorCircuitOpen)
+        {
+            return false;
+        }
+
+        return _networkRuntimeOptions.DownloadSource == DownloadSourcePreference.BmclApi ||
+               (_networkRuntimeOptions.DownloadSource == DownloadSourcePreference.Auto &&
+                _networkRuntimeOptions.ResolvedAutoSource == DownloadSourcePreference.BmclApi);
+    }
+
+    private async Task<string> FetchInstallerSha1Async(
+        string installerUrl,
+        MinecraftLoaderType loaderType,
+        CancellationToken cancellationToken)
+    {
+        var checksumUrl = $"{installerUrl}.sha1";
+        Exception? lastNetworkError = null;
+        for (var attempt = 1; attempt <= 2; attempt++)
+        {
+            try
+            {
+                using var req = new HttpRequestMessage(HttpMethod.Get, checksumUrl);
+                req.Options.Set(SakanaNetworkHandler.BypassMirrorOptionKey, true);
+                req.Options.Set(SakanaNetworkHandler.AllowedRedirectHostsOptionKey, [req.RequestUri!.IdnHost]);
+
+                using var attemptTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                attemptTimeout.CancelAfter(TimeSpan.FromSeconds(10));
+                using var resp = await _httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, attemptTimeout.Token);
+                resp.EnsureSuccessStatusCode();
+                await resp.Content.LoadIntoBufferAsync(4096, attemptTimeout.Token);
+                var checksumText = await resp.Content.ReadAsStringAsync(attemptTimeout.Token);
+                var expectedSha1 = checksumText.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
+                if (expectedSha1 is null || expectedSha1.Length != 40 || !expectedSha1.All(Uri.IsHexDigit))
+                {
+                    throw new InvalidDataException($"The official {loaderType} installer did not provide a valid SHA-1 checksum.");
+                }
+
+                return expectedSha1.ToLowerInvariant();
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (InvalidDataException)
+            {
+                throw;
+            }
+            catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException or OperationCanceledException)
+            {
+                lastNetworkError = exception;
+            }
+        }
+
+        throw new HttpRequestException($"Unable to retrieve SHA-1 checksum for the official {loaderType} installer.", lastNetworkError);
+    }
+
+    private static void ValidateInstallerJarStructure(string installerPath, MinecraftLoaderType loaderType)
+    {
+        try
+        {
+            using var archive = ZipFile.OpenRead(installerPath);
+            var hasInstallProfile = archive.GetEntry("install_profile.json") is not null;
+            if (!hasInstallProfile)
+            {
+                throw new InvalidDataException($"The downloaded {loaderType} installer archive is missing install_profile.json.");
+            }
+        }
+        catch (InvalidDataException)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            throw new InvalidDataException($"The downloaded {loaderType} installer archive is corrupted.", exception);
+        }
+    }
+
+    private async Task<(int ExitCode, string Details)> RunForgeFamilyInstallerAsync(
+        string javaExecutablePath,
+        string installerPath,
+        string gameDirectory,
+        MinecraftLoaderType loaderType,
+        string? mirrorUrl,
+        CancellationToken cancellationToken)
+    {
         var startInfo = new ProcessStartInfo
         {
             FileName = javaExecutablePath,
@@ -300,10 +432,16 @@ public sealed class MinecraftInstaller : IMinecraftInstaller
             RedirectStandardError = true
         };
         startInfo.ArgumentList.Add("-Djava.awt.headless=true");
+        AddInstallerProxyJvmArgs(startInfo.ArgumentList, _networkRuntimeOptions?.ProxyAddress);
         startInfo.ArgumentList.Add("-jar");
         startInfo.ArgumentList.Add(installerPath);
         startInfo.ArgumentList.Add("--installClient");
         startInfo.ArgumentList.Add(gameDirectory);
+        if (!string.IsNullOrWhiteSpace(mirrorUrl))
+        {
+            startInfo.ArgumentList.Add("--mirror");
+            startInfo.ArgumentList.Add(mirrorUrl);
+        }
 
         using var process = new Process { StartInfo = startInfo, EnableRaisingEvents = true };
         try
@@ -313,17 +451,29 @@ public sealed class MinecraftInstaller : IMinecraftInstaller
                 throw new InvalidOperationException($"Could not start the official {loaderType} installer.");
             }
 
+            try
+            {
+                // Run the Forge/NeoForge installer JVM at BelowNormal priority so heavy bytecode patching
+                // never starves the Windows desktop or Sakana UI thread.
+                process.PriorityClass = ProcessPriorityClass.BelowNormal;
+            }
+            catch
+            {
+            }
+
             var stdoutTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
             var stderrTask = process.StandardError.ReadToEndAsync(cancellationToken);
             await process.WaitForExitAsync(cancellationToken);
             var stdout = await stdoutTask;
             var stderr = await stderrTask;
-            if (process.ExitCode != 0)
+            var details = SensitiveDataRedactor.Redact(
+                string.Join(Environment.NewLine, new[] { stderr, stdout }.Where(value => !string.IsNullOrWhiteSpace(value))));
+            if (details.Length > 4000)
             {
-                var details = string.Join(Environment.NewLine, new[] { stderr, stdout }.Where(value => !string.IsNullOrWhiteSpace(value)));
-                details = details.Length > 4000 ? details[^4000..] : details;
-                throw new InvalidOperationException($"The official {loaderType} installer failed with exit code {process.ExitCode}. {details}");
+                details = details[^4000..];
             }
+
+            return (process.ExitCode, details);
         }
         catch (OperationCanceledException)
         {
@@ -334,34 +484,107 @@ public sealed class MinecraftInstaller : IMinecraftInstaller
 
             throw;
         }
-
-        var installedProfile = FindInstalledLoaderProfile(gameDirectory, loaderType, loaderVersion, minecraftVersionId);
-        var installedJarPath = FindLoaderClientJar(gameDirectory, installedProfile.Id);
-        if (!File.Exists(installedJarPath) && !HasInstalledLegacyForgeLibrary(installedProfile, InstanceDirectoryName.ForProfile(profile)))
-        {
-            throw new InvalidDataException($"The {loaderType} installer completed without producing its client jar ({Path.GetFileName(installedJarPath)}).");
-        }
-
-        var installedProfileJsonPath = Path.Combine(gameDirectory, "versions", installedProfile.Id, $"{installedProfile.Id}.json");
-        var installedProfileJson = await File.ReadAllBytesAsync(installedProfileJsonPath, cancellationToken);
-        await WriteAtomicallyAsync(loaderProfilePath, installedProfileJson, cancellationToken);
-        return installedProfile;
     }
 
-    private bool HasInstalledLegacyForgeLibrary(MojangVersionMetadata profile, string instanceDirectoryName)
+    private static void AddInstallerProxyJvmArgs(IList<string> args, string? proxyAddress)
     {
-        var instanceLibraries = Path.Combine(_dataDirectory, "instances", InstanceDirectoryName.Validate(instanceDirectoryName), "game", "libraries");
-        var sharedLibraries = Path.Combine(_dataDirectory, "shared", "libraries");
-        foreach (var library in profile.Libraries.Where(library => library.Name.StartsWith("net.minecraftforge:forge:", StringComparison.OrdinalIgnoreCase) ||
-                                                                   library.Name.StartsWith("net.neoforged:neoforge:", StringComparison.OrdinalIgnoreCase)))
+        if (string.IsNullOrWhiteSpace(proxyAddress) ||
+            string.Equals(proxyAddress, ProxyAddressHelper.DirectProxySentinel, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        if (!Uri.TryCreate(proxyAddress, UriKind.Absolute, out var uri) || string.IsNullOrWhiteSpace(uri.Host) || uri.Port <= 0)
+        {
+            return;
+        }
+
+        if (uri.Scheme is "http" or "https")
+        {
+            args.Add($"-Dhttp.proxyHost={uri.Host}");
+            args.Add($"-Dhttp.proxyPort={uri.Port}");
+            args.Add($"-Dhttps.proxyHost={uri.Host}");
+            args.Add($"-Dhttps.proxyPort={uri.Port}");
+        }
+        else if (uri.Scheme is "socks5" or "socks4" or "socks4a")
+        {
+            args.Add($"-DsocksProxyHost={uri.Host}");
+            args.Add($"-DsocksProxyPort={uri.Port}");
+        }
+    }
+
+    internal static bool HasInstalledForgeFamilyArtifacts(
+        string dataDirectory,
+        string gameDirectory,
+        MojangVersionMetadata installedProfile,
+        MinecraftLoaderType loaderType,
+        string minecraftVersionId,
+        string loaderVersion)
+    {
+        // 1. Legacy Forge (1.7–1.16) produces versions/<id>/<id>.jar.
+        var installedJarPath = FindLoaderClientJar(gameDirectory, installedProfile.Id);
+        if (File.Exists(installedJarPath))
+        {
+            return true;
+        }
+
+        var instanceLibraries = Path.Combine(gameDirectory, "libraries");
+        var sharedLibraries = Path.Combine(dataDirectory, "shared", "libraries");
+        var instanceRoot = Path.GetFullPath(instanceLibraries) + Path.DirectorySeparatorChar;
+        var sharedRoot = Path.GetFullPath(sharedLibraries) + Path.DirectorySeparatorChar;
+
+        // 2. Profiles that explicitly reference net.minecraftforge:forge:* or net.neoforged:neoforge:* in libraries.
+        foreach (var library in installedProfile.Libraries.Where(library =>
+                     library.Name.StartsWith("net.minecraftforge:forge:", StringComparison.OrdinalIgnoreCase) ||
+                     library.Name.StartsWith("net.neoforged:neoforge:", StringComparison.OrdinalIgnoreCase) ||
+                     library.Name.StartsWith("net.neoforged:forge:", StringComparison.OrdinalIgnoreCase)))
         {
             var relativePath = library.Downloads?.Artifact?.Path ?? BuildMavenPath(library.Name);
             var instanceLibraryPath = Path.GetFullPath(relativePath, instanceLibraries);
             var sharedLibraryPath = Path.GetFullPath(relativePath, sharedLibraries);
-            var instanceRoot = Path.GetFullPath(instanceLibraries) + Path.DirectorySeparatorChar;
-            var sharedRoot = Path.GetFullPath(sharedLibraries) + Path.DirectorySeparatorChar;
             if ((instanceLibraryPath.StartsWith(instanceRoot, StringComparison.OrdinalIgnoreCase) && File.Exists(instanceLibraryPath)) ||
                 (sharedLibraryPath.StartsWith(sharedRoot, StringComparison.OrdinalIgnoreCase) && File.Exists(sharedLibraryPath)))
+            {
+                return true;
+            }
+        }
+
+        // 3. Modern Forge (1.17+) and all NeoForge versions run processor pipelines that emit
+        //    patched *-client.jar / *-universal.jar under game/libraries/ instead of versions/<id>/<id>.jar.
+        var candidateLoaderDirs = loaderType == MinecraftLoaderType.Forge
+            ? new[]
+            {
+                Path.Combine(instanceLibraries, "net", "minecraftforge", "forge", $"{minecraftVersionId}-{loaderVersion}"),
+                Path.Combine(instanceLibraries, "net", "minecraftforge", "forge", loaderVersion)
+            }
+            : new[]
+            {
+                Path.Combine(instanceLibraries, "net", "neoforged", "neoforge", loaderVersion),
+                Path.Combine(instanceLibraries, "net", "neoforged", "forge", loaderVersion),
+                Path.Combine(instanceLibraries, "net", "neoforged", "forge", $"{minecraftVersionId}-{loaderVersion}")
+            };
+
+        foreach (var dir in candidateLoaderDirs)
+        {
+            if (Directory.Exists(dir) &&
+                Directory.EnumerateFiles(dir, "*.jar", SearchOption.TopDirectoryOnly)
+                    .Any(path => new FileInfo(path).Length > 0))
+            {
+                return true;
+            }
+        }
+
+        // 4. Modern BootstrapLauncher / ModLauncher profile with patched net/minecraft/client/*-srg.jar or *-extra.jar.
+        var isModernBootstrap = installedProfile.MainClass?.Contains("bootstraplauncher", StringComparison.OrdinalIgnoreCase) == true ||
+                                installedProfile.MainClass?.Contains("modlauncher", StringComparison.OrdinalIgnoreCase) == true;
+        if (isModernBootstrap)
+        {
+            var patchedClientRoot = Path.Combine(instanceLibraries, "net", "minecraft", "client");
+            if (Directory.Exists(patchedClientRoot) &&
+                Directory.EnumerateFiles(patchedClientRoot, "*.jar", SearchOption.AllDirectories)
+                    .Any(path => (path.EndsWith("-srg.jar", StringComparison.OrdinalIgnoreCase) ||
+                                  path.EndsWith("-extra.jar", StringComparison.OrdinalIgnoreCase)) &&
+                                 new FileInfo(path).Length > 0))
             {
                 return true;
             }
@@ -424,7 +647,18 @@ public sealed class MinecraftInstaller : IMinecraftInstaller
             if (library.Downloads?.Artifact is { } artifact)
             {
                 var relativePath = artifact.Path ?? BuildMavenPath(library.Name);
-                artifacts.Add(ToArtifact(WithResolvedUrl(artifact, library.Url, relativePath), Path.Combine(libraryRoot, relativePath)));
+                var targetRelativePath = Path.Combine(libraryRoot, relativePath);
+                if (string.IsNullOrWhiteSpace(artifact.Url) && string.IsNullOrWhiteSpace(library.Url))
+                {
+                    // Modern Forge/NeoForge installers emit locally patched jars with an empty download URL.
+                    var existingLocalPath = Path.GetFullPath(targetRelativePath, _dataDirectory);
+                    if (File.Exists(existingLocalPath))
+                    {
+                        continue;
+                    }
+                }
+
+                artifacts.Add(ToArtifact(WithResolvedUrl(artifact, library.Url, relativePath), targetRelativePath));
             }
             else if (library.Downloads is null)
             {
@@ -484,7 +718,7 @@ public sealed class MinecraftInstaller : IMinecraftInstaller
             Downloads = vanilla.Downloads,
             Libraries = [.. vanilla.Libraries, .. loader.Libraries],
             Logging = vanilla.Logging,
-            JavaVersion = vanilla.JavaVersion,
+            JavaVersion = MojangJavaRuntimeManager.SelectRequiredJavaVersion(vanilla.JavaVersion, loader.JavaVersion),
             MainClass = loader.MainClass,
             Arguments = vanilla.Arguments,
             MinecraftArguments = vanilla.MinecraftArguments,
@@ -496,8 +730,18 @@ public sealed class MinecraftInstaller : IMinecraftInstaller
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         var temporaryPath = $"{path}.{Guid.NewGuid():N}.tmp";
-        await File.WriteAllBytesAsync(temporaryPath, bytes, cancellationToken);
-        File.Move(temporaryPath, path, overwrite: true);
+        try
+        {
+            await File.WriteAllBytesAsync(temporaryPath, bytes, cancellationToken);
+            File.Move(temporaryPath, path, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(temporaryPath))
+            {
+                try { File.Delete(temporaryPath); } catch { }
+            }
+        }
     }
 
     private static InstallArtifact ToArtifact(DownloadArtifact artifact, string relativePath, IReadOnlyList<string>? nativeExclusions = null)
@@ -565,14 +809,8 @@ public sealed class MinecraftInstaller : IMinecraftInstaller
 
             if (operatingSystem.TryGetProperty("arch", out var arch))
             {
-                var currentArch = System.Runtime.InteropServices.RuntimeInformation.OSArchitecture switch
-                {
-                    System.Runtime.InteropServices.Architecture.X86 => "x86",
-                    System.Runtime.InteropServices.Architecture.Arm64 => "aarch64",
-                    _ => "x86_64"
-                };
                 var expression = arch.GetString();
-                if (!string.IsNullOrWhiteSpace(expression) && !Regex.IsMatch(currentArch, expression, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+                if (!string.IsNullOrWhiteSpace(expression) && !MatchesArchitecture(expression, System.Runtime.InteropServices.RuntimeInformation.OSArchitecture))
                 {
                     return false;
                 }
@@ -588,12 +826,18 @@ public sealed class MinecraftInstaller : IMinecraftInstaller
             }
         }
 
-        if (features is not null && rule.TryGetProperty("features", out var requiredFeatures) && requiredFeatures.ValueKind == System.Text.Json.JsonValueKind.Object)
+        if (rule.TryGetProperty("features", out var requiredFeatures) && requiredFeatures.ValueKind == System.Text.Json.JsonValueKind.Object)
         {
             foreach (var feature in requiredFeatures.EnumerateObject())
             {
-                if (feature.Value.ValueKind is not (System.Text.Json.JsonValueKind.True or System.Text.Json.JsonValueKind.False) ||
-                    !features.TryGetValue(feature.Name, out var enabled) || enabled != feature.Value.GetBoolean())
+                if (feature.Value.ValueKind is not (System.Text.Json.JsonValueKind.True or System.Text.Json.JsonValueKind.False))
+                {
+                    return false;
+                }
+
+                var expected = feature.Value.GetBoolean();
+                var actual = features is not null && features.TryGetValue(feature.Name, out var enabled) && enabled;
+                if (actual != expected)
                 {
                     return false;
                 }
@@ -601,6 +845,25 @@ public sealed class MinecraftInstaller : IMinecraftInstaller
         }
 
         return true;
+    }
+
+    public static bool MatchesArchitecture(string ruleArch, System.Runtime.InteropServices.Architecture osArch)
+    {
+        var normalized = ruleArch.Trim().TrimStart('^').TrimEnd('$');
+        return osArch switch
+        {
+            System.Runtime.InteropServices.Architecture.X86 =>
+                string.Equals(normalized, "x86", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(normalized, "i386", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(normalized, "i686", StringComparison.OrdinalIgnoreCase),
+            System.Runtime.InteropServices.Architecture.Arm64 =>
+                string.Equals(normalized, "arm64", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(normalized, "aarch64", StringComparison.OrdinalIgnoreCase),
+            _ =>
+                string.Equals(normalized, "x86_64", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(normalized, "amd64", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(normalized, "x64", StringComparison.OrdinalIgnoreCase)
+        };
     }
 
     private static string? GetWindowsNativeClassifier(IReadOnlyDictionary<string, string>? natives)

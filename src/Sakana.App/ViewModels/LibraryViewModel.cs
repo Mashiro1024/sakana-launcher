@@ -20,6 +20,9 @@ public sealed class LibraryViewModel : ViewModelBase, IDisposable
     private string _sortOrder = "created-desc";
     private readonly Dictionary<string, bool> _quickPlaySupportCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _quickPlayChecksInFlight = new(StringComparer.OrdinalIgnoreCase);
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, InstallationProgress> _pendingProgressUpdates = new();
+    private readonly Dictionary<Guid, CancellationTokenSource> _transientImportCts = new();
+    private int _progressFlushScheduled;
 
     public LibraryViewModel(
         ILauncherService launcherService,
@@ -70,9 +73,33 @@ public sealed class LibraryViewModel : ViewModelBase, IDisposable
         Guid profileId,
         string name,
         IProgress<InstanceCopyProgress>? progress = null,
+        CancellationToken cancellationToken = default,
+        InstanceCopyOptions? options = null)
+    {
+        var profile = await _launcherService.DuplicateProfileAsync(profileId, name, progress, cancellationToken, options);
+        AddProfile(profile);
+        HasProfiles = true;
+        return profile;
+    }
+
+    public Task<InstanceBackupExportResult> ExportInstanceArchiveAsync(
+        Guid profileId,
+        string destinationPath,
+        InstanceCopyOptions? options = null,
+        CancellationToken cancellationToken = default) =>
+        _launcherService.ExportInstanceArchiveAsync(profileId, destinationPath, options, cancellationToken);
+
+    public Task<InstanceBackupDescription> InspectInstanceArchiveAsync(
+        string archivePath,
+        CancellationToken cancellationToken = default) =>
+        _launcherService.InspectInstanceArchiveAsync(archivePath, cancellationToken);
+
+    public async Task<InstanceProfile> ImportInstanceArchiveAsync(
+        string archivePath,
+        string instanceName,
         CancellationToken cancellationToken = default)
     {
-        var profile = await _launcherService.DuplicateProfileAsync(profileId, name, progress, cancellationToken);
+        var profile = await _launcherService.ImportInstanceArchiveAsync(archivePath, instanceName, cancellationToken);
         AddProfile(profile);
         HasProfiles = true;
         return profile;
@@ -156,26 +183,55 @@ public sealed class LibraryViewModel : ViewModelBase, IDisposable
         var settings = await _launcherService.GetSettingsAsync(cancellationToken);
         _globalLaunchSettings = settings.GlobalLaunchSettings;
         var listedProfiles = await _launcherService.ListProfilesAsync(cancellationToken);
+        IReadOnlyDictionary<Guid, InstancePlaytimeStats> playtimeStats;
+        try
+        {
+            playtimeStats = await _launcherService.GetInstancePlaytimeStatsAsync(cancellationToken);
+        }
+        catch
+        {
+            playtimeStats = new Dictionary<Guid, InstancePlaytimeStats>();
+        }
+
         var existingProfiles = Profiles.ToDictionary(profile => profile.Id);
-        var orderedProfiles = new List<InstanceCardViewModel>(listedProfiles.Count);
+        var orderedProfiles = new List<InstanceCardViewModel>(listedProfiles.Count + 2);
+        // Preserve any active optimistic import placeholders until their import commits or rolls back.
+        foreach (var transient in Profiles.Where(p => p.IsTransientImport))
+        {
+            orderedProfiles.Add(transient);
+        }
+
         foreach (var profile in listedProfiles)
         {
+            InstanceCardViewModel card;
             if (existingProfiles.Remove(profile.Id, out var existing))
             {
-                existing.Apply(profile);
-                orderedProfiles.Add(existing);
+                existing.Apply(profile, _globalLaunchSettings);
+                card = existing;
             }
             else
             {
-                orderedProfiles.Add(new InstanceCardViewModel(profile, _globalLaunchSettings, _launcherService.DataDirectory));
+                card = new InstanceCardViewModel(profile, _globalLaunchSettings, _launcherService.DataDirectory);
             }
+
+            playtimeStats.TryGetValue(profile.Id, out var stats);
+            card.SetPlaytime(stats);
+            orderedProfiles.Add(card);
         }
 
         ReconcileCollection(Profiles, orderedProfiles);
 
-        foreach (var process in _launcherService.GetActiveGameProcesses())
+        var activeById = _launcherService.GetActiveGameProcesses().ToDictionary(p => p.InstanceId);
+        foreach (var card in Profiles)
         {
-            Profiles.FirstOrDefault(profile => profile.Id == process.InstanceId)?.SetRunning(true, process.ProcessId);
+            if (activeById.TryGetValue(card.Id, out var process))
+            {
+                card.SetRunning(true, process.ProcessId, startedAtUtc: process.StartedAtUtc);
+            }
+            else if (card.IsRunning)
+            {
+                card.SetRunning(false, null);
+            }
         }
 
         HasProfiles = Profiles.Count > 0;
@@ -237,9 +293,12 @@ public sealed class LibraryViewModel : ViewModelBase, IDisposable
         }));
     }
 
-    public async Task LoadAvailableVersionsAsync(CancellationToken cancellationToken = default)
+    public async Task LoadAvailableVersionsAsync(
+        CancellationToken cancellationToken = default,
+        bool includeSnapshots = false,
+        bool includeHistorical = false)
     {
-        var versions = await _launcherService.GetReleaseVersionsAsync(cancellationToken);
+        var versions = await _launcherService.GetGameVersionsAsync(includeSnapshots, includeHistorical, cancellationToken);
         AvailableVersions.Clear();
         foreach (var version in versions)
         {
@@ -298,7 +357,8 @@ public sealed class LibraryViewModel : ViewModelBase, IDisposable
         CancellationToken cancellationToken = default,
         string? modrinthProjectId = null,
         string? modrinthVersionId = null,
-        string? modrinthVersionNumber = null)
+        string? modrinthVersionNumber = null,
+        Guid? replaceTransientId = null)
     {
         var profile = await _launcherService.ImportModrinthPackAsync(
             archivePath,
@@ -308,8 +368,15 @@ public sealed class LibraryViewModel : ViewModelBase, IDisposable
             modrinthProjectId,
             modrinthVersionId,
             modrinthVersionNumber);
-        AddProfile(profile);
-        HasProfiles = true;
+        if (replaceTransientId is Guid tempId)
+        {
+            CommitTransientImportCard(tempId, profile, keepInstallingState: true);
+        }
+        else
+        {
+            AddProfile(profile);
+            HasProfiles = true;
+        }
         return profile;
     }
 
@@ -317,12 +384,102 @@ public sealed class LibraryViewModel : ViewModelBase, IDisposable
         string archivePath,
         string instanceName,
         IReadOnlyCollection<string> selectedOptionalFiles,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Guid? replaceTransientId = null)
     {
         var profile = await _launcherService.ImportCurseForgePackAsync(archivePath, instanceName, selectedOptionalFiles, cancellationToken);
-        AddProfile(profile);
-        HasProfiles = true;
+        if (replaceTransientId is Guid tempId)
+        {
+            CommitTransientImportCard(tempId, profile, keepInstallingState: true);
+        }
+        else
+        {
+            AddProfile(profile);
+            HasProfiles = true;
+        }
         return profile;
+    }
+
+    public Guid BeginTransientImportCard(
+        string name,
+        string versionId,
+        MinecraftLoaderType loaderType,
+        string? loaderVersion,
+        string statusText,
+        CancellationTokenSource? importCts = null)
+    {
+        var tempId = Guid.NewGuid();
+        var placeholder = new InstanceProfile(
+            tempId,
+            string.IsNullOrWhiteSpace(name) ? "正在导入实例" : name.Trim(),
+            string.IsNullOrWhiteSpace(versionId) ? "…" : versionId.Trim(),
+            InstanceProfileState.Installing,
+            DateTimeOffset.UtcNow,
+            LoaderType: loaderType,
+            LoaderVersion: loaderVersion);
+        var card = new InstanceCardViewModel(placeholder, _globalLaunchSettings, _launcherService.DataDirectory, isTransientImport: true);
+        card.SetTransientProgress(statusText);
+        if (importCts is not null)
+        {
+            _transientImportCts[tempId] = importCts;
+        }
+
+        Profiles.Insert(0, card);
+        HasProfiles = true;
+        RefreshVisibleProfiles();
+        return tempId;
+    }
+
+    public void CommitTransientImportCard(Guid transientId, InstanceProfile realProfile, bool keepInstallingState)
+    {
+        _transientImportCts.Remove(transientId);
+        var realCard = new InstanceCardViewModel(realProfile, _globalLaunchSettings, _launcherService.DataDirectory);
+        if (keepInstallingState)
+        {
+            realCard.SetState(InstanceProfileState.Installing, lastError: null);
+            realCard.SetTransientProgress("正在准备安装游戏与加载器…");
+        }
+
+        var existingRealIndex = -1;
+        var transientIndex = -1;
+        for (var i = 0; i < Profiles.Count; i++)
+        {
+            if (Profiles[i].Id == realProfile.Id) existingRealIndex = i;
+            if (Profiles[i].Id == transientId) transientIndex = i;
+        }
+
+        if (existingRealIndex >= 0)
+        {
+            Profiles[existingRealIndex].Apply(realProfile, _globalLaunchSettings);
+            if (transientIndex >= 0 && transientIndex != existingRealIndex)
+            {
+                Profiles.RemoveAt(transientIndex);
+            }
+        }
+        else if (transientIndex >= 0)
+        {
+            Profiles[transientIndex] = realCard;
+        }
+        else
+        {
+            Profiles.Insert(0, realCard);
+        }
+
+        HasProfiles = Profiles.Count > 0;
+        RefreshVisibleProfiles();
+    }
+
+    public void RollbackTransientImportCard(Guid transientId)
+    {
+        _transientImportCts.Remove(transientId);
+        var card = Profiles.FirstOrDefault(item => item.Id == transientId);
+        if (card is not null)
+        {
+            Profiles.Remove(card);
+        }
+
+        HasProfiles = Profiles.Count > 0;
+        RefreshVisibleProfiles();
     }
 
     public Task<ModrinthProjectSearchPage> SearchModrinthModpacksAsync(
@@ -376,14 +533,47 @@ public sealed class LibraryViewModel : ViewModelBase, IDisposable
     public Task<IReadOnlyList<string>> ListMinecraftWorldsAsync(Guid profileId, CancellationToken cancellationToken = default) =>
         _launcherService.ListMinecraftWorldsAsync(profileId, cancellationToken);
 
+    public Task<IReadOnlyList<MinecraftWorldSummary>> ListMinecraftWorldDetailsAsync(Guid profileId, CancellationToken cancellationToken = default) =>
+        _launcherService.ListMinecraftWorldDetailsAsync(profileId, cancellationToken);
+
+    public Task<string> RenameMinecraftWorldAsync(Guid profileId, string currentWorldName, string newWorldName, CancellationToken cancellationToken = default) =>
+        _launcherService.RenameMinecraftWorldAsync(profileId, currentWorldName, newWorldName, cancellationToken);
+
+    public Task<string> DuplicateMinecraftWorldAsync(Guid profileId, string sourceWorldName, string targetWorldName, CancellationToken cancellationToken = default) =>
+        _launcherService.DuplicateMinecraftWorldAsync(profileId, sourceWorldName, targetWorldName, cancellationToken);
+
+    public Task DeleteMinecraftWorldAsync(Guid profileId, string worldName, CancellationToken cancellationToken = default) =>
+        _launcherService.DeleteMinecraftWorldAsync(profileId, worldName, cancellationToken);
+
     public Task ExportWorldBackupAsync(Guid profileId, string worldName, string destinationPath, CancellationToken cancellationToken = default) =>
         _launcherService.ExportWorldBackupAsync(profileId, worldName, destinationPath, cancellationToken);
 
     public Task<string> ImportWorldBackupAsync(Guid profileId, string archivePath, string worldName, CancellationToken cancellationToken = default) =>
         _launcherService.ImportWorldBackupAsync(profileId, archivePath, worldName, cancellationToken);
 
+    public Task<MinecraftWorldBackupInfo> CreateManagedWorldBackupAsync(Guid profileId, string worldName, CancellationToken cancellationToken = default) =>
+        _launcherService.CreateManagedWorldBackupAsync(profileId, worldName, cancellationToken);
+
+    public Task<IReadOnlyList<MinecraftWorldBackupInfo>> ListManagedWorldBackupsAsync(Guid profileId, string? worldName = null, CancellationToken cancellationToken = default) =>
+        _launcherService.ListManagedWorldBackupsAsync(profileId, worldName, cancellationToken);
+
+    public Task<string> RestoreManagedWorldBackupAsync(Guid profileId, string backupFileName, string targetWorldName, bool backupCurrentFirst, CancellationToken cancellationToken = default) =>
+        _launcherService.RestoreManagedWorldBackupAsync(profileId, backupFileName, targetWorldName, backupCurrentFirst, cancellationToken);
+
+    public Task DeleteManagedWorldBackupAsync(Guid profileId, string backupFileName, CancellationToken cancellationToken = default) =>
+        _launcherService.DeleteManagedWorldBackupAsync(profileId, backupFileName, cancellationToken);
+
+    public Task<bool> SupportsQuickPlayAsync(string minecraftVersionId, CancellationToken cancellationToken = default) =>
+        _launcherService.SupportsQuickPlayAsync(minecraftVersionId, cancellationToken);
+
     public Task<IReadOnlyList<MinecraftServerBookmark>> ListServerBookmarksAsync(Guid profileId, CancellationToken cancellationToken = default) =>
         _launcherService.ListServerBookmarksAsync(profileId, cancellationToken);
+
+    public Task<IReadOnlyList<DiscoveredMinecraftServer>> DiscoverInstanceServersAsync(Guid profileId, CancellationToken cancellationToken = default) =>
+        _launcherService.DiscoverInstanceServersAsync(profileId, cancellationToken);
+
+    public Task<int> ImportDiscoveredServersAsync(Guid profileId, IReadOnlyCollection<(string Name, string Address)> servers, CancellationToken cancellationToken = default) =>
+        _launcherService.ImportDiscoveredServersAsync(profileId, servers, cancellationToken);
 
     public Task<MinecraftServerStatus> GetServerBookmarkStatusAsync(Guid profileId, Guid bookmarkId, CancellationToken cancellationToken = default) =>
         _launcherService.GetServerBookmarkStatusAsync(profileId, bookmarkId, cancellationToken);
@@ -489,7 +679,16 @@ public sealed class LibraryViewModel : ViewModelBase, IDisposable
         CancellationToken cancellationToken = default) =>
         _launcherService.InstallJavaRuntimeAsync(majorVersion, progress, cancellationToken);
 
-    public void CancelInstall(Guid profileId) => _launcherService.CancelInstall(profileId);
+    public void CancelInstall(Guid profileId)
+    {
+        if (_transientImportCts.TryGetValue(profileId, out var cts))
+        {
+            try { cts.Cancel(); } catch (ObjectDisposedException) { }
+            return;
+        }
+
+        _launcherService.CancelInstall(profileId);
+    }
 
     public async Task LaunchProfileAsync(Guid profileId, CancellationToken cancellationToken = default, MinecraftQuickPlayTarget? quickPlayTarget = null)
     {
@@ -539,16 +738,42 @@ public sealed class LibraryViewModel : ViewModelBase, IDisposable
 
     private void OnInstallationProgressChanged(InstallationProgress progress)
     {
-        _dispatcherQueue.TryEnqueue(() =>
+        _pendingProgressUpdates[progress.InstanceId] = progress;
+        if (Interlocked.Exchange(ref _progressFlushScheduled, 1) != 0)
         {
+            return;
+        }
+
+        if (!_dispatcherQueue.TryEnqueue(FlushPendingProgressUpdates))
+        {
+            Interlocked.Exchange(ref _progressFlushScheduled, 0);
+        }
+    }
+
+    private void FlushPendingProgressUpdates()
+    {
+        Interlocked.Exchange(ref _progressFlushScheduled, 0);
+        var needVisibleRefresh = false;
+        foreach (var instanceId in _pendingProgressUpdates.Keys.ToArray())
+        {
+            if (!_pendingProgressUpdates.TryRemove(instanceId, out var progress))
+            {
+                continue;
+            }
+
             var profile = Profiles.FirstOrDefault(item => item.Id == progress.InstanceId);
             var wasInstalling = profile?.ProfileState == InstanceProfileState.Installing;
             profile?.ApplyProgress(progress);
             if (profile is not null && !wasInstalling)
             {
-                RefreshVisibleProfiles();
+                needVisibleRefresh = true;
             }
-        });
+        }
+
+        if (needVisibleRefresh)
+        {
+            RefreshVisibleProfiles();
+        }
     }
 
     private void AddProfile(InstanceProfile profile)

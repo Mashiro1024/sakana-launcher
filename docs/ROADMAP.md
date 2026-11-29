@@ -1,127 +1,66 @@
-# Roadmap and decisions
+# Roadmap and Decisions
 
 ## Phases
 
-### 0. Foundation preview
+### 0. Foundation Preview — **Complete**
 
-**Status: complete**
+- WinUI 3 shell, Fluent design tokens, Mica backdrop, and responsive Light/Dark/System themes.
+- Home, Library, Discover, Skins, Downloads, Logs, Screenshots, Accounts, and Settings navigation.
+- SQLite WAL database with explicit schema migrations, structured logging, and Sakana data root.
 
-- Create the WinUI 3 shell and design tokens.
-- Implement Home, Library, Downloads, Accounts, and Settings navigation.
-- Add responsive empty/loading/error states and keyboard navigation.
-- Add SQLite migrations, settings, logging, and the Sakana data root.
-- Use real local instance profiles and settings; use clear empty/loading/error states.
+### 1. Core Minecraft Engine — **Complete**
 
-**Exit:** the UI shell builds, its local profile/settings state is real, and no unavailable launcher action is represented as working.
+- Official Mojang metadata resolution, bounded parallel downloads with in-flight SHA-1/SHA-512 hashing, native extraction, and Repair verification.
+- Full Vanilla, Fabric, Quilt, Forge (including modern 1.20.1 BootstrapLauncher), and NeoForge (including 1.21.1+) installation, launch planning, and verified end-to-end launching on Windows 11.
+- Automatic system Java detection and on-demand Mojang Java runtime management (Java 8 / 16 / 17 / 21 / 25).
+- Microsoft OAuth 2.0 PKCE + Device Code sign-in with Xbox/XSTS/Minecraft ownership verification and dual-layer Credential Manager + DPAPI vault.
+- Lossless UTF-8 / GBK console decoding, Log4j2 XML parsing, playtime tracking, and automated crash diagnosis.
 
-### 1. Vanilla engine MVP
+### 2. Instance Quality — **Complete**
 
-**Status: in progress**
+- [x] File verification and non-destructive Repair for game files, loaders, and Java runtimes.
+- [x] Global defaults and per-instance overrides for Java, auto/manual memory, JVM presets/arguments, environment variables, window size/fullscreen, and pre-launch/post-exit hooks.
+- [x] Snapshots and historical (`old_beta` / `old_alpha`) version toggles plus in-place version & loader switching.
+- [x] Rename, selective content cloning, desktop shortcuts (`--launch`), and `.sakanapack` full backup export/import.
+- [x] World NBT metadata inspection, duplicate/rename/delete, atomic managed ZIP backup/restore, `servers.dat` discovery/import, and Quick Play compatibility checks.
+- [x] Screenshot gallery with preview, copy, rename, and delete.
 
-- Read official Mojang release metadata and resolve version manifests.
-- Download and verify client, library, logging, and asset files with bounded concurrency.
-- Show installation progress, persist instance state, cancel work, and retry failed or canceled installs.
-- Extract Windows native libraries with archive path checks.
-- Build an in-memory launch plan from Mojang JVM/game arguments, OS rules, and account-session placeholders.
-- Record interrupted installs on the next startup for a safe retry.
-- Create and list isolated instances.
-- Resolve Mojang's Java component for the selected version and prepare its Windows runtime.
-- Show persisted launch history and active process state on Home.
-- Show bounded stdout/stderr output and process state on the Library page.
+### 3. Mod Ecosystem — **Complete**
 
-**Current boundary:** an instance is marked installed when its version metadata, game jar, libraries, assets, Windows natives, selected loader files (when applicable), and a compatible Java runtime are present and verified. Sakana detects compatible system Java first and downloads the matching Mojang runtime when needed. It implements Microsoft device-code sign-in followed by Xbox/XSTS and Minecraft Services ownership/profile checks, and stores refresh credentials with Windows DPAPI. The launcher manages its Microsoft login application internally; no Client ID controls are shown in the UI. Installed instances have launch/stop controls and global or per-instance launch settings. Home displays launch history and active state; Library displays the latest 300 stdout/stderr lines. Per-file progress is in memory; interrupted jobs are marked for retry rather than resumed automatically. Fabric, Quilt, Forge, and NeoForge installation/profile integration are implemented but still need end-to-end verification.
+- [x] Modrinth online discovery for modpacks, mods, resource packs, shaders, and world-scoped data packs.
+- [x] Unified multi-format local import: Modrinth `.mrpack`, CurseForge `manifest.json` `.zip` (pure local parsing + manual completion list), MultiMC/Prism `.zip`, generic `.zip` modpacks (layout/version/loader inference), `.sakanapack`, and `.minecraft` / PCL2 / HMCL folders.
+- [x] Virtualized mod manager supporting Fabric, Quilt, Forge, NeoForge, Jar-in-Jar wrappers, and legacy `mcmod.info`, with metadata caching across `.jar` ↔ `.jar.disabled` toggles.
+- [x] Advanced mod tools: duplicate `ModId` conflict detection, status filter & sort, mod details inspector, batch Modrinth SHA-512 tracking, one-click missing dependency install/re-enable, selective checkbox batch update, and Markdown/TXT modlist export.
+- [x] Smart `.mrpack` export (auto-matching local JARs via Modrinth SHA-512 before packaging) and linked modpack diff/in-place updates with rollback backups.
 
-**Exit:** a clean machine can create, install, and launch a Vanilla instance and recover from a failed/canceled install.
+### 4. Localization, Typography & Performance — **Complete**
 
-### 2. Instance quality
+- [x] Instant restart-free localization with **Follow System** plus 6 languages: `简体中文（中国大陆）`, `繁體中文（中國台灣）`, `English`, `日本語`, `한국어`, and `Українська`.
+- [x] Bundled SIL OFL 1.1 open-source fonts (Google Noto Sans CJK & Noto Serif CJK static OTFs + Inter + IBM Plex Sans + Noto Sans/Serif Latin/Cyrillic variable TTFs, 44.18 MB total) alongside Windows 11 system font.
+- [x] High-mod-count UI virtualization (`ModsListView`), debounced search, low-CPU hash gate, and `BelowNormal` loader installer priority.
+- [x] Interactive 360° 3D skin, cape, and two-sided elytra studio + local skin wardrobe + Mojang upload.
 
-- [x] Verify installed Vanilla files against Mojang metadata and automatically repair missing or corrupted files without touching instance saves or configuration.
-- [x] Add global defaults and per-instance Java/memory/window launch settings, including auto memory, Java selection, JVM arguments, environment variables, fullscreen, and window dimensions.
-- [x] Detect compatible system Java and download the matching Mojang runtime only when no compatible runtime is available.
-- [x] Persist the Vanilla/Fabric/Quilt/Forge/NeoForge loader choice and selected version; provide official metadata, installer/profile integration, repair, and launch-profile composition.
-- [x] Rename an instance from its library menu, preserving its files and launch history.
-- [x] Duplicate instances while retaining their isolated files and loader/pack metadata.
-- Export, import, and back up full instances.
-- [x] Warn before launch when a manually configured Java heap exceeds the recommendation derived from current free physical memory; show total/available RAM and Java selection context. Automatic allocation continues to use current free memory at launch.
-- Add snapshots and more version choices based on user demand.
+### 5. Release Readiness (`26.1.1`) — **Complete**
 
-### 3. Mod ecosystem
+- [x] Distribution channels finalized: **Velopack single-file installer** (`Sakana_Launcher_26.1.1_x64_Setup.exe`) and **Portable ZIP** (`Sakana_Launcher_26.1.1_win-x64.zip`), both self-contained for `.NET 10` and `Windows App SDK 2.7` with zero WebView2 or VC++ Redistributable dependencies.
+- [x] Velopack delta auto-update integration (`AppUpdateService`) with `GitHubReleaseUpdateChecker` fallback.
+- [x] Calendar-Cycle Versioning (`26.1.1`), `Sakana_Launcher.exe` binary naming, `GPL-3.0-or-later` license, reproducible packaging script (`scripts/package-release.ps1`), and GitHub Actions workflow with Sigstore attestations (`.github/workflows/release.yml`).
 
-- [x] Add the loader-aware instance model and Fabric metadata, install, repair, and launch integration.
-- Verify Fabric, Quilt, Forge, and NeoForge installation, repair, and launch end to end.
-- [x] Import local Modrinth `.mrpack` files for Vanilla/Fabric/Quilt/Forge/NeoForge, with metadata preview, optional-file selection, client downloads, verified SHA-1/SHA-512, and `overrides/` extraction.
-- [x] Export installed instances as Modrinth `.mrpack`, including tracked Modrinth files and supported configuration/resource overrides.
-- [x] Link online Modrinth `.mrpack` instances to their project/version and preview added, changed, removed, and locally modified files before creating an isolated updated instance. The previous instance remains available as rollback.
-- [x] Update a linked Modrinth pack in place when Minecraft and loader versions match. New files are staged and verified, overwritten files are backed up for rollback, local conflicts default to preserved and require an explicit per-file choice to replace, and files removed from the pack remain in the instance.
-- [x] Add CurseForge modpack import and API-backed project/file lookup. When a file is unavailable for third-party distribution, continue installing available content and offer the official file page for manual download/import; do not bypass author controls.
-- [x] Add per-instance Fabric/Quilt/Forge/NeoForge mod management v1: inspect loader metadata, import `.jar` files, enable/disable, and remove without changing another instance.
-- [x] Add Modrinth mod search, Minecraft/loader-compatible version selection, SHA-1/SHA-512 download validation, and required-dependency installation for Fabric/Quilt/Forge/NeoForge.
-- Add provider-aware installed-version tracking, update checks, dependency change previews, and dependency status in the mod list.
-- [x] Add per-instance local resource-/shader-pack import, listing, enable/disable, and removal; explain the shader renderer requirement.
-- [x] Add sortable, paginated Modrinth search for modpacks, mods, resource packs, and shaders.
-- [x] Add Modrinth data pack search, version validation, and import, enable/disable, and removal within a selected save's `datapacks` directory.
-- [x] Show Minecraft compatibility labels in Modrinth content results.
-- Add local file and drag-and-drop installation paths alongside provider catalogs. Keep catalogs behind provider interfaces and comply with their API terms and download restrictions.
-- Keep loaders, pack-format readers, and content providers outside the UI layer so other supported sources can be added without rewriting instance screens.
+## Post-`26.1.1` Backlog
 
-### 4. Instance experience
+- Clean Windows 11 Sandbox / ARM64 real-hardware verification.
+- Optional open-source code signing (e.g., SignPath.io or Microsoft Store MSIX channel) to eliminate Windows SmartScreen prompts on fresh downloads.
+- Reusable "装扮方案" (named resource pack + shader presets) and cross-instance content sync.
+- Multi-root game library support and custom protocol links (`sakana://`).
 
-- [x] Add instance duplication, rename, and profile-specific game-directory controls.
-- [x] Add instance library search, groups, tags, and per-instance custom icons.
-- [x] Filter instances by loader and install/run state; sort by creation time, name, or Minecraft version, and clear filters in one action.
-- [x] Export and restore individual Minecraft worlds as ZIP backups, validating archive paths and preserving existing saves.
-- Back up and export/import full instances with clear save and account-data handling.
-- Add launch troubleshooting with Java, memory, missing dependencies, and crash-log guidance.
-- Add resource-pack and shader-pack compatibility checks and per-instance content toggles.
+## Key Decisions Recorded
 
-### 5. Release readiness
-
-- Select the distribution channel and signing approach.
-- Add update behavior appropriate to the selected packaging model.
-- Complete accessibility, localization, crash recovery, and clean-install/upgrade flows.
-- Keep the shell on WinUI 3 `NavigationView` + `Frame` navigation with native theme transitions; extend motion only where it clarifies navigation or collection changes, and honor Windows animation preferences.
-
-## Prism capability parity targets
-
-Use Prism's feature breadth as a coverage target while implementing Sakana's own Windows 11 workflows and architecture. These are staged targets rather than a promise that every platform-specific Prism option belongs in Sakana.
-
-| Area | Sakana today | Remaining parity work |
+| Decision | Choice | Notes |
 | --- | --- | --- |
-| Instances | Isolated Vanilla/Fabric/Quilt/Forge/NeoForge instances, install/repair, per-instance memory, rename/duplicate, groups, tags, search, loader/state filters, sorting, custom icons, saved filter views | Clone with content choices, multiple game roots, profile shortcuts |
-| Accounts and launch | Microsoft sign-in, ownership checks, multiple saved accounts, account switching at launch, launch/stop, output and history, server/world Quick Play; full-body front/back skin preview with outer-layer control and official skin-management handoff | In-launcher skin upload/customization, cross-instance account/profile sharing |
-| Modpacks | Local `.mrpack` import, online Modrinth browsing/install, export, isolated update copies, safe in-place updates with per-file conflict review, and per-world ZIP backup/restore | Recovery UI for a failed rollback, optional-file change review, deeper save/world management |
-| Mods | Local file management plus sortable/paginated Modrinth compatible search/install and required dependencies for Fabric/Quilt/Forge/NeoForge | Update tracking, dependency status/change preview |
-| Other content | Online Modrinth resource/shader search; per-instance install, enable, disable, and remove; world-scoped data packs; per-instance world/server lists and Quick Play | Deeper save management, screenshots, content updates, and saved customization setups |
-| Java and launch options | System Java detection, on-demand Mojang runtime download, global/per-instance memory, Java, JVM args, environment, and window options | More Java versions, pre/post-launch commands, deeper diagnostics |
-| Diagnostics and shell | Installation progress, live process output, history, logs | Searchable log/crash views, system diagnostics, command-line launch/import, protocol links, desktop shortcuts |
-| Launcher settings | Theme, global launch defaults, Java detection, Sakana data root, copy launch settings between instances and `.sakanlaunch` templates | Proxies, download mirrors, folder settings, auto-updates, backup/migration tools |
-
-Use [Modrinth App](https://modrinth.com/app) as the main reference for browsing and installing modpacks and content in one workspace. Keep Prism's feature coverage as a parity target, with HMCL and PCL2 as references for selected Chinese-language workflows. The UI and data model remain Sakana's own.
-
-## Product priority from user direction
-
-1. **Worlds and servers:** per-instance world and server lists, Quick Play, and individual world ZIP backup/restore are implemented; continue improving save management, discovery, and launch feedback.
-2. **Accounts and sharing:** multiple Microsoft accounts and a full-body skin preview are implemented; next add in-launcher skin customization and cross-instance account/profile sharing.
-3. **Instance organization:** groups, tags, library search, loader/state filters, sorting, and custom icons are implemented; continue with saved-view management and profile shortcuts.
-4. **Continue parity work:** complete Modrinth App and Prism workflows with Sakana's own WinUI 3 patterns; CurseForge import and API-backed access are supported subject to approval and author distribution settings.
-
-## Decisions recorded
-
-| Decision | Current choice | Revisit when |
-| --- | --- | --- |
-| Product identity | Sakana Launcher / Sakana / `SAKANA` | Not planned |
-| OS | Windows 11 only | Product strategy changes |
-| UI | WinUI 3 / Fluent + gaming | A tested constraint emerges |
-| Process model | Modular monolith; game is a child process | Updater isolation or reliability needs a separate process |
-| Data | Sakana-owned root and SQLite metadata | Portability/cloud sync becomes a requirement |
-| First engine target | Vanilla | Core install/launch is reliable |
-| Mod ecosystem | Loader adapters + pack-format readers + provider interfaces | Each integration is reviewed for compatibility and provider terms |
-| CurseForge access | User-provided, CurseForge-approved API Key; preserve author distribution controls and provide official-page/manual-import fallback | Revisit if CurseForge changes its API or third-party distribution terms |
-| Distribution | Prototype packaged; public channel undecided | Before public beta |
-
-## Deferred choices
-
-- Exact .NET and Windows App SDK versions: pin them when the solution is created, using supported stable releases at that time.
-- Account provider implementation details: validate official provider requirements during implementation.
-- Logo and Minecraft branding: review before external release.
-- Automatic updates: choose only after distribution packaging is decided.
+| Product & Binary | Sakana Launcher / `Sakana_Launcher.exe` | Versioned via `Directory.Build.props` (`YY.Cycle.Patch`, starting `26.1.1`) |
+| License | `GPL-3.0-or-later` | Protects open-source derivatives; compatible with all NuGet deps and SIL OFL 1.1 bundled fonts |
+| OS & UI | Windows 11 / WinUI 3 + .NET 10 | Native Fluent UI, Mica backdrop, Windows App SDK 2.7.0 |
+| Process Model | Modular monolith; game as child process | Core services decomposed into focused collaborators under `Sakana.Application` |
+| Auth & Security | OAuth 2.0 PKCE + Device Code fallback | No offline/cracked mode; Credential Manager KEK + DPAPI + log redaction |
+| Mod Ecosystem | Modrinth online + multi-format local import | Pure-local CurseForge `manifest.json` parsing without external CurseForge API |
+| Distribution | Velopack `Setup.exe` + Portable ZIP | Self-contained `.NET 10` + `WindowsAppSDKSelfContained=true`; `PublishTrimmed=False`, `PublishReadyToRun=True` |

@@ -17,6 +17,10 @@ public sealed class DownloadConcurrencyOptions
         _maxConcurrentDownloads = maxConcurrentDownloads;
     }
 
+    public DownloadTelemetryTracker Telemetry { get; } = new();
+
+    public DownloadTelemetrySnapshot GetTelemetrySnapshot() => Telemetry.GetSnapshot(MaxConcurrentDownloads);
+
     public int MaxConcurrentDownloads
     {
         get
@@ -38,6 +42,22 @@ public sealed class DownloadConcurrencyOptions
 
             CompleteGrantedWaiters(granted);
         }
+    }
+
+    public bool TryAcquire(out IDisposable? lease)
+    {
+        lock (_sync)
+        {
+            if (_activeDownloads < _maxConcurrentDownloads && _waiters.Count == 0)
+            {
+                _activeDownloads++;
+                lease = new DownloadLease(this);
+                return true;
+            }
+        }
+
+        lease = null;
+        return false;
     }
 
     public ValueTask<IDisposable> AcquireAsync(CancellationToken cancellationToken = default)

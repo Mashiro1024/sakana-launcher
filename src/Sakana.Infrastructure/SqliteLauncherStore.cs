@@ -9,38 +9,45 @@ public sealed class SqliteLauncherStore : ILauncherStore
 {
     private readonly string _connectionString;
     private readonly SemaphoreSlim _initializeLock = new(1, 1);
-    private bool _initialized;
+    private volatile bool _initialized;
 
-    public SqliteLauncherStore()
+    public SqliteLauncherStore(bool useDefaultDataDirectory = false)
     {
-        var localAppData = Environment.GetEnvironmentVariable("LOCALAPPDATA");
-        if (string.IsNullOrWhiteSpace(localAppData))
-        {
-            localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        }
-
-        var sakanaDataDirectory = Path.Combine(localAppData, "Sakana");
-        var legacyAuroraDataDirectory = Path.Combine(localAppData, "Aurora");
+        var customRoot = useDefaultDataDirectory ? null : StorageRootConfig.TryGetConfiguredDataDirectory();
+        UsesCustomDataDirectory = customRoot is not null;
+        var sakanaDataDirectory = StorageRootConfig.GetDefaultDataDirectory();
+        var legacyAuroraDataDirectory = Path.Combine(Path.GetDirectoryName(sakanaDataDirectory) ?? sakanaDataDirectory, "Aurora");
         var sakanaDatabasePath = Path.Combine(sakanaDataDirectory, "Sakana.db");
         var legacyAuroraDatabasePath = Path.Combine(legacyAuroraDataDirectory, "Aurora.db");
 
-        // Prefer the renamed product's database, but keep existing Aurora installs usable.
-        DataDirectory = File.Exists(sakanaDatabasePath) || !File.Exists(legacyAuroraDatabasePath)
-            ? sakanaDataDirectory
-            : legacyAuroraDataDirectory;
+        // Respect custom root directory if configured; otherwise prefer Sakana while keeping legacy Aurora installs usable.
+        if (!string.IsNullOrWhiteSpace(customRoot))
+        {
+            DataDirectory = customRoot;
+        }
+        else
+        {
+            DataDirectory = useDefaultDataDirectory || File.Exists(StorageRootConfig.GetBootstrapConfigPath()) ||
+                File.Exists(sakanaDatabasePath) || !File.Exists(legacyAuroraDatabasePath)
+                ? sakanaDataDirectory
+                : legacyAuroraDataDirectory;
+        }
+
         var databasePath = DataDirectory == legacyAuroraDataDirectory
             ? legacyAuroraDatabasePath
-            : sakanaDatabasePath;
+            : Path.Combine(DataDirectory, "Sakana.db");
 
         _connectionString = new SqliteConnectionStringBuilder
         {
             DataSource = databasePath,
             Mode = SqliteOpenMode.ReadWriteCreate,
-            Cache = SqliteCacheMode.Shared
+            Cache = SqliteCacheMode.Default,
+            DefaultTimeout = 5
         }.ToString();
     }
 
     public string DataDirectory { get; }
+    public bool UsesCustomDataDirectory { get; }
 
     public async Task InitializeAsync(CancellationToken cancellationToken = default)
     {
@@ -63,26 +70,29 @@ public sealed class SqliteLauncherStore : ILauncherStore
             Directory.CreateDirectory(Path.Combine(DataDirectory, "shared", "libraries"));
             Directory.CreateDirectory(Path.Combine(DataDirectory, "runtimes"));
             Directory.CreateDirectory(Path.Combine(DataDirectory, "downloads"));
-            Directory.CreateDirectory(Path.Combine(DataDirectory, "logs"));
+            var logsDir = Path.Combine(DataDirectory, "logs");
+            Directory.CreateDirectory(logsDir);
+            WindowsSecureVault.TryRestrictPathToCurrentUser(logsDir);
 
-            await using var connection = new SqliteConnection(_connectionString);
-            await connection.OpenAsync(cancellationToken);
+            await using var connection = await OpenConnectionAsync(cancellationToken);
+            WindowsSecureVault.TryRestrictPathToCurrentUser(new SqliteConnectionStringBuilder(_connectionString).DataSource);
 
             await using var command = connection.CreateCommand();
             command.CommandText = "PRAGMA journal_mode = WAL;";
             await command.ExecuteNonQueryAsync(cancellationToken);
 
+            await using var transaction = connection.BeginTransaction();
+            command.Transaction = transaction;
             command.CommandText = "PRAGMA user_version;";
             var schemaVersion = Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken));
-            if (schemaVersion > 14)
+            if (schemaVersion is < 0 or > 15)
             {
-                throw new InvalidOperationException($"Sakana database version {schemaVersion} is newer than this app supports.");
+                throw new InvalidOperationException($"Sakana database version {schemaVersion} is not supported by this app.");
             }
 
             if (schemaVersion == 0)
             {
                 command.CommandText = """
-                    BEGIN IMMEDIATE;
                 CREATE TABLE IF NOT EXISTS AppSettings (
                     Key TEXT NOT NULL PRIMARY KEY,
                     Value TEXT NOT NULL
@@ -97,7 +107,6 @@ public sealed class SqliteLauncherStore : ILauncherStore
                 );
                 INSERT OR IGNORE INTO AppSettings (Key, Value) VALUES ('Theme', 'Dark');
                 PRAGMA user_version = 2;
-                COMMIT;
                 """;
                 await command.ExecuteNonQueryAsync(cancellationToken);
                 schemaVersion = 2;
@@ -106,10 +115,8 @@ public sealed class SqliteLauncherStore : ILauncherStore
             if (schemaVersion == 1)
             {
                 command.CommandText = """
-                    BEGIN IMMEDIATE;
                     ALTER TABLE InstanceProfiles ADD COLUMN LastError TEXT NULL;
                     PRAGMA user_version = 2;
-                    COMMIT;
                     """;
                 await command.ExecuteNonQueryAsync(cancellationToken);
                 schemaVersion = 2;
@@ -118,12 +125,10 @@ public sealed class SqliteLauncherStore : ILauncherStore
             if (schemaVersion == 2)
             {
                 command.CommandText = """
-                    BEGIN IMMEDIATE;
                     UPDATE InstanceProfiles
                     SET State = 'Failed', LastError = 'The matching Java runtime has not been installed yet. Retry this installation.'
                     WHERE State = 'Installed';
                     PRAGMA user_version = 3;
-                    COMMIT;
                     """;
                 await command.ExecuteNonQueryAsync(cancellationToken);
                 schemaVersion = 3;
@@ -132,7 +137,6 @@ public sealed class SqliteLauncherStore : ILauncherStore
             if (schemaVersion == 3)
             {
                 command.CommandText = """
-                    BEGIN IMMEDIATE;
                     CREATE TABLE LaunchHistory (
                         Id TEXT NOT NULL PRIMARY KEY,
                         InstanceId TEXT NOT NULL,
@@ -143,7 +147,6 @@ public sealed class SqliteLauncherStore : ILauncherStore
                     );
                     CREATE INDEX IX_LaunchHistory_StartedAtUtc ON LaunchHistory (StartedAtUtc DESC);
                     PRAGMA user_version = 4;
-                    COMMIT;
                     """;
                 await command.ExecuteNonQueryAsync(cancellationToken);
                 schemaVersion = 4;
@@ -152,9 +155,7 @@ public sealed class SqliteLauncherStore : ILauncherStore
             if (schemaVersion == 4)
             {
                 command.CommandText = """
-                    BEGIN IMMEDIATE;
                     PRAGMA user_version = 5;
-                    COMMIT;
                     """;
                 await command.ExecuteNonQueryAsync(cancellationToken);
                 schemaVersion = 5;
@@ -163,11 +164,9 @@ public sealed class SqliteLauncherStore : ILauncherStore
             if (schemaVersion == 5)
             {
                 command.CommandText = """
-                    BEGIN IMMEDIATE;
                     ALTER TABLE InstanceProfiles ADD COLUMN MinMemoryMb INTEGER NOT NULL DEFAULT 512;
                     ALTER TABLE InstanceProfiles ADD COLUMN MaxMemoryMb INTEGER NOT NULL DEFAULT 4096;
                     PRAGMA user_version = 6;
-                    COMMIT;
                     """;
                 await command.ExecuteNonQueryAsync(cancellationToken);
                 schemaVersion = 6;
@@ -176,11 +175,9 @@ public sealed class SqliteLauncherStore : ILauncherStore
             if (schemaVersion == 6)
             {
                 command.CommandText = """
-                    BEGIN IMMEDIATE;
                     ALTER TABLE InstanceProfiles ADD COLUMN LoaderType TEXT NOT NULL DEFAULT 'Vanilla';
                     ALTER TABLE InstanceProfiles ADD COLUMN LoaderVersion TEXT NULL;
                     PRAGMA user_version = 7;
-                    COMMIT;
                     """;
                 await command.ExecuteNonQueryAsync(cancellationToken);
                 schemaVersion = 7;
@@ -189,11 +186,9 @@ public sealed class SqliteLauncherStore : ILauncherStore
             if (schemaVersion == 7)
             {
                 command.CommandText = """
-                    BEGIN IMMEDIATE;
                     ALTER TABLE InstanceProfiles ADD COLUMN ModrinthPackPath TEXT NULL;
                     ALTER TABLE InstanceProfiles ADD COLUMN ModrinthSelectedOptionalFilesJson TEXT NOT NULL DEFAULT '[]';
                     PRAGMA user_version = 8;
-                    COMMIT;
                     """;
                 await command.ExecuteNonQueryAsync(cancellationToken);
                 schemaVersion = 8;
@@ -202,7 +197,6 @@ public sealed class SqliteLauncherStore : ILauncherStore
             if (schemaVersion == 8)
             {
                 command.CommandText = """
-                    BEGIN IMMEDIATE;
                     ALTER TABLE InstanceProfiles ADD COLUMN UseAutomaticMemory INTEGER NOT NULL DEFAULT 0;
                     ALTER TABLE InstanceProfiles ADD COLUMN JavaExecutablePath TEXT NULL;
                     ALTER TABLE InstanceProfiles ADD COLUMN CustomJavaArguments TEXT NOT NULL DEFAULT '';
@@ -211,7 +205,6 @@ public sealed class SqliteLauncherStore : ILauncherStore
                     ALTER TABLE InstanceProfiles ADD COLUMN WindowWidth INTEGER NOT NULL DEFAULT 854;
                     ALTER TABLE InstanceProfiles ADD COLUMN WindowHeight INTEGER NOT NULL DEFAULT 480;
                     PRAGMA user_version = 9;
-                    COMMIT;
                     """;
                 await command.ExecuteNonQueryAsync(cancellationToken);
                 schemaVersion = 9;
@@ -220,11 +213,9 @@ public sealed class SqliteLauncherStore : ILauncherStore
             if (schemaVersion == 9)
             {
                 command.CommandText = """
-                    BEGIN IMMEDIATE;
                     ALTER TABLE InstanceProfiles ADD COLUMN UseGlobalLaunchSettings INTEGER NOT NULL DEFAULT 0;
                     DELETE FROM AppSettings WHERE Key = 'MicrosoftClientId';
                     PRAGMA user_version = 10;
-                    COMMIT;
                     """;
                 await command.ExecuteNonQueryAsync(cancellationToken);
                 schemaVersion = 10;
@@ -233,10 +224,8 @@ public sealed class SqliteLauncherStore : ILauncherStore
             if (schemaVersion == 10)
             {
                 command.CommandText = """
-                    BEGIN IMMEDIATE;
                     ALTER TABLE InstanceProfiles ADD COLUMN CurseForgePackPath TEXT NULL;
                     PRAGMA user_version = 11;
-                    COMMIT;
                     """;
                 await command.ExecuteNonQueryAsync(cancellationToken);
                 schemaVersion = 11;
@@ -245,12 +234,10 @@ public sealed class SqliteLauncherStore : ILauncherStore
             if (schemaVersion == 11)
             {
                 command.CommandText = """
-                    BEGIN IMMEDIATE;
                     ALTER TABLE InstanceProfiles ADD COLUMN ModrinthProjectId TEXT NULL;
                     ALTER TABLE InstanceProfiles ADD COLUMN ModrinthPackVersionId TEXT NULL;
                     ALTER TABLE InstanceProfiles ADD COLUMN ModrinthPackVersionNumber TEXT NULL;
                     PRAGMA user_version = 12;
-                    COMMIT;
                     """;
                 await command.ExecuteNonQueryAsync(cancellationToken);
                 schemaVersion = 12;
@@ -259,12 +246,10 @@ public sealed class SqliteLauncherStore : ILauncherStore
             if (schemaVersion == 12)
             {
                 command.CommandText = """
-                    BEGIN IMMEDIATE;
                     ALTER TABLE InstanceProfiles ADD COLUMN GroupName TEXT NULL;
                     ALTER TABLE InstanceProfiles ADD COLUMN TagsJson TEXT NOT NULL DEFAULT '[]';
                     ALTER TABLE InstanceProfiles ADD COLUMN IconFileName TEXT NULL;
                     PRAGMA user_version = 13;
-                    COMMIT;
                     """;
                 await command.ExecuteNonQueryAsync(cancellationToken);
                 schemaVersion = 13;
@@ -273,15 +258,25 @@ public sealed class SqliteLauncherStore : ILauncherStore
             if (schemaVersion == 13)
             {
                 command.CommandText = """
-                    BEGIN IMMEDIATE;
                     ALTER TABLE InstanceProfiles ADD COLUMN MinecraftAccountUuid TEXT NULL;
                     PRAGMA user_version = 14;
-                    COMMIT;
                     """;
                 await command.ExecuteNonQueryAsync(cancellationToken);
                 schemaVersion = 14;
             }
 
+            if (schemaVersion == 14)
+            {
+                command.CommandText = """
+                    ALTER TABLE InstanceProfiles ADD COLUMN PreLaunchCommand TEXT NOT NULL DEFAULT '';
+                    ALTER TABLE InstanceProfiles ADD COLUMN PostExitCommand TEXT NOT NULL DEFAULT '';
+                    PRAGMA user_version = 15;
+                    """;
+                await command.ExecuteNonQueryAsync(cancellationToken);
+                schemaVersion = 15;
+            }
+
+            await transaction.CommitAsync(cancellationToken);
             _initialized = true;
         }
         finally
@@ -294,13 +289,25 @@ public sealed class SqliteLauncherStore : ILauncherStore
     {
         await EnsureInitializedAsync(cancellationToken);
         await using var connection = await OpenConnectionAsync(cancellationToken);
+        return await ReadSettingsAsync(connection, null, cancellationToken);
+    }
+
+    private static async Task<LauncherSettings> ReadSettingsAsync(
+        SqliteConnection connection,
+        SqliteTransaction? transaction,
+        CancellationToken cancellationToken)
+    {
         await using var command = connection.CreateCommand();
-        command.CommandText = "SELECT Key, Value FROM AppSettings WHERE Key IN ('Theme', 'GlobalLaunchSettings', 'MaxConcurrentDownloads', 'LibraryViewPresets');";
+        command.Transaction = transaction;
+        command.CommandText = "SELECT Key, Value FROM AppSettings WHERE Key IN ('Theme', 'GlobalLaunchSettings', 'MaxConcurrentDownloads', 'LibraryViewPresets', 'DownloadSource', 'ProxyAddress', 'AfterLaunchBehavior');";
 
         string? themeValue = null;
         GlobalLaunchSettings? globalLaunchSettings = null;
         var maxConcurrentDownloads = LauncherSettings.Default.MaxConcurrentDownloads;
         IReadOnlyList<LibraryViewPreset> libraryViewPresets = [];
+        var downloadSource = DownloadSourcePreference.Auto;
+        var proxyAddress = string.Empty;
+        var afterLaunchBehavior = AfterLaunchBehavior.KeepOpen;
         await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
         {
             while (await reader.ReadAsync(cancellationToken))
@@ -345,6 +352,20 @@ public sealed class SqliteLauncherStore : ILauncherStore
                         libraryViewPresets = [];
                     }
                 }
+                else if (reader.GetString(0) == "DownloadSource" &&
+                         Enum.TryParse<DownloadSourcePreference>(reader.GetString(1), ignoreCase: true, out var parsedSource))
+                {
+                    downloadSource = parsedSource;
+                }
+                else if (reader.GetString(0) == "ProxyAddress")
+                {
+                    proxyAddress = reader.GetString(1).Trim();
+                }
+                else if (reader.GetString(0) == "AfterLaunchBehavior" &&
+                         Enum.TryParse<AfterLaunchBehavior>(reader.GetString(1), ignoreCase: true, out var parsedBehavior))
+                {
+                    afterLaunchBehavior = parsedBehavior;
+                }
             }
         }
 
@@ -354,15 +375,31 @@ public sealed class SqliteLauncherStore : ILauncherStore
         return new LauncherSettings(theme, globalLaunchSettings ?? GlobalLaunchSettings.Default)
         {
             MaxConcurrentDownloads = maxConcurrentDownloads,
-            LibraryViewPresets = libraryViewPresets
+            LibraryViewPresets = libraryViewPresets,
+            DownloadSource = downloadSource,
+            ProxyAddress = proxyAddress,
+            AfterLaunchBehavior = afterLaunchBehavior
         };
     }
 
-    public async Task SaveSettingsAsync(LauncherSettings settings, CancellationToken cancellationToken = default)
+    public Task SaveSettingsAsync(LauncherSettings settings, CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(settings);
+        return UpdateSettingsAsync(_ => settings, cancellationToken);
+    }
+
+    public async Task UpdateSettingsAsync(
+        Func<LauncherSettings, LauncherSettings> update,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(update);
         await EnsureInitializedAsync(cancellationToken);
         await using var connection = await OpenConnectionAsync(cancellationToken);
+        await using var transaction = connection.BeginTransaction();
+        var settings = update(await ReadSettingsAsync(connection, transaction, cancellationToken));
+
         await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
         command.CommandText = """
             INSERT INTO AppSettings (Key, Value) VALUES ('Theme', $theme)
             ON CONFLICT(Key) DO UPDATE SET Value = excluded.Value;
@@ -372,19 +409,28 @@ public sealed class SqliteLauncherStore : ILauncherStore
             ON CONFLICT(Key) DO UPDATE SET Value = excluded.Value;
             INSERT INTO AppSettings (Key, Value) VALUES ('LibraryViewPresets', $libraryViewPresets)
             ON CONFLICT(Key) DO UPDATE SET Value = excluded.Value;
+            INSERT INTO AppSettings (Key, Value) VALUES ('DownloadSource', $downloadSource)
+            ON CONFLICT(Key) DO UPDATE SET Value = excluded.Value;
+            INSERT INTO AppSettings (Key, Value) VALUES ('ProxyAddress', $proxyAddress)
+            ON CONFLICT(Key) DO UPDATE SET Value = excluded.Value;
+            INSERT INTO AppSettings (Key, Value) VALUES ('AfterLaunchBehavior', $afterLaunchBehavior)
+            ON CONFLICT(Key) DO UPDATE SET Value = excluded.Value;
             """;
         command.Parameters.AddWithValue("$theme", settings.Theme.ToString());
         command.Parameters.AddWithValue("$launchSettings", JsonSerializer.Serialize(settings.GlobalLaunchSettings));
         command.Parameters.AddWithValue("$maxConcurrentDownloads", Math.Clamp(settings.MaxConcurrentDownloads, 1, 256).ToString(System.Globalization.CultureInfo.InvariantCulture));
         command.Parameters.AddWithValue("$libraryViewPresets", JsonSerializer.Serialize(settings.LibraryViewPresets));
+        command.Parameters.AddWithValue("$downloadSource", settings.DownloadSource.ToString());
+        command.Parameters.AddWithValue("$proxyAddress", settings.ProxyAddress?.Trim() ?? string.Empty);
+        command.Parameters.AddWithValue("$afterLaunchBehavior", settings.AfterLaunchBehavior.ToString());
         await command.ExecuteNonQueryAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
     }
 
-    public async Task SaveGlobalLaunchSettingsAsync(GlobalLaunchSettings settings, CancellationToken cancellationToken = default)
+    public Task SaveGlobalLaunchSettingsAsync(GlobalLaunchSettings settings, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(settings);
-        var current = await GetSettingsAsync(cancellationToken);
-        await SaveSettingsAsync(current with { GlobalLaunchSettings = settings }, cancellationToken);
+        return UpdateSettingsAsync(current => current with { GlobalLaunchSettings = settings }, cancellationToken);
     }
 
     public async Task<IReadOnlyList<InstanceProfile>> ListProfilesAsync(CancellationToken cancellationToken = default)
@@ -395,7 +441,7 @@ public sealed class SqliteLauncherStore : ILauncherStore
         command.CommandText = """
             SELECT Id, Name, VersionId, State, CreatedAtUtc, LastError, MinMemoryMb, MaxMemoryMb, LoaderType, LoaderVersion, ModrinthPackPath, ModrinthSelectedOptionalFilesJson,
                    UseAutomaticMemory, JavaExecutablePath, CustomJavaArguments, CustomEnvironmentVariablesJson, Fullscreen, WindowWidth, WindowHeight, UseGlobalLaunchSettings,
-                   ModrinthProjectId, ModrinthPackVersionId, ModrinthPackVersionNumber, GroupName, TagsJson, IconFileName, MinecraftAccountUuid, CurseForgePackPath
+                   ModrinthProjectId, ModrinthPackVersionId, ModrinthPackVersionNumber, GroupName, TagsJson, IconFileName, MinecraftAccountUuid, CurseForgePackPath, PreLaunchCommand, PostExitCommand
             FROM InstanceProfiles
             ORDER BY CreatedAtUtc DESC;
             """;
@@ -418,7 +464,7 @@ public sealed class SqliteLauncherStore : ILauncherStore
         command.CommandText = """
             SELECT Id, Name, VersionId, State, CreatedAtUtc, LastError, MinMemoryMb, MaxMemoryMb, LoaderType, LoaderVersion, ModrinthPackPath, ModrinthSelectedOptionalFilesJson,
                    UseAutomaticMemory, JavaExecutablePath, CustomJavaArguments, CustomEnvironmentVariablesJson, Fullscreen, WindowWidth, WindowHeight, UseGlobalLaunchSettings,
-                   ModrinthProjectId, ModrinthPackVersionId, ModrinthPackVersionNumber, GroupName, TagsJson, IconFileName, MinecraftAccountUuid, CurseForgePackPath
+                   ModrinthProjectId, ModrinthPackVersionId, ModrinthPackVersionNumber, GroupName, TagsJson, IconFileName, MinecraftAccountUuid, CurseForgePackPath, PreLaunchCommand, PostExitCommand
             FROM InstanceProfiles
             WHERE Id = $id;
             """;
@@ -443,7 +489,7 @@ public sealed class SqliteLauncherStore : ILauncherStore
             WHERE Id = $id;
             """;
         command.Parameters.AddWithValue("$state", state.ToString());
-        command.Parameters.AddWithValue("$error", (object?)error ?? DBNull.Value);
+        command.Parameters.AddWithValue("$error", error is null ? DBNull.Value : SensitiveDataRedactor.Redact(error));
         command.Parameters.AddWithValue("$id", profileId.ToString("D"));
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
@@ -463,7 +509,9 @@ public sealed class SqliteLauncherStore : ILauncherStore
                 CustomJavaArguments = $customJavaArguments, CustomEnvironmentVariablesJson = $customEnvironmentVariablesJson,
                 Fullscreen = $fullscreen, WindowWidth = $windowWidth, WindowHeight = $windowHeight,
                 UseGlobalLaunchSettings = $useGlobalSettings,
-                MinecraftAccountUuid = $minecraftAccountUuid
+                MinecraftAccountUuid = $minecraftAccountUuid,
+                PreLaunchCommand = $preLaunchCommand,
+                PostExitCommand = $postExitCommand
             WHERE Id = $id;
             """;
         command.Parameters.AddWithValue("$minMemoryMb", settings.MinMemoryMb);
@@ -477,6 +525,8 @@ public sealed class SqliteLauncherStore : ILauncherStore
         command.Parameters.AddWithValue("$windowHeight", settings.WindowHeight);
         command.Parameters.AddWithValue("$useGlobalSettings", settings.UseGlobalSettings ? 1 : 0);
         command.Parameters.AddWithValue("$minecraftAccountUuid", (object?)settings.MinecraftAccountUuid ?? DBNull.Value);
+        command.Parameters.AddWithValue("$preLaunchCommand", settings.PreLaunchCommand ?? string.Empty);
+        command.Parameters.AddWithValue("$postExitCommand", settings.PostExitCommand ?? string.Empty);
         command.Parameters.AddWithValue("$id", profileId.ToString("D"));
         if (await command.ExecuteNonQueryAsync(cancellationToken) != 1)
         {
@@ -503,8 +553,18 @@ public sealed class SqliteLauncherStore : ILauncherStore
         await using var connection = await OpenConnectionAsync(cancellationToken);
         await using var command = connection.CreateCommand();
         command.CommandText = """
-            INSERT INTO InstanceProfiles (Id, Name, VersionId, State, CreatedAtUtc, MinMemoryMb, MaxMemoryMb, LoaderType, LoaderVersion, ModrinthPackPath, ModrinthSelectedOptionalFilesJson, UseGlobalLaunchSettings, ModrinthProjectId, ModrinthPackVersionId, ModrinthPackVersionNumber, GroupName, TagsJson, IconFileName, CurseForgePackPath)
-            VALUES ($id, $name, $version, $state, $created, $minMemoryMb, $maxMemoryMb, $loaderType, $loaderVersion, $modrinthPackPath, $modrinthSelectedOptionalFilesJson, $useGlobalSettings, $modrinthProjectId, $modrinthPackVersionId, $modrinthPackVersionNumber, $groupName, $tagsJson, $iconFileName, $curseForgePackPath)
+            INSERT INTO InstanceProfiles (
+                Id, Name, VersionId, State, CreatedAtUtc, MinMemoryMb, MaxMemoryMb, LoaderType, LoaderVersion,
+                ModrinthPackPath, ModrinthSelectedOptionalFilesJson, UseAutomaticMemory, JavaExecutablePath,
+                CustomJavaArguments, CustomEnvironmentVariablesJson, Fullscreen, WindowWidth, WindowHeight,
+                UseGlobalLaunchSettings, ModrinthProjectId, ModrinthPackVersionId, ModrinthPackVersionNumber,
+                GroupName, TagsJson, IconFileName, MinecraftAccountUuid, CurseForgePackPath, PreLaunchCommand, PostExitCommand)
+            VALUES (
+                $id, $name, $version, $state, $created, $minMemoryMb, $maxMemoryMb, $loaderType, $loaderVersion,
+                $modrinthPackPath, $modrinthSelectedOptionalFilesJson, $useAutomaticMemory, $javaExecutablePath,
+                $customJavaArguments, $customEnvironmentVariablesJson, $fullscreen, $windowWidth, $windowHeight,
+                $useGlobalSettings, $modrinthProjectId, $modrinthPackVersionId, $modrinthPackVersionNumber,
+                $groupName, $tagsJson, $iconFileName, $minecraftAccountUuid, $curseForgePackPath, $preLaunchCommand, $postExitCommand)
             ON CONFLICT(Name) DO NOTHING;
             """;
         command.Parameters.AddWithValue("$id", profile.Id.ToString("D"));
@@ -518,6 +578,13 @@ public sealed class SqliteLauncherStore : ILauncherStore
         command.Parameters.AddWithValue("$loaderVersion", (object?)profile.LoaderVersion ?? DBNull.Value);
         command.Parameters.AddWithValue("$modrinthPackPath", (object?)profile.ModrinthPackPath ?? DBNull.Value);
         command.Parameters.AddWithValue("$modrinthSelectedOptionalFilesJson", profile.ModrinthSelectedOptionalFilesJson);
+        command.Parameters.AddWithValue("$useAutomaticMemory", profile.UseAutomaticMemory ? 1 : 0);
+        command.Parameters.AddWithValue("$javaExecutablePath", (object?)profile.JavaExecutablePath ?? DBNull.Value);
+        command.Parameters.AddWithValue("$customJavaArguments", profile.CustomJavaArguments ?? string.Empty);
+        command.Parameters.AddWithValue("$customEnvironmentVariablesJson", string.IsNullOrWhiteSpace(profile.CustomEnvironmentVariablesJson) ? "{}" : profile.CustomEnvironmentVariablesJson);
+        command.Parameters.AddWithValue("$fullscreen", profile.Fullscreen ? 1 : 0);
+        command.Parameters.AddWithValue("$windowWidth", profile.WindowWidth);
+        command.Parameters.AddWithValue("$windowHeight", profile.WindowHeight);
         command.Parameters.AddWithValue("$useGlobalSettings", profile.UseGlobalLaunchSettings ? 1 : 0);
         command.Parameters.AddWithValue("$modrinthProjectId", (object?)profile.ModrinthProjectId ?? DBNull.Value);
         command.Parameters.AddWithValue("$modrinthPackVersionId", (object?)profile.ModrinthPackVersionId ?? DBNull.Value);
@@ -525,7 +592,10 @@ public sealed class SqliteLauncherStore : ILauncherStore
         command.Parameters.AddWithValue("$groupName", (object?)profile.GroupName ?? DBNull.Value);
         command.Parameters.AddWithValue("$tagsJson", profile.TagsJson);
         command.Parameters.AddWithValue("$iconFileName", (object?)profile.IconFileName ?? DBNull.Value);
+        command.Parameters.AddWithValue("$minecraftAccountUuid", (object?)profile.MinecraftAccountUuid ?? DBNull.Value);
         command.Parameters.AddWithValue("$curseForgePackPath", (object?)profile.CurseForgePackPath ?? DBNull.Value);
+        command.Parameters.AddWithValue("$preLaunchCommand", profile.PreLaunchCommand ?? string.Empty);
+        command.Parameters.AddWithValue("$postExitCommand", profile.PostExitCommand ?? string.Empty);
 
         return await command.ExecuteNonQueryAsync(cancellationToken) == 1;
     }
@@ -552,6 +622,40 @@ public sealed class SqliteLauncherStore : ILauncherStore
         await using var command = connection.CreateCommand();
         command.CommandText = "UPDATE InstanceProfiles SET IconFileName = $iconFileName WHERE Id = $id;";
         command.Parameters.AddWithValue("$iconFileName", (object?)iconFileName ?? DBNull.Value);
+        command.Parameters.AddWithValue("$id", profileId.ToString("D"));
+        if (await command.ExecuteNonQueryAsync(cancellationToken) != 1)
+        {
+            throw new KeyNotFoundException("The selected instance profile no longer exists.");
+        }
+    }
+
+    public async Task UpdateProfileVersionAndLoaderAsync(
+        Guid profileId,
+        string versionId,
+        MinecraftLoaderType loaderType,
+        string? loaderVersion,
+        CancellationToken cancellationToken = default)
+    {
+        await EnsureInitializedAsync(cancellationToken);
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            UPDATE InstanceProfiles
+            SET VersionId = $versionId,
+                LoaderType = $loaderType,
+                LoaderVersion = $loaderVersion,
+                State = 'ProfileOnly',
+                LastError = NULL,
+                ModrinthPackPath = NULL,
+                ModrinthProjectId = NULL,
+                ModrinthPackVersionId = NULL,
+                ModrinthPackVersionNumber = NULL,
+                CurseForgePackPath = NULL
+            WHERE Id = $id;
+            """;
+        command.Parameters.AddWithValue("$versionId", versionId);
+        command.Parameters.AddWithValue("$loaderType", loaderType.ToString());
+        command.Parameters.AddWithValue("$loaderVersion", (object?)loaderVersion ?? DBNull.Value);
         command.Parameters.AddWithValue("$id", profileId.ToString("D"));
         if (await command.ExecuteNonQueryAsync(cancellationToken) != 1)
         {
@@ -709,11 +813,91 @@ public sealed class SqliteLauncherStore : ILauncherStore
         return entries;
     }
 
+    public async Task<IReadOnlyDictionary<Guid, InstancePlaytimeStats>> GetPlaytimeStatsAsync(CancellationToken cancellationToken = default)
+    {
+        await EnsureInitializedAsync(cancellationToken);
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT InstanceId, StartedAtUtc, EndedAtUtc FROM LaunchHistory;";
+
+        var totals = new Dictionary<Guid, (TimeSpan Total, int Count, DateTimeOffset? LastPlayed)>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            if (!Guid.TryParse(reader.GetString(0), out var instanceId))
+            {
+                continue;
+            }
+
+            if (!DateTimeOffset.TryParse(reader.GetString(1), System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind, out var startedAt))
+            {
+                continue;
+            }
+
+            TimeSpan sessionDuration = TimeSpan.Zero;
+            if (!reader.IsDBNull(2) &&
+                DateTimeOffset.TryParse(reader.GetString(2), System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind, out var endedAt) &&
+                endedAt >= startedAt)
+            {
+                var delta = endedAt - startedAt;
+                if (delta <= TimeSpan.FromDays(14))
+                {
+                    sessionDuration = delta;
+                }
+            }
+
+            if (totals.TryGetValue(instanceId, out var existing))
+            {
+                var last = existing.LastPlayed is null || startedAt > existing.LastPlayed ? startedAt : existing.LastPlayed;
+                totals[instanceId] = (existing.Total + sessionDuration, existing.Count + 1, last);
+            }
+            else
+            {
+                totals[instanceId] = (sessionDuration, 1, startedAt);
+            }
+        }
+
+        return totals.ToDictionary(
+            pair => pair.Key,
+            pair => new InstancePlaytimeStats(pair.Key, pair.Value.Total, pair.Value.Count, pair.Value.LastPlayed));
+    }
+
     private async Task EnsureInitializedAsync(CancellationToken cancellationToken)
     {
         if (!_initialized)
         {
             await InitializeAsync(cancellationToken);
+        }
+    }
+
+    public async Task CheckpointDatabaseAsync(CancellationToken cancellationToken = default)
+    {
+        await EnsureInitializedAsync(cancellationToken);
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        await using var command = connection.CreateCommand();
+        command.CommandText = "PRAGMA wal_checkpoint(TRUNCATE);";
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    public async Task BackupDatabaseToAsync(string targetPath, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(targetPath);
+        var fullPath = Path.GetFullPath(targetPath);
+        var temporaryPath = $"{fullPath}.{Guid.NewGuid():N}.tmp";
+        await EnsureInitializedAsync(cancellationToken);
+        try
+        {
+            await using var connection = await OpenConnectionAsync(cancellationToken);
+            await using var command = connection.CreateCommand();
+            command.CommandText = "VACUUM INTO $path;";
+            command.Parameters.AddWithValue("$path", temporaryPath);
+            await command.ExecuteNonQueryAsync(cancellationToken);
+            WindowsSecureVault.TryRestrictPathToCurrentUser(temporaryPath);
+            File.Move(temporaryPath, fullPath);
+        }
+        finally
+        {
+            if (File.Exists(temporaryPath)) File.Delete(temporaryPath);
         }
     }
 
@@ -723,6 +907,9 @@ public sealed class SqliteLauncherStore : ILauncherStore
         try
         {
             await connection.OpenAsync(cancellationToken);
+            await using var pragma = connection.CreateCommand();
+            pragma.CommandText = "PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL;";
+            await pragma.ExecuteNonQueryAsync(cancellationToken);
             return connection;
         }
         catch
@@ -732,35 +919,46 @@ public sealed class SqliteLauncherStore : ILauncherStore
         }
     }
 
-    private static InstanceProfile ReadProfile(SqliteDataReader reader) => new(
-        Guid.Parse(reader.GetString(0)),
-        reader.GetString(1),
-        reader.GetString(2),
-        Enum.Parse<InstanceProfileState>(reader.GetString(3)),
-        DateTimeOffset.Parse(reader.GetString(4), System.Globalization.CultureInfo.InvariantCulture),
-        reader.IsDBNull(5) ? null : reader.GetString(5),
-        reader.GetInt32(6),
-        reader.GetInt32(7),
-        Enum.Parse<MinecraftLoaderType>(reader.GetString(8)),
-        reader.IsDBNull(9) ? null : reader.GetString(9),
-        reader.IsDBNull(10) ? null : reader.GetString(10),
-        reader.GetString(11),
-        reader.GetInt32(12) != 0,
-        reader.IsDBNull(13) ? null : reader.GetString(13),
-        reader.GetString(14),
-        reader.GetString(15),
-        reader.GetInt32(16) != 0,
-        reader.GetInt32(17),
-        reader.GetInt32(18),
-        reader.GetInt32(19) != 0,
-        reader.IsDBNull(20) ? null : reader.GetString(20),
-        reader.IsDBNull(21) ? null : reader.GetString(21),
-        reader.IsDBNull(22) ? null : reader.GetString(22),
-        reader.IsDBNull(23) ? null : reader.GetString(23),
-        reader.GetString(24),
-        reader.IsDBNull(25) ? null : reader.GetString(25),
-        reader.IsDBNull(26) ? null : reader.GetString(26),
-        reader.IsDBNull(27) ? null : reader.GetString(27));
+    private static InstanceProfile ReadProfile(SqliteDataReader reader)
+    {
+        var validLoader = Enum.TryParse<MinecraftLoaderType>(reader.GetString(8), out var loader) &&
+            Enum.IsDefined(loader);
+        return new InstanceProfile(
+            Guid.Parse(reader.GetString(0)),
+            reader.GetString(1),
+            reader.GetString(2),
+            validLoader ? ParseStoredEnum(reader.GetString(3), InstanceProfileState.Failed) : InstanceProfileState.Failed,
+            DateTimeOffset.Parse(reader.GetString(4), System.Globalization.CultureInfo.InvariantCulture),
+            reader.IsDBNull(5) ? null : SensitiveDataRedactor.Redact(reader.GetString(5)),
+            reader.GetInt32(6),
+            reader.GetInt32(7),
+            validLoader ? loader : MinecraftLoaderType.Vanilla,
+            reader.IsDBNull(9) ? null : reader.GetString(9),
+            reader.IsDBNull(10) ? null : reader.GetString(10),
+            reader.GetString(11),
+            reader.GetInt32(12) != 0,
+            reader.IsDBNull(13) ? null : reader.GetString(13),
+            reader.GetString(14),
+            reader.GetString(15),
+            reader.GetInt32(16) != 0,
+            reader.GetInt32(17),
+            reader.GetInt32(18),
+            reader.GetInt32(19) != 0,
+            reader.IsDBNull(20) ? null : reader.GetString(20),
+            reader.IsDBNull(21) ? null : reader.GetString(21),
+            reader.IsDBNull(22) ? null : reader.GetString(22),
+            reader.IsDBNull(23) ? null : reader.GetString(23),
+            reader.GetString(24),
+            reader.IsDBNull(25) ? null : reader.GetString(25),
+            reader.IsDBNull(26) ? null : reader.GetString(26),
+            reader.IsDBNull(27) ? null : reader.GetString(27),
+            reader.IsDBNull(28) ? string.Empty : reader.GetString(28),
+            reader.IsDBNull(29) ? string.Empty : reader.GetString(29));
+    }
+
+    private static TEnum ParseStoredEnum<TEnum>(string value, TEnum fallback)
+        where TEnum : struct, Enum =>
+        Enum.TryParse<TEnum>(value, out var parsed) && Enum.IsDefined(parsed) ? parsed : fallback;
 
     private static string FormatUtc(DateTimeOffset timestamp) =>
         timestamp.ToUniversalTime().ToString("O", System.Globalization.CultureInfo.InvariantCulture);

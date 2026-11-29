@@ -37,4 +37,6 @@ public sealed record InstanceProfile(
     string TagsJson = "[]",
     string? IconFileName = null,
     string? MinecraftAccountUuid = null,
-    string? CurseForgePackPath = null);
+    string? CurseForgePackPath = null,
+    string PreLaunchCommand = "",
+    string PostExitCommand = "");

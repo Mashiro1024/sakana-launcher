@@ -26,11 +26,106 @@ public sealed class ModrinthModCatalog(
         "client_or_server",
         "client_or_server_prefers_both"
     ];
+    private static readonly string[] CompatibleEnvironments =
+    [
+        "client_and_server",
+        "client_only",
+        "client_only_server_optional",
+        "singleplayer_only",
+        "client_or_server",
+        "client_or_server_prefers_both",
+        "server_only_client_optional",
+        "unknown"
+    ];
+    private static readonly Dictionary<string, string> WellKnownLibrarySlugs = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["fabric"] = "fabric-api",
+        ["fabric-api"] = "fabric-api",
+        ["qsl"] = "qsl",
+        ["quilted_fabric_api"] = "qsl",
+        ["architectury"] = "architectury-api",
+        ["cloth-config"] = "cloth-config",
+        ["cloth-config2"] = "cloth-config",
+        ["cloth_config"] = "cloth-config",
+        ["geckolib"] = "geckolib",
+        ["geckolib3"] = "geckolib",
+        ["curios"] = "curios",
+        ["trinkets"] = "trinkets",
+        ["accessories"] = "accessories",
+        ["kotlinforforge"] = "kotlin-for-forge",
+        ["fabric-language-kotlin"] = "fabric-language-kotlin",
+        ["patchouli"] = "patchouli",
+        ["balm"] = "balm",
+        ["bookshelf"] = "bookshelf",
+        ["collective"] = "collective",
+        ["puzzleslib"] = "puzzles-lib",
+        ["forgeconfigapiport"] = "forge-config-api-port",
+        ["yet_another_config_lib_v3"] = "yacl",
+        ["yet-another-config-lib"] = "yacl",
+        ["yacl"] = "yacl",
+        ["owo"] = "owo-lib",
+        ["cardinal-components"] = "cardinal-components-api",
+        ["cardinal-components-base"] = "cardinal-components-api",
+        ["azurelib"] = "azurelib",
+        ["moonlight"] = "moonlight",
+        ["resourcefullib"] = "resourceful-lib",
+        ["resourcefulconfig"] = "resourceful-config",
+        ["supermartijn642corelib"] = "supermartijn642corelib",
+        ["supermartijn642configlib"] = "supermartijn642configlib",
+        ["citadel"] = "citadel",
+        ["placebo"] = "placebo",
+        ["iceberg"] = "iceberg",
+        ["prism"] = "prism-lib",
+        ["corgilib"] = "corgilib",
+        ["terrablender"] = "terrablender",
+        ["glitchcore"] = "glitchcore",
+        ["cupboard"] = "cupboard",
+        ["framework"] = "framework",
+        ["flib"] = "flib",
+        ["titanium"] = "titanium",
+        ["flywheel"] = "flywheel",
+        ["lodestone"] = "lodestone",
+        ["blueprint"] = "blueprint",
+        ["creativecore"] = "creativecore",
+        ["fzzy_config"] = "fzzy-config",
+        ["biolith"] = "biolith",
+        ["connector"] = "connector",
+        ["sinytra_connector"] = "connector",
+        ["forgified_fabric_api"] = "forgified-fabric-api",
+        ["cyclopscore"] = "cyclops-core",
+        ["ldlib"] = "ldlib",
+        ["botarium"] = "botarium",
+        ["smartbrainlib"] = "smartbrainlib",
+        ["octolib"] = "octo-lib",
+        ["midnightlib"] = "midnightlib",
+        ["polymer-core"] = "polymer",
+        ["indium"] = "indium",
+        ["sodium"] = "sodium",
+        ["iris"] = "iris",
+        ["embeddium"] = "embeddium",
+        ["lithium"] = "lithium",
+        ["ferritecore"] = "ferrite-core",
+        ["jei"] = "jei",
+        ["rei"] = "rei",
+        ["roughlyenoughitems"] = "rei",
+        ["emi"] = "emi",
+        ["modmenu"] = "modmenu",
+        ["libipn"] = "libipn",
+        ["malilib"] = "malilib",
+        ["konkrete"] = "konkrete",
+        ["melody"] = "melody",
+        ["jade"] = "jade",
+        ["appleskin"] = "appleskin",
+        ["entity_model_features"] = "entity-model-features",
+        ["entity_texture_features"] = "entitytexturefeatures",
+        ["continuity"] = "continuity",
+        ["farmersdelight"] = "farmers-delight"
+    };
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
     {
         PropertyNameCaseInsensitive = true
     };
-    private readonly ParallelArtifactDownloader _downloader = new(httpClient, downloadConcurrencyOptions);
+    private readonly ParallelArtifactDownloader _downloader = ParallelArtifactDownloader.GetOrCreateShared(httpClient, downloadConcurrencyOptions);
 
     public async Task<ModrinthProjectSearchPage> SearchModsAsync(
         InstanceProfile profile,
@@ -264,7 +359,7 @@ public sealed class ModrinthModCatalog(
         var version = await GetVersionAsync(normalizedVersionId, cancellationToken);
         if (!IsSupportedModpackVersion(version))
         {
-            throw new InvalidOperationException("This Modrinth version uses a loader that Sakana does not support yet. Supported modpack loaders are Vanilla, Fabric, and Quilt.");
+            throw new InvalidOperationException("此 Modrinth 整合包版本使用了暂不支持的加载器。当前支持原版（Vanilla）、Fabric、Quilt、Forge 和 NeoForge。");
         }
 
         var projectType = await GetProjectTypeAsync(version.ProjectId, cancellationToken);
@@ -378,11 +473,13 @@ public sealed class ModrinthModCatalog(
         var installPlan = new List<CatalogVersion>();
         var visitedVersions = new HashSet<string>(StringComparer.Ordinal);
         var visitingProjects = new HashSet<string>(StringComparer.Ordinal);
+        var resolvedProjects = new HashSet<string>(StringComparer.Ordinal);
         await ResolveRequiredDependenciesAsync(
             normalizedVersionId,
             profile,
             visitedVersions,
             visitingProjects,
+            resolvedProjects,
             installPlan,
             depth: 0,
             cancellationToken);
@@ -455,16 +552,37 @@ public sealed class ModrinthModCatalog(
         CancellationToken cancellationToken = default)
     {
         ValidateFabricProfile(profile);
+        var localMods = (await localModService.ListAsync(InstanceDirectoryName.ForProfile(profile), profile.LoaderType, cancellationToken))
+            .ToDictionary(mod => mod.FileName, StringComparer.OrdinalIgnoreCase);
         var index = await ReadInstalledModIndexAsync(profile, cancellationToken);
+        var trackedNames = index.Mods.Select(m => m.FileName).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        // Automatically run fast batch SHA-512 lookup for untracked local JARs (e.g. imported modpacks or dropped JARs)
+        // so one-click update checks cover the entire instance seamlessly.
+        if (localMods.Keys.Any(name => !trackedNames.Contains(name)))
+        {
+            try
+            {
+                await IdentifyLocalModsAsync(profile, cancellationToken);
+                index = await ReadInstalledModIndexAsync(profile, cancellationToken);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch
+            {
+                // Non-fatal: still check updates for already tracked mods.
+            }
+        }
+
         if (index.Mods.Count == 0)
         {
             return [];
         }
 
-        var localMods = (await localModService.ListAsync(InstanceDirectoryName.ForProfile(profile), cancellationToken))
-            .ToDictionary(mod => mod.FileName, StringComparer.OrdinalIgnoreCase);
         var updates = new List<ModrinthModUpdate>();
-        using var concurrencyGate = new SemaphoreSlim(3, 3);
+        using var concurrencyGate = new SemaphoreSlim(4, 4);
         var updateGroups = index.Mods.GroupBy(mod => mod.ProjectId, StringComparer.Ordinal).Select(async group =>
         {
             await concurrencyGate.WaitAsync(cancellationToken);
@@ -484,7 +602,17 @@ public sealed class ModrinthModCatalog(
                     return;
                 }
 
-                var releases = await GetCompatibleVersionsAsync(profile, group.Key, cancellationToken);
+                IReadOnlyList<ModrinthModRelease> releases;
+                try
+                {
+                    releases = await GetCompatibleVersionsAsync(profile, group.Key, cancellationToken);
+                }
+                catch (HttpRequestException)
+                {
+                    // Skip removed/private/temporarily unavailable projects without failing the whole batch.
+                    return;
+                }
+
                 foreach (var tracked in validEntries)
                 {
                     var release = releases
@@ -538,6 +666,7 @@ public sealed class ModrinthModCatalog(
         await ResolveRequiredDependenciesAsync(
             targetRelease.VersionId,
             profile,
+            new HashSet<string>(StringComparer.Ordinal),
             new HashSet<string>(StringComparer.Ordinal),
             new HashSet<string>(StringComparer.Ordinal),
             installPlan,
@@ -830,8 +959,8 @@ public sealed class ModrinthModCatalog(
             return false;
         }
 
-        await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 128 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
-        if (tracked.Sha512 is not null)
+        await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 128 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
+        if (!string.IsNullOrWhiteSpace(tracked.Sha512))
         {
             var hash = await SHA512.HashDataAsync(stream, cancellationToken);
             return string.Equals(Convert.ToHexString(hash), tracked.Sha512, StringComparison.OrdinalIgnoreCase);
@@ -847,8 +976,8 @@ public sealed class ModrinthModCatalog(
         CancellationToken cancellationToken)
     {
         EnsureNoReparsePoint(path);
-        await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 128 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
-        if (artifact.Sha512 is not null)
+        await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 128 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
+        if (!string.IsNullOrWhiteSpace(artifact.Sha512))
         {
             var hash = await SHA512.HashDataAsync(stream, cancellationToken);
             return string.Equals(Convert.ToHexString(hash), artifact.Sha512, StringComparison.OrdinalIgnoreCase);
@@ -909,6 +1038,7 @@ public sealed class ModrinthModCatalog(
         InstanceProfile profile,
         HashSet<string> visitedVersions,
         HashSet<string> visitingProjects,
+        HashSet<string> resolvedProjects,
         List<CatalogVersion> installPlan,
         int depth,
         CancellationToken cancellationToken)
@@ -929,6 +1059,12 @@ public sealed class ModrinthModCatalog(
             throw new InvalidDataException($"Modrinth version {version.VersionNumber} is not compatible with Minecraft {profile.VersionId} and {profile.LoaderType}.");
         }
 
+        if (resolvedProjects.Contains(version.ProjectId))
+        {
+            // Diamond dependency already resolved for this project — avoid duplicate JARs.
+            return;
+        }
+
         if (!visitingProjects.Add(version.ProjectId))
         {
             throw new InvalidDataException("Modrinth returned a circular required dependency between mods.");
@@ -937,7 +1073,29 @@ public sealed class ModrinthModCatalog(
         foreach (var dependency in version.Dependencies.Where(item =>
                      string.Equals(item.DependencyType, "required", StringComparison.OrdinalIgnoreCase)))
         {
+            if (!string.IsNullOrWhiteSpace(dependency.ProjectId) && resolvedProjects.Contains(dependency.ProjectId))
+            {
+                continue;
+            }
+
             var requiredVersionId = dependency.VersionId;
+            if (!string.IsNullOrWhiteSpace(requiredVersionId))
+            {
+                // Verify pinned dependency version is actually compatible; if not, fall back to latest compatible for ProjectId.
+                try
+                {
+                    var pinned = await GetVersionAsync(ValidateIdentifier(requiredVersionId, "dependency version ID"), cancellationToken);
+                    if (!IsCompatible(pinned, profile) && !string.IsNullOrWhiteSpace(dependency.ProjectId))
+                    {
+                        requiredVersionId = null;
+                    }
+                }
+                catch (HttpRequestException) when (!string.IsNullOrWhiteSpace(dependency.ProjectId))
+                {
+                    requiredVersionId = null;
+                }
+            }
+
             if (string.IsNullOrWhiteSpace(requiredVersionId))
             {
                 if (string.IsNullOrWhiteSpace(dependency.ProjectId))
@@ -960,13 +1118,17 @@ public sealed class ModrinthModCatalog(
                 profile,
                 visitedVersions,
                 visitingProjects,
+                resolvedProjects,
                 installPlan,
                 depth + 1,
                 cancellationToken);
         }
 
         visitingProjects.Remove(version.ProjectId);
-        installPlan.Add(version);
+        if (resolvedProjects.Add(version.ProjectId))
+        {
+            installPlan.Add(version);
+        }
     }
 
     private static void ValidateNoSelectedIncompatibilities(IReadOnlyCollection<CatalogVersion> versions)
@@ -1021,11 +1183,11 @@ public sealed class ModrinthModCatalog(
     }
 
     private static bool IsCompatible(CatalogVersion version, InstanceProfile profile) =>
-        IsListed(version)
-            ? version.GameVersions.Contains(profile.VersionId, StringComparer.Ordinal) &&
-              version.Loaders.Contains(GetLoaderSlug(profile.LoaderType), StringComparer.OrdinalIgnoreCase) &&
-              ClientEnvironments.Contains(version.Environment, StringComparer.OrdinalIgnoreCase)
-            : false;
+        IsListed(version) &&
+        version.GameVersions.Contains(profile.VersionId, StringComparer.Ordinal) &&
+        version.Loaders.Contains(GetLoaderSlug(profile.LoaderType), StringComparer.OrdinalIgnoreCase) &&
+        (string.IsNullOrWhiteSpace(version.Environment) ||
+         CompatibleEnvironments.Contains(version.Environment, StringComparer.OrdinalIgnoreCase));
 
     private static bool IsListed(CatalogVersion version) =>
         version.Status is null || string.Equals(version.Status, "listed", StringComparison.OrdinalIgnoreCase);
@@ -1166,17 +1328,39 @@ public sealed class ModrinthModCatalog(
     {
         public string FileName => File.FileName;
 
-        public TrackedModInstall ToIndexEntry() => new(
-            FileName,
-            Version.ProjectId,
-            Version.Id,
-            Version.VersionNumber,
-            Version.PublishedAt,
-            File.Hashes.Sha1,
-            File.Hashes.Sha512,
-            File.Url,
-            Version.ClientSide,
-            Version.ServerSide);
+        public TrackedModInstall ToIndexEntry()
+        {
+            var (clientSide, serverSide) = ResolveSideEnvironments(Version);
+            return new TrackedModInstall(
+                FileName,
+                Version.ProjectId,
+                Version.Id,
+                Version.VersionNumber,
+                Version.PublishedAt,
+                File.Hashes.Sha1,
+                File.Hashes.Sha512,
+                File.Url,
+                clientSide,
+                serverSide);
+        }
+
+        internal static (string ClientSide, string ServerSide) ResolveSideEnvironments(CatalogVersion version)
+        {
+            if (!string.IsNullOrWhiteSpace(version.ClientSide) && !string.IsNullOrWhiteSpace(version.ServerSide))
+            {
+                return (version.ClientSide, version.ServerSide);
+            }
+
+            return version.Environment?.ToLowerInvariant() switch
+            {
+                "client_only" or "singleplayer_only" => ("required", "unsupported"),
+                "client_only_server_optional" => ("required", "optional"),
+                "server_only" => ("unsupported", "required"),
+                "server_only_client_optional" => ("optional", "required"),
+                "client_or_server" or "client_or_server_prefers_both" => ("optional", "optional"),
+                _ => ("required", "required")
+            };
+        }
     }
 
     private sealed record InstalledModIndex
@@ -1271,6 +1455,410 @@ public sealed class ModrinthModCatalog(
         }
     }
 
+    public async Task<ModrinthProjectDetails> GetProjectDetailsAsync(
+        string projectId,
+        CancellationToken cancellationToken = default)
+    {
+        var normalizedId = ValidateIdentifier(projectId, nameof(projectId));
+        var uri = new Uri($"{ApiRoot}/project/{Uri.EscapeDataString(normalizedId)}");
+        using var response = await httpClient.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        response.EnsureSuccessStatusCode();
+        var raw = await response.Content.ReadFromJsonAsync<ProjectDetailResponse>(JsonOptions, cancellationToken)
+            ?? throw new InvalidDataException("Modrinth returned an empty project detail response.");
+
+        var gallery = (raw.Gallery ?? [])
+            .Where(g => !string.IsNullOrWhiteSpace(g.Url))
+            .OrderByDescending(g => g.Featured)
+            .ThenBy(g => g.Ordering)
+            .Take(8)
+            .Select(g => new ModrinthProjectGalleryImage(g.Url, g.Title, g.Description, g.Featured))
+            .ToArray();
+
+        return new ModrinthProjectDetails(
+            raw.Id,
+            raw.Slug,
+            raw.Title,
+            raw.Description,
+            raw.Body ?? string.Empty,
+            raw.ProjectType,
+            raw.Downloads,
+            raw.Followers,
+            raw.IconUrl,
+            raw.License?.Id,
+            raw.SourceUrl,
+            raw.IssuesUrl,
+            raw.WikiUrl,
+            raw.ClientSide,
+            raw.ServerSide,
+            raw.Categories ?? [],
+            raw.GameVersions ?? [],
+            raw.Loaders ?? [],
+            gallery);
+    }
+
+    public async Task<IReadOnlyList<ModrinthTrackedModInfo>> GetTrackedInstalledModsAsync(
+        InstanceProfile profile,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(profile);
+        try
+        {
+            var index = await ReadInstalledModIndexAsync(profile, cancellationToken);
+            if (index.Mods.Count == 0)
+            {
+                return [];
+            }
+
+            var localNames = (await localModService.ListAsync(InstanceDirectoryName.ForProfile(profile), cancellationToken))
+                .Select(m => m.FileName)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            return index.Mods
+                .Where(m => localNames.Contains(m.FileName))
+                .Select(m => new ModrinthTrackedModInfo(m.FileName, m.ProjectId, m.VersionId, m.VersionNumber))
+                .ToArray();
+        }
+        catch
+        {
+            return [];
+        }
+    }
+
+    public async Task<ModrinthModIdentificationResult> IdentifyLocalModsAsync(
+        InstanceProfile profile,
+        CancellationToken cancellationToken = default)
+    {
+        ValidateFabricProfile(profile);
+        var instanceDir = InstanceDirectoryName.ForProfile(profile);
+        var localMods = await localModService.ListAsync(instanceDir, profile.LoaderType, cancellationToken);
+        if (localMods.Count == 0)
+        {
+            return new ModrinthModIdentificationResult(0, 0, 0, 0, []);
+        }
+
+        var index = await ReadInstalledModIndexAsync(profile, cancellationToken);
+        var trackedByName = index.Mods.ToDictionary(m => m.FileName, StringComparer.OrdinalIgnoreCase);
+
+        var alreadyTrackedCount = 0;
+        var untrackedBySha512 = new Dictionary<string, (MinecraftModFile Mod, string Sha1, string Sha512)>(StringComparer.OrdinalIgnoreCase);
+        foreach (var mod in localMods)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (trackedByName.TryGetValue(mod.FileName, out var existing) &&
+                await IsTrackedFileUnmodifiedAsync(profile, existing, cancellationToken))
+            {
+                alreadyTrackedCount++;
+                continue;
+            }
+
+            var diskPath = GetExistingModPath(profile, mod.FileName, mod.IsEnabled);
+            if (!File.Exists(diskPath))
+            {
+                continue;
+            }
+
+            EnsureNoReparsePoint(diskPath);
+            var (sha1, sha512) = await ComputeSha1AndSha512Async(diskPath, cancellationToken);
+            untrackedBySha512[sha512] = (mod, sha1, sha512);
+        }
+
+        if (untrackedBySha512.Count == 0)
+        {
+            return new ModrinthModIdentificationResult(localMods.Count, alreadyTrackedCount, 0, 0, []);
+        }
+
+        var matchedEntries = new List<TrackedModInstall>();
+        var identifiedFileNames = new List<string>();
+        foreach (var batch in untrackedBySha512.Keys.Chunk(100))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var uri = new Uri($"{ApiRoot}/version_files");
+            using var response = await httpClient.PostAsJsonAsync(
+                uri,
+                new { hashes = batch, algorithm = "sha512" },
+                JsonOptions,
+                cancellationToken);
+            if (!response.IsSuccessStatusCode)
+            {
+                continue;
+            }
+
+            var mapping = await response.Content.ReadFromJsonAsync<Dictionary<string, CatalogVersion>>(JsonOptions, cancellationToken);
+            if (mapping is null || mapping.Count == 0)
+            {
+                continue;
+            }
+
+            foreach (var (returnedHash, version) in mapping)
+            {
+                if (!untrackedBySha512.TryGetValue(returnedHash, out var localItem) ||
+                    version is null ||
+                    string.IsNullOrWhiteSpace(version.ProjectId) ||
+                    string.IsNullOrWhiteSpace(version.Id) ||
+                    string.IsNullOrWhiteSpace(version.VersionNumber))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    ValidateIdentifier(version.ProjectId, "project ID");
+                    ValidateIdentifier(version.Id, "version ID");
+                }
+                catch (ArgumentException)
+                {
+                    continue;
+                }
+
+                var matchedFile = version.Files.FirstOrDefault(f =>
+                    string.Equals(f.Hashes.Sha512, localItem.Sha512, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(f.Hashes.Sha1, localItem.Sha1, StringComparison.OrdinalIgnoreCase));
+                var (clientSide, serverSide) = PlannedModFile.ResolveSideEnvironments(version);
+                matchedEntries.Add(new TrackedModInstall(
+                    localItem.Mod.FileName,
+                    version.ProjectId,
+                    version.Id,
+                    version.VersionNumber,
+                    version.PublishedAt,
+                    localItem.Sha1,
+                    localItem.Sha512,
+                    matchedFile?.Url,
+                    clientSide,
+                    serverSide));
+                identifiedFileNames.Add(localItem.Mod.FileName);
+            }
+        }
+
+        if (matchedEntries.Count > 0)
+        {
+            var matchedNames = matchedEntries.Select(e => e.FileName).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var merged = index.Mods
+                .Where(existing => !matchedNames.Contains(existing.FileName))
+                .Concat(matchedEntries)
+                .ToList();
+            await SaveInstalledModIndexAsync(profile, index with { Mods = merged }, cancellationToken);
+        }
+
+        var unmatchedCount = untrackedBySha512.Count - matchedEntries.Count;
+        return new ModrinthModIdentificationResult(
+            localMods.Count,
+            alreadyTrackedCount,
+            matchedEntries.Count,
+            Math.Max(0, unmatchedCount),
+            identifiedFileNames);
+    }
+
+    public async Task<ModDependencyInstallResult> ResolveAndInstallMissingDependenciesAsync(
+        InstanceProfile profile,
+        IReadOnlyCollection<string> missingModIds,
+        CancellationToken cancellationToken = default)
+    {
+        ValidateFabricProfile(profile);
+        ArgumentNullException.ThrowIfNull(missingModIds);
+
+        var normalizedTargets = missingModIds
+            .Where(id => !string.IsNullOrWhiteSpace(id))
+            .Select(id => id.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        if (normalizedTargets.Length == 0)
+        {
+            return new ModDependencyInstallResult([], [], [], []);
+        }
+
+        var instanceDir = InstanceDirectoryName.ForProfile(profile);
+        var localMods = await localModService.ListAsync(instanceDir, profile.LoaderType, cancellationToken);
+
+        var enabledFileNames = new List<string>();
+        var installedModIds = new List<string>();
+        var installedFileNames = new List<string>();
+        var unresolved = new List<ModDependencyUnresolvedItem>();
+
+        var remainingToDownload = new List<string>();
+        foreach (var depId in normalizedTargets)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            // Step 1: If a disabled local JAR already provides this dependency, simply re-enable it!
+            var disabledMatch = localMods.FirstOrDefault(m => !m.IsEnabled && ModMatchesId(m, depId));
+            if (disabledMatch is not null)
+            {
+                await localModService.SetEnabledAsync(instanceDir, disabledMatch.FileName, isEnabled: true, cancellationToken);
+                enabledFileNames.Add(disabledMatch.FileName);
+                continue;
+            }
+
+            // Skip if already enabled (e.g. satisfied via alias)
+            if (localMods.Any(m => m.IsEnabled && ModMatchesId(m, depId)))
+            {
+                continue;
+            }
+
+            remainingToDownload.Add(depId);
+        }
+
+        var resolvedProjectIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var depId in remainingToDownload)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                var release = await TryFindCompatibleDependencyReleaseAsync(profile, depId, cancellationToken);
+                if (release is null)
+                {
+                    unresolved.Add(new ModDependencyUnresolvedItem(
+                        depId,
+                        $"未在 Modrinth 找到兼容 Minecraft {profile.VersionId} ({profile.LoaderType}) 的版本"));
+                    continue;
+                }
+
+                if (!resolvedProjectIds.Add(release.Value.ProjectId))
+                {
+                    installedModIds.Add(depId);
+                    continue;
+                }
+
+                var installRes = await InstallVersionAsync(profile, release.Value.Release.VersionId, cancellationToken);
+                installedModIds.Add(depId);
+                foreach (var f in installRes.InstalledFileNames)
+                {
+                    if (!installedFileNames.Contains(f, StringComparer.OrdinalIgnoreCase))
+                    {
+                        installedFileNames.Add(f);
+                    }
+                }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                unresolved.Add(new ModDependencyUnresolvedItem(depId, ex.Message));
+            }
+        }
+
+        return new ModDependencyInstallResult(installedModIds, installedFileNames, enabledFileNames, unresolved);
+    }
+
+    private async Task<(string ProjectId, ModrinthModRelease Release)?> TryFindCompatibleDependencyReleaseAsync(
+        InstanceProfile profile,
+        string depModId,
+        CancellationToken cancellationToken)
+    {
+        var candidateSlugs = new List<string>();
+        if (depModId.StartsWith("fabric-", StringComparison.OrdinalIgnoreCase) &&
+            !depModId.Equals("fabric-language-kotlin", StringComparison.OrdinalIgnoreCase))
+        {
+            candidateSlugs.Add("fabric-api");
+        }
+
+        if (WellKnownLibrarySlugs.TryGetValue(depModId, out var mappedSlug))
+        {
+            candidateSlugs.Add(mappedSlug);
+        }
+
+        var rawSlug = depModId.Trim().ToLowerInvariant();
+        if (IsSafeSlugCandidate(rawSlug))
+        {
+            candidateSlugs.Add(rawSlug);
+            var hyphenSlug = rawSlug.Replace('_', '-');
+            if (hyphenSlug != rawSlug) candidateSlugs.Add(hyphenSlug);
+        }
+
+        foreach (var slug in candidateSlugs.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            try
+            {
+                var versions = await GetCompatibleVersionsAsync(profile, slug, cancellationToken);
+                var best = versions.FirstOrDefault();
+                if (best is not null)
+                {
+                    return (slug, best);
+                }
+            }
+            catch (HttpRequestException)
+            {
+            }
+            catch (ArgumentException)
+            {
+            }
+        }
+
+        // Fallback: live Modrinth search scoped to the instance's MC version & loader
+        var searchPage = await SearchModsAsync(profile, depModId, "relevance", 0, cancellationToken);
+        var normalizedNeedle = NormalizeModMatchToken(depModId);
+        var bestHit = searchPage.Projects.FirstOrDefault(p =>
+                NormalizeModMatchToken(p.Slug) == normalizedNeedle ||
+                NormalizeModMatchToken(p.Title) == normalizedNeedle)
+            ?? searchPage.Projects.FirstOrDefault(p =>
+                NormalizeModMatchToken(p.Slug).Contains(normalizedNeedle, StringComparison.Ordinal) ||
+                NormalizeModMatchToken(p.Title).Contains(normalizedNeedle, StringComparison.Ordinal));
+        if (bestHit is null)
+        {
+            return null;
+        }
+
+        var hitVersions = await GetCompatibleVersionsAsync(profile, bestHit.ProjectId, cancellationToken);
+        var chosen = hitVersions.FirstOrDefault();
+        return chosen is not null ? (bestHit.ProjectId, chosen) : null;
+    }
+
+    private static bool ModMatchesId(MinecraftModFile mod, string targetModId)
+    {
+        if (string.Equals(mod.ModId, targetModId, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (mod.ProvidedModIds?.Any(id => string.Equals(id, targetModId, StringComparison.OrdinalIgnoreCase)) == true)
+        {
+            return true;
+        }
+
+        if ((targetModId.Equals("fabric", StringComparison.OrdinalIgnoreCase) ||
+             targetModId.StartsWith("fabric-", StringComparison.OrdinalIgnoreCase)) &&
+            string.Equals(mod.ModId, "fabric-api", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if ((targetModId.Equals("cloth-config", StringComparison.OrdinalIgnoreCase) ||
+             targetModId.Equals("cloth-config2", StringComparison.OrdinalIgnoreCase)) &&
+            (string.Equals(mod.ModId, "cloth-config", StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(mod.ModId, "cloth-config2", StringComparison.OrdinalIgnoreCase)))
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool IsSafeSlugCandidate(string value) =>
+        value.Length is > 0 and <= 80 &&
+        value.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_');
+
+    private static string NormalizeModMatchToken(string value) =>
+        new string(value.Where(char.IsAsciiLetterOrDigit).Select(char.ToLowerInvariant).ToArray());
+
+    private static async Task<(string Sha1, string Sha512)> ComputeSha1AndSha512Async(string path, CancellationToken cancellationToken)
+    {
+        using var sha1 = IncrementalHash.CreateHash(HashAlgorithmName.SHA1);
+        using var sha512 = IncrementalHash.CreateHash(HashAlgorithmName.SHA512);
+        await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 128 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
+        var buffer = new byte[128 * 1024];
+        while (true)
+        {
+            var read = await stream.ReadAsync(buffer, cancellationToken);
+            if (read == 0) break;
+            sha1.AppendData(buffer, 0, read);
+            sha512.AppendData(buffer, 0, read);
+        }
+
+        return (
+            Convert.ToHexString(sha1.GetHashAndReset()).ToLowerInvariant(),
+            Convert.ToHexString(sha512.GetHashAndReset()).ToLowerInvariant());
+    }
+
     private sealed class SearchResponse
     {
         [JsonPropertyName("hits")]
@@ -1352,10 +1940,10 @@ public sealed class ModrinthModCatalog(
         public string Environment { get; init; } = "unknown";
 
         [JsonPropertyName("client_side")]
-        public string ClientSide { get; init; } = "required";
+        public string? ClientSide { get; init; }
 
         [JsonPropertyName("server_side")]
-        public string ServerSide { get; init; } = "required";
+        public string? ServerSide { get; init; }
 
         [JsonPropertyName("status")]
         public string? Status { get; init; }
@@ -1404,5 +1992,89 @@ public sealed class ModrinthModCatalog(
 
         [JsonPropertyName("dependency_type")]
         public string DependencyType { get; init; } = string.Empty;
+    }
+
+    private sealed class ProjectDetailResponse
+    {
+        [JsonPropertyName("id")]
+        public string Id { get; init; } = string.Empty;
+
+        [JsonPropertyName("slug")]
+        public string Slug { get; init; } = string.Empty;
+
+        [JsonPropertyName("project_type")]
+        public string ProjectType { get; init; } = string.Empty;
+
+        [JsonPropertyName("title")]
+        public string Title { get; init; } = string.Empty;
+
+        [JsonPropertyName("description")]
+        public string Description { get; init; } = string.Empty;
+
+        [JsonPropertyName("body")]
+        public string? Body { get; init; }
+
+        [JsonPropertyName("downloads")]
+        public long Downloads { get; init; }
+
+        [JsonPropertyName("followers")]
+        public long Followers { get; init; }
+
+        [JsonPropertyName("icon_url")]
+        public string? IconUrl { get; init; }
+
+        [JsonPropertyName("source_url")]
+        public string? SourceUrl { get; init; }
+
+        [JsonPropertyName("issues_url")]
+        public string? IssuesUrl { get; init; }
+
+        [JsonPropertyName("wiki_url")]
+        public string? WikiUrl { get; init; }
+
+        [JsonPropertyName("client_side")]
+        public string? ClientSide { get; init; }
+
+        [JsonPropertyName("server_side")]
+        public string? ServerSide { get; init; }
+
+        [JsonPropertyName("categories")]
+        public List<string>? Categories { get; init; }
+
+        [JsonPropertyName("game_versions")]
+        public List<string>? GameVersions { get; init; }
+
+        [JsonPropertyName("loaders")]
+        public List<string>? Loaders { get; init; }
+
+        [JsonPropertyName("license")]
+        public ProjectLicense? License { get; init; }
+
+        [JsonPropertyName("gallery")]
+        public List<ProjectGalleryItem>? Gallery { get; init; }
+    }
+
+    private sealed class ProjectLicense
+    {
+        [JsonPropertyName("id")]
+        public string? Id { get; init; }
+    }
+
+    private sealed class ProjectGalleryItem
+    {
+        [JsonPropertyName("url")]
+        public string Url { get; init; } = string.Empty;
+
+        [JsonPropertyName("featured")]
+        public bool Featured { get; init; }
+
+        [JsonPropertyName("title")]
+        public string? Title { get; init; }
+
+        [JsonPropertyName("description")]
+        public string? Description { get; init; }
+
+        [JsonPropertyName("ordering")]
+        public int Ordering { get; init; }
     }
 }

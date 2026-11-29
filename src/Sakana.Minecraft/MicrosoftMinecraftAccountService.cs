@@ -1,5 +1,8 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Sakana.Application;
@@ -8,13 +11,15 @@ using Sakana.Domain;
 namespace Sakana.Minecraft;
 
 /// <summary>
-/// Implements the Microsoft device-code, Xbox Live/XSTS, and Minecraft Services account exchange.
-/// The Minecraft Services application registration must be authorized for the configured client ID.
+/// Implements Microsoft Public Client OAuth 2.0 (Authorization Code + PKCE S256 primary,
+/// Device Authorization Grant fallback), Xbox Live/XSTS, and Minecraft Services account exchange.
+/// Never uses or stores a client_secret.
 /// </summary>
 public sealed class MicrosoftMinecraftAccountService(
     HttpClient httpClient,
     IMicrosoftCredentialStore credentialStore) : IMinecraftAccountService
 {
+    private static readonly Uri AuthorizeEndpoint = new("https://login.microsoftonline.com/consumers/oauth2/v2.0/authorize");
     private static readonly Uri DeviceCodeEndpoint = new("https://login.microsoftonline.com/consumers/oauth2/v2.0/devicecode");
     private static readonly Uri TokenEndpoint = new("https://login.microsoftonline.com/consumers/oauth2/v2.0/token");
     private static readonly Uri XboxUserEndpoint = new("https://user.auth.xboxlive.com/user/authenticate");
@@ -22,6 +27,10 @@ public sealed class MicrosoftMinecraftAccountService(
     private static readonly Uri MinecraftLoginEndpoint = new("https://api.minecraftservices.com/authentication/login_with_xbox");
     private static readonly Uri MinecraftEntitlementsEndpoint = new("https://api.minecraftservices.com/entitlements/mcstore");
     private static readonly Uri MinecraftProfileEndpoint = new("https://api.minecraftservices.com/minecraft/profile");
+    private static readonly Uri MinecraftSkinsEndpoint = new("https://api.minecraftservices.com/minecraft/profile/skins");
+    private static readonly Uri MinecraftActiveSkinEndpoint = new("https://api.minecraftservices.com/minecraft/profile/skins/active");
+    private static readonly Uri MinecraftActiveCapeEndpoint = new("https://api.minecraftservices.com/minecraft/profile/capes/active");
+    private static readonly Uri MojangUsernameProfileEndpoint = new("https://api.mojang.com/users/profiles/minecraft/");
     private static readonly Uri MojangSessionProfileEndpoint = new("https://sessionserver.mojang.com/session/minecraft/profile/");
     private static readonly JsonSerializerOptions ApiJsonOptions = new()
     {
@@ -29,17 +38,82 @@ public sealed class MicrosoftMinecraftAccountService(
         PropertyNameCaseInsensitive = true
     };
 
+    private static readonly TimeSpan AuthRequestTimeout = TimeSpan.FromSeconds(25);
+
     private readonly SemaphoreSlim _sessionLock = new(1, 1);
-    private MinecraftAccountSession? _currentSession;
-    private DateTimeOffset _sessionExpiresAtUtc;
-    private string? _currentClientId;
-    private string? _currentPlayerUuid;
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte[]> _skinTextureCache = new(StringComparer.Ordinal);
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, CachedAccountSession> _sessionsByPlayerUuid = new(StringComparer.OrdinalIgnoreCase);
+    private volatile IReadOnlyList<MinecraftAccountInfo>? _cachedAccountsSnapshot;
+
+    private sealed record CachedAccountSession(MinecraftAccountSession Session, string ClientId, DateTimeOffset ExpiresAtUtc);
+
+    private static CancellationTokenSource CreateAuthTimeoutSource(CancellationToken cancellationToken)
+    {
+        var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        cts.CancelAfter(AuthRequestTimeout);
+        return cts;
+    }
+
+    public async Task<MinecraftAccountSession> SignInWithBrowserPkceAsync(
+        string clientId,
+        Action<Uri> openAuthorizationBrowser,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(openAuthorizationBrowser);
+        var normalizedClientId = ValidateClientId(clientId);
+
+        var (codeVerifier, codeChallenge, state) = CreatePkceParameters();
+        var ipv4Listener = new TcpListener(IPAddress.Loopback, 0) { ExclusiveAddressUse = true };
+        TcpListener? ipv6Listener = null;
+        try
+        {
+            ipv4Listener.Start();
+            var port = ((IPEndPoint)ipv4Listener.LocalEndpoint).Port;
+            try
+            {
+                ipv6Listener = new TcpListener(IPAddress.IPv6Loopback, port) { ExclusiveAddressUse = true };
+                ipv6Listener.Start();
+            }
+            catch (SocketException)
+            {
+                ipv6Listener?.Stop();
+                ipv6Listener = null;
+            }
+
+            var redirectUri = $"http://localhost:{port}";
+            var authorizeUri = BuildPkceAuthorizeUri(normalizedClientId, redirectUri, codeChallenge, state);
+            openAuthorizationBrowser(authorizeUri);
+
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeoutCts.CancelAfter(TimeSpan.FromMinutes(5));
+            var authCode = await WaitForLoopbackAuthCodeAsync(ipv4Listener, ipv6Listener, state, timeoutCts.Token);
+
+            var oauth = await ExchangeAuthorizationCodeAsync(
+                normalizedClientId,
+                authCode,
+                redirectUri,
+                codeVerifier,
+                cancellationToken);
+            if (string.IsNullOrWhiteSpace(oauth.RefreshToken))
+            {
+                throw new InvalidDataException("Microsoft did not issue a refresh token for Sakana. Check the application's offline_access configuration.");
+            }
+
+            return await FinalizeSignInAsync(normalizedClientId, oauth, cancellationToken);
+        }
+        finally
+        {
+            try { ipv4Listener.Stop(); } catch { }
+            try { ipv6Listener?.Stop(); } catch { }
+        }
+    }
 
     public async Task<MicrosoftDeviceCodePrompt> BeginSignInAsync(
         string clientId,
         CancellationToken cancellationToken = default)
     {
         var normalizedClientId = ValidateClientId(clientId);
+        using var reqTimeout = CreateAuthTimeoutSource(cancellationToken);
         using var response = await httpClient.PostAsync(
             DeviceCodeEndpoint,
             new FormUrlEncodedContent(new Dictionary<string, string>
@@ -47,13 +121,19 @@ public sealed class MicrosoftMinecraftAccountService(
                 ["client_id"] = normalizedClientId,
                 ["scope"] = "XboxLive.signin offline_access"
             }),
-            cancellationToken);
+            reqTimeout.Token);
 
-        var payload = await ReadJsonAsync<DeviceCodeResponse>(response, "Microsoft device-code sign-in", cancellationToken);
+        var payload = await ReadJsonAsync<DeviceCodeResponse>(response, "Microsoft device-code sign-in", reqTimeout.Token);
         if (string.IsNullOrWhiteSpace(payload.DeviceCode) || string.IsNullOrWhiteSpace(payload.UserCode) ||
             string.IsNullOrWhiteSpace(payload.VerificationUri))
         {
             throw new InvalidDataException("Microsoft returned an incomplete device-code challenge.");
+        }
+
+        if (!Uri.TryCreate(payload.VerificationUri, UriKind.Absolute, out var verificationUri) ||
+            verificationUri.Scheme != Uri.UriSchemeHttps || !string.IsNullOrEmpty(verificationUri.UserInfo))
+        {
+            throw new InvalidDataException("Microsoft returned an invalid device-code verification URL.");
         }
 
         var expiresInSeconds = Math.Clamp(payload.ExpiresIn, 60, 1800);
@@ -79,6 +159,14 @@ public sealed class MicrosoftMinecraftAccountService(
             throw new InvalidDataException("Microsoft did not issue a refresh token for Sakana. Check the application's offline_access configuration.");
         }
 
+        return await FinalizeSignInAsync(normalizedClientId, oauth, cancellationToken);
+    }
+
+    private async Task<MinecraftAccountSession> FinalizeSignInAsync(
+        string normalizedClientId,
+        OAuthTokenResponse oauth,
+        CancellationToken cancellationToken)
+    {
         var account = await CreateMinecraftSessionAsync(normalizedClientId, oauth.AccessToken, oauth.ExpiresIn, cancellationToken);
         await _sessionLock.WaitAsync(cancellationToken);
         try
@@ -87,10 +175,10 @@ public sealed class MicrosoftMinecraftAccountService(
             UpsertCredential(credentialStoreState, normalizedClientId, oauth.RefreshToken, account.Session);
             credentialStoreState.ActivePlayerUuid = account.Session.PlayerUuid;
             await SaveCredentialStoreAsync(credentialStoreState, cancellationToken);
-            _currentClientId = normalizedClientId;
-            _currentSession = account.Session;
-            _currentPlayerUuid = account.Session.PlayerUuid;
-            _sessionExpiresAtUtc = DateTimeOffset.UtcNow.AddSeconds(account.ExpiresInSeconds);
+            _sessionsByPlayerUuid[account.Session.PlayerUuid] = new CachedAccountSession(
+                account.Session,
+                normalizedClientId,
+                DateTimeOffset.UtcNow.AddSeconds(account.ExpiresInSeconds));
         }
         finally
         {
@@ -100,23 +188,404 @@ public sealed class MicrosoftMinecraftAccountService(
         return account.Session;
     }
 
+    public static (string CodeVerifier, string CodeChallenge, string State) CreatePkceParameters()
+    {
+        var verifierBytes = RandomNumberGenerator.GetBytes(32);
+        var stateBytes = RandomNumberGenerator.GetBytes(32);
+        try
+        {
+            var verifier = Base64UrlEncode(verifierBytes);
+            var challenge = ComputePkceS256Challenge(verifier);
+            var state = Base64UrlEncode(stateBytes);
+            return (verifier, challenge, state);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(verifierBytes);
+            CryptographicOperations.ZeroMemory(stateBytes);
+        }
+    }
+
+    public static string ComputePkceS256Challenge(string codeVerifier)
+    {
+        var ascii = Encoding.ASCII.GetBytes(codeVerifier);
+        var hash = SHA256.HashData(ascii);
+        try
+        {
+            return Base64UrlEncode(hash);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(ascii);
+            CryptographicOperations.ZeroMemory(hash);
+        }
+    }
+
+    private static string Base64UrlEncode(byte[] bytes) =>
+        Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+
+    private static Uri BuildPkceAuthorizeUri(string clientId, string redirectUri, string codeChallenge, string state)
+    {
+        var query = string.Join('&',
+            $"client_id={Uri.EscapeDataString(clientId)}",
+            "response_type=code",
+            $"redirect_uri={Uri.EscapeDataString(redirectUri)}",
+            "response_mode=query",
+            $"scope={Uri.EscapeDataString("XboxLive.signin offline_access")}",
+            $"code_challenge={Uri.EscapeDataString(codeChallenge)}",
+            "code_challenge_method=S256",
+            $"state={Uri.EscapeDataString(state)}",
+            "prompt=select_account");
+        return new Uri($"{AuthorizeEndpoint}?{query}", UriKind.Absolute);
+    }
+
+    private async Task<OAuthTokenResponse> ExchangeAuthorizationCodeAsync(
+        string clientId,
+        string authorizationCode,
+        string redirectUri,
+        string codeVerifier,
+        CancellationToken cancellationToken)
+    {
+        using var reqTimeout = CreateAuthTimeoutSource(cancellationToken);
+        using var response = await httpClient.PostAsync(
+            TokenEndpoint,
+            new FormUrlEncodedContent(new Dictionary<string, string>
+            {
+                ["client_id"] = clientId,
+                ["grant_type"] = "authorization_code",
+                ["code"] = authorizationCode,
+                ["redirect_uri"] = redirectUri,
+                ["code_verifier"] = codeVerifier,
+                ["scope"] = "XboxLive.signin offline_access"
+            }),
+            reqTimeout.Token);
+
+        if (response.IsSuccessStatusCode)
+        {
+            var token = await ReadJsonAsync<OAuthTokenResponse>(response, "Microsoft authorization-code exchange", reqTimeout.Token);
+            if (string.IsNullOrWhiteSpace(token.AccessToken))
+            {
+                throw new InvalidDataException("Microsoft returned an empty access token during sign-in.");
+            }
+
+            return token;
+        }
+
+        var error = await ReadOAuthErrorAsync(response, reqTimeout.Token);
+        throw new MicrosoftOAuthException(error.Error ?? "oauth_error", "Microsoft 浏览器授权兑换令牌失败，请重试或改用设备代码登录。");
+    }
+
+    private static async Task<string> WaitForLoopbackAuthCodeAsync(
+        TcpListener ipv4Listener,
+        TcpListener? ipv6Listener,
+        string expectedState,
+        CancellationToken cancellationToken)
+    {
+        if (ipv6Listener is null)
+        {
+            return await ListenForLoopbackAuthCodeAsync(ipv4Listener, expectedState, cancellationToken);
+        }
+
+        using var listenersCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var ipv4 = ListenForLoopbackAuthCodeAsync(ipv4Listener, expectedState, listenersCts.Token);
+        var ipv6 = ListenForLoopbackAuthCodeAsync(ipv6Listener, expectedState, listenersCts.Token);
+        var completed = await Task.WhenAny(ipv4, ipv6);
+        try
+        {
+            return await completed;
+        }
+        finally
+        {
+            await listenersCts.CancelAsync();
+            try
+            {
+                await (completed == ipv4 ? ipv6 : ipv4);
+            }
+            catch (Exception exception) when (exception is OperationCanceledException or IOException or SocketException or InvalidOperationException)
+            {
+                // The first authenticated callback determines the result.
+            }
+        }
+    }
+
+    private static async Task<string> ListenForLoopbackAuthCodeAsync(
+        TcpListener listener,
+        string expectedState,
+        CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            using var client = await listener.AcceptTcpClientAsync(cancellationToken);
+            var outcome = await HandleLoopbackCallbackConnectionAsync(client, expectedState, cancellationToken);
+            if (outcome.Ignored)
+            {
+                continue;
+            }
+
+            if (outcome.ErrorException is not null)
+            {
+                throw outcome.ErrorException;
+            }
+
+            return outcome.AuthorizationCode!;
+        }
+    }
+
+    private sealed record LoopbackCallbackOutcome(bool Ignored, string? AuthorizationCode, Exception? ErrorException);
+
+    private static async Task<LoopbackCallbackOutcome> HandleLoopbackCallbackConnectionAsync(
+        TcpClient client,
+        string expectedState,
+        CancellationToken cancellationToken)
+    {
+        using var connTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        connTimeout.CancelAfter(TimeSpan.FromSeconds(5));
+        NetworkStream stream;
+        try
+        {
+            stream = client.GetStream();
+        }
+        catch (Exception ex) when (ex is IOException or SocketException or ObjectDisposedException)
+        {
+            return new LoopbackCallbackOutcome(Ignored: true, null, null);
+        }
+
+        await using var managedStream = stream;
+
+        var buffer = new byte[16 * 1024];
+        var totalRead = 0;
+        var headerEnd = -1;
+        try
+        {
+            while (totalRead < buffer.Length)
+            {
+                var read = await managedStream.ReadAsync(buffer.AsMemory(totalRead, buffer.Length - totalRead), connTimeout.Token);
+                if (read == 0) break;
+                totalRead += read;
+                var textSoFar = Encoding.ASCII.GetString(buffer, 0, totalRead);
+                headerEnd = textSoFar.IndexOf("\r\n\r\n", StringComparison.Ordinal);
+                if (headerEnd >= 0) break;
+            }
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            // Browser speculative preconnect socket sat idle until connTimeout; ignore and keep listening.
+            return new LoopbackCallbackOutcome(Ignored: true, null, null);
+        }
+        catch (Exception ex) when (ex is IOException or SocketException)
+        {
+            return new LoopbackCallbackOutcome(Ignored: true, null, null);
+        }
+
+        if (totalRead == 0)
+        {
+            return new LoopbackCallbackOutcome(Ignored: true, null, null);
+        }
+
+        var requestText = Encoding.ASCII.GetString(buffer, 0, headerEnd >= 0 ? headerEnd : totalRead);
+        var firstLineEnd = requestText.IndexOf("\r\n", StringComparison.Ordinal);
+        var requestLine = firstLineEnd >= 0 ? requestText[..firstLineEnd] : requestText;
+        var parts = requestLine.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length < 2)
+        {
+            await WriteLoopbackHttpResponseAsync(stream, "400 Bad Request", BuildCallbackHtml("无效的回调请求", "请关闭此标签页并在 Sakana Launcher 中重新发起登录。", isError: true), connTimeout.Token);
+            return new LoopbackCallbackOutcome(Ignored: true, null, null);
+        }
+
+        if (!string.Equals(parts[0], "GET", StringComparison.OrdinalIgnoreCase))
+        {
+            await WriteLoopbackHttpResponseAsync(stream, "405 Method Not Allowed", BuildCallbackHtml("不支持的请求方式", "仅接受 OAuth GET 回调。", isError: true), connTimeout.Token);
+            return new LoopbackCallbackOutcome(Ignored: true, null, null);
+        }
+
+        var target = parts[1];
+        var queryStart = target.IndexOf('?');
+        var path = queryStart >= 0 ? target[..queryStart] : target;
+        if (string.Equals(path, "/favicon.ico", StringComparison.OrdinalIgnoreCase))
+        {
+            await WriteLoopbackHttpResponseAsync(stream, "204 No Content", string.Empty, connTimeout.Token);
+            return new LoopbackCallbackOutcome(Ignored: true, null, null);
+        }
+
+        var query = queryStart >= 0 && queryStart + 1 < target.Length ? target[(queryStart + 1)..] : string.Empty;
+        var queryParams = ParseQueryString(query);
+
+        queryParams.TryGetValue("state", out var receivedState);
+        queryParams.TryGetValue("code", out var authCode);
+
+        var expectedBytes = Encoding.UTF8.GetBytes(expectedState);
+        var receivedBytes = Encoding.UTF8.GetBytes(receivedState ?? string.Empty);
+        if (!CryptographicOperations.FixedTimeEquals(expectedBytes, receivedBytes))
+        {
+            await WriteLoopbackHttpResponseAsync(
+                stream,
+                "400 Bad Request",
+                BuildCallbackHtml("安全校验失败", "OAuth state 参数校验不匹配，已拒绝此请求。请继续在浏览器中完成登录。", isError: true),
+                connTimeout.Token);
+            return new LoopbackCallbackOutcome(Ignored: true, null, null);
+        }
+
+        if (queryParams.TryGetValue("error", out var oauthError) && !string.IsNullOrWhiteSpace(oauthError))
+        {
+            queryParams.TryGetValue("error_description", out var rawDesc);
+            var safeDesc = SensitiveDataRedactor.Redact(rawDesc);
+            if (safeDesc.Length > 200) safeDesc = safeDesc[..200] + "…";
+            var isDeclined = string.Equals(oauthError, "access_denied", StringComparison.OrdinalIgnoreCase);
+            oauthError = string.Concat(oauthError.Take(64).Where(c => char.IsAsciiLetterOrDigit(c) || c == '_'));
+            if (oauthError.Length == 0) oauthError = "oauth_error";
+            await WriteLoopbackHttpResponseAsync(
+                stream,
+                "200 OK",
+                BuildCallbackHtml(
+                    isDeclined ? "已取消登录" : "授权未完成",
+                    isDeclined ? "你已取消本次 Microsoft 账户授权，可以关闭此标签页返回 Sakana Launcher。" : "Microsoft 返回了授权错误，你可以返回 Sakana Launcher 重试或改用设备代码登录。",
+                    isError: !isDeclined),
+                connTimeout.Token);
+
+            Exception ex = isDeclined
+                ? new OperationCanceledException("Microsoft 账户授权已取消。")
+                : new MicrosoftOAuthException(
+                    oauthError,
+                    string.IsNullOrWhiteSpace(safeDesc)
+                        ? $"Microsoft 浏览器登录失败（{oauthError}）。若尚未配置 http://localhost 重定向 URI，可点击「改用设备代码登录」。"
+                        : $"Microsoft 浏览器登录失败（{oauthError}）：{safeDesc}");
+            return new LoopbackCallbackOutcome(Ignored: false, null, ex);
+        }
+
+        if (string.IsNullOrWhiteSpace(authCode))
+        {
+            await WriteLoopbackHttpResponseAsync(
+                stream,
+                "400 Bad Request",
+                BuildCallbackHtml("缺少授权码", "未在回调参数中收到授权码，请返回 Sakana Launcher 重试。", isError: true),
+                connTimeout.Token);
+            return new LoopbackCallbackOutcome(Ignored: false, null, new InvalidDataException("Microsoft 浏览器回调中缺少授权码。"));
+        }
+
+        await WriteLoopbackHttpResponseAsync(
+            stream,
+            "200 OK",
+            BuildCallbackHtml("登录授权已完成", "已安全接收 Microsoft 授权响应，你现在可以关闭此标签页并返回 Sakana Launcher。", isError: false),
+            connTimeout.Token);
+        return new LoopbackCallbackOutcome(Ignored: false, authCode, null);
+    }
+
+    private static Dictionary<string, string> ParseQueryString(string query)
+    {
+        var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (string.IsNullOrEmpty(query)) return result;
+        foreach (var pair in query.Split('&', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var eq = pair.IndexOf('=');
+            if (eq < 0)
+            {
+                result[SafeUnescape(pair.Replace('+', ' '))] = string.Empty;
+            }
+            else
+            {
+                var key = SafeUnescape(pair[..eq].Replace('+', ' '));
+                var val = SafeUnescape(pair[(eq + 1)..].Replace('+', ' '));
+                result[key] = val;
+            }
+        }
+
+        return result;
+    }
+
+    private static string SafeUnescape(string value)
+    {
+        try
+        {
+            return Uri.UnescapeDataString(value);
+        }
+        catch (UriFormatException)
+        {
+            return value;
+        }
+    }
+
+    private const string CallbackUrlCleanScript = "try{if(location.search)history.replaceState(null,'','/auth-complete');}catch{}";
+    private static readonly string CallbackScriptCspHash = Convert.ToBase64String(SHA256.HashData(Encoding.UTF8.GetBytes(CallbackUrlCleanScript)));
+
+    private static async Task WriteLoopbackHttpResponseAsync(
+        NetworkStream stream,
+        string status,
+        string htmlBody,
+        CancellationToken cancellationToken)
+    {
+        var bodyBytes = Encoding.UTF8.GetBytes(htmlBody);
+        var header =
+            $"HTTP/1.1 {status}\r\n" +
+            "Content-Type: text/html; charset=utf-8\r\n" +
+            $"Content-Length: {bodyBytes.Length}\r\n" +
+            "Cache-Control: no-store\r\n" +
+            "Pragma: no-cache\r\n" +
+            "Referrer-Policy: no-referrer\r\n" +
+            "X-Content-Type-Options: nosniff\r\n" +
+            $"Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-{CallbackScriptCspHash}'\r\n" +
+            "Connection: close\r\n\r\n";
+        var headerBytes = Encoding.ASCII.GetBytes(header);
+        try
+        {
+            await stream.WriteAsync(headerBytes, cancellationToken);
+            await stream.WriteAsync(bodyBytes, cancellationToken);
+            await stream.FlushAsync(cancellationToken);
+        }
+        catch (Exception exception) when (exception is IOException or SocketException or OperationCanceledException)
+        {
+            // The browser may close its tab once the launcher has received the callback.
+        }
+    }
+
+    internal static string BuildCallbackHtml(string title, string description, bool isError)
+    {
+        var safeTitle = WebUtility.HtmlEncode(title);
+        var safeDesc = WebUtility.HtmlEncode(description);
+        var badgeColor = isError ? "#c42b1c" : "#0f7b0f";
+        var badgeGlyph = isError ? "!" : "✓";
+        return $$"""
+            <!DOCTYPE html>
+            <html lang="zh-CN">
+            <head>
+              <meta charset="utf-8" />
+              <meta name="viewport" content="width=device-width,initial-scale=1" />
+              <title>{{safeTitle}} - Sakana Launcher</title>
+              <script>{{CallbackUrlCleanScript}}</script>
+              <style>
+                body { margin: 0; font-family: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif; background: #141414; color: #f5f5f5; display: flex; align-items: center; justify-content: center; min-height: 100vh; }
+                .card { background: #1f1f1f; border: 1px solid #333; border-radius: 14px; padding: 32px 36px; max-width: 440px; text-align: center; box-shadow: 0 12px 32px rgba(0,0,0,.45); }
+                .badge { width: 48px; height: 48px; border-radius: 50%; background: {{badgeColor}}; color: #fff; font-size: 24px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; margin-bottom: 16px; }
+                h1 { margin: 0 0 10px; font-size: 20px; font-weight: 600; }
+                p { margin: 0; font-size: 14px; line-height: 1.6; color: #bdbdbd; }
+              </style>
+            </head>
+            <body>
+              <div class="card">
+                <div class="badge">{{badgeGlyph}}</div>
+                <h1>{{safeTitle}}</h1>
+                <p>{{safeDesc}}</p>
+              </div>
+            </body>
+            </html>
+            """;
+    }
+
     public async Task<IReadOnlyList<MinecraftAccountInfo>> GetAccountsAsync(
         string clientId,
         CancellationToken cancellationToken = default)
     {
         _ = ValidateClientId(clientId);
+        if (_sessionLock.CurrentCount == 0 && _cachedAccountsSnapshot is { } busySnapshot)
+        {
+            return busySnapshot;
+        }
+
         await _sessionLock.WaitAsync(cancellationToken);
         try
         {
             var state = await ReadCredentialStoreAsync(cancellationToken);
-            var activeCredential = FindActiveCredential(state);
-            return state.Accounts
-                .Select(account => new MinecraftAccountInfo(
-                    string.IsNullOrWhiteSpace(account.PlayerName) ? "待验证的账户" : account.PlayerName,
-                    account.PlayerUuid ?? string.Empty,
-                    ReferenceEquals(account, activeCredential),
-                    string.IsNullOrWhiteSpace(account.PlayerUuid) || string.IsNullOrWhiteSpace(account.PlayerName)))
-                .ToArray();
+            return ToAccountInfoList(state);
         }
         finally
         {
@@ -143,10 +612,6 @@ public sealed class MicrosoftMinecraftAccountService(
 
             state.ActivePlayerUuid = normalizedUuid;
             await SaveCredentialStoreAsync(state, cancellationToken);
-            _currentSession = null;
-            _currentClientId = null;
-            _currentPlayerUuid = null;
-            _sessionExpiresAtUtc = DateTimeOffset.MinValue;
         }
         finally
         {
@@ -171,25 +636,23 @@ public sealed class MicrosoftMinecraftAccountService(
 
             if (state.Accounts.Count == 0)
             {
-                await credentialStore.ClearAsync(cancellationToken);
+                await ClearCredentialStoreAsync(cancellationToken);
                 state.ActivePlayerUuid = null;
+                _sessionsByPlayerUuid.Clear();
             }
             else if (normalizedUuid.Length == 0 || string.Equals(state.ActivePlayerUuid, normalizedUuid, StringComparison.OrdinalIgnoreCase))
             {
                 state.ActivePlayerUuid = state.Accounts[0].PlayerUuid;
                 await SaveCredentialStoreAsync(state, cancellationToken);
+                if (normalizedUuid.Length > 0)
+                {
+                    _sessionsByPlayerUuid.TryRemove(normalizedUuid, out _);
+                }
             }
             else
             {
                 await SaveCredentialStoreAsync(state, cancellationToken);
-            }
-
-            if (normalizedUuid.Length == 0 || string.Equals(_currentPlayerUuid, normalizedUuid, StringComparison.OrdinalIgnoreCase))
-            {
-                _currentSession = null;
-                _currentClientId = null;
-                _currentPlayerUuid = null;
-                _sessionExpiresAtUtc = DateTimeOffset.MinValue;
+                _sessionsByPlayerUuid.TryRemove(normalizedUuid, out _);
             }
         }
         finally
@@ -224,22 +687,20 @@ public sealed class MicrosoftMinecraftAccountService(
             {
                 if (normalizedPlayerUuid is not null)
                 {
+                    _sessionsByPlayerUuid.TryRemove(normalizedPlayerUuid, out _);
                     throw new KeyNotFoundException("The Microsoft account selected for this instance is no longer saved. Choose another account in the instance launch settings.");
                 }
 
-                _currentSession = null;
-                _currentClientId = null;
-                _currentPlayerUuid = null;
-                _sessionExpiresAtUtc = DateTimeOffset.MinValue;
+                _sessionsByPlayerUuid.Clear();
                 return null;
             }
 
-            if (_currentSession is not null &&
-                string.Equals(_currentPlayerUuid, savedCredential.PlayerUuid, StringComparison.OrdinalIgnoreCase) &&
-                string.Equals(_currentClientId, normalizedClientId, StringComparison.OrdinalIgnoreCase) &&
-                _sessionExpiresAtUtc > DateTimeOffset.UtcNow.AddMinutes(2))
+            if (!string.IsNullOrWhiteSpace(savedCredential.PlayerUuid) &&
+                _sessionsByPlayerUuid.TryGetValue(savedCredential.PlayerUuid, out var cachedSession) &&
+                string.Equals(cachedSession.ClientId, normalizedClientId, StringComparison.OrdinalIgnoreCase) &&
+                cachedSession.ExpiresAtUtc > DateTimeOffset.UtcNow.AddMinutes(2))
             {
-                return _currentSession;
+                return cachedSession.Session;
             }
 
             if (!string.Equals(savedCredential.ClientId, normalizedClientId, StringComparison.OrdinalIgnoreCase))
@@ -259,9 +720,14 @@ public sealed class MicrosoftMinecraftAccountService(
                     savedCredential.PlayerUuid,
                     StringComparison.OrdinalIgnoreCase);
                 state.Accounts.Remove(savedCredential);
+                if (!string.IsNullOrWhiteSpace(savedCredential.PlayerUuid))
+                {
+                    _sessionsByPlayerUuid.TryRemove(savedCredential.PlayerUuid, out _);
+                }
+
                 if (state.Accounts.Count == 0)
                 {
-                    await credentialStore.ClearAsync(cancellationToken);
+                    await ClearCredentialStoreAsync(cancellationToken);
                 }
                 else if (removedAccountWasActive)
                 {
@@ -272,15 +738,24 @@ public sealed class MicrosoftMinecraftAccountService(
                 {
                     await SaveCredentialStoreAsync(state, cancellationToken);
                 }
-                _currentSession = null;
-                _currentClientId = null;
-                _currentPlayerUuid = null;
                 return null;
             }
 
             var rotatedRefreshToken = string.IsNullOrWhiteSpace(oauth.RefreshToken)
                 ? savedCredential.RefreshToken
                 : oauth.RefreshToken;
+            // Persist the rotated OAuth refresh token IMMEDIATELY before downstream Xbox/Minecraft calls
+            // so a transient failure never leaves the stale invalidated refresh token on disk.
+            if (!string.Equals(rotatedRefreshToken, savedCredential.RefreshToken, StringComparison.Ordinal))
+            {
+                var idx = state.Accounts.FindIndex(a => string.Equals(a.PlayerUuid, savedCredential.PlayerUuid, StringComparison.OrdinalIgnoreCase));
+                if (idx >= 0)
+                {
+                    state.Accounts[idx] = savedCredential with { RefreshToken = rotatedRefreshToken };
+                    await SaveCredentialStoreAsync(state, CancellationToken.None);
+                }
+            }
+
             var account = await CreateMinecraftSessionAsync(normalizedClientId, oauth.AccessToken, oauth.ExpiresIn, cancellationToken);
             UpsertCredential(state, normalizedClientId, rotatedRefreshToken, account.Session);
             if (normalizedPlayerUuid is null)
@@ -288,11 +763,11 @@ public sealed class MicrosoftMinecraftAccountService(
                 state.ActivePlayerUuid = account.Session.PlayerUuid;
             }
             await SaveCredentialStoreAsync(state, cancellationToken);
-            _currentClientId = normalizedClientId;
-            _currentSession = account.Session;
-            _currentPlayerUuid = account.Session.PlayerUuid;
-            _sessionExpiresAtUtc = DateTimeOffset.UtcNow.AddSeconds(account.ExpiresInSeconds);
-            return _currentSession;
+            _sessionsByPlayerUuid[account.Session.PlayerUuid] = new CachedAccountSession(
+                account.Session,
+                normalizedClientId,
+                DateTimeOffset.UtcNow.AddSeconds(account.ExpiresInSeconds));
+            return account.Session;
         }
         finally
         {
@@ -310,23 +785,23 @@ public sealed class MicrosoftMinecraftAccountService(
             if (activeCredential is not null)
             {
                 state.Accounts.Remove(activeCredential);
+                if (!string.IsNullOrWhiteSpace(activeCredential.PlayerUuid))
+                {
+                    _sessionsByPlayerUuid.TryRemove(activeCredential.PlayerUuid, out _);
+                }
             }
 
             if (state.Accounts.Count == 0)
             {
-                await credentialStore.ClearAsync(cancellationToken);
+                await ClearCredentialStoreAsync(cancellationToken);
                 state.ActivePlayerUuid = null;
+                _sessionsByPlayerUuid.Clear();
             }
             else
             {
                 state.ActivePlayerUuid = state.Accounts[0].PlayerUuid;
                 await SaveCredentialStoreAsync(state, cancellationToken);
             }
-
-            _currentSession = null;
-            _currentClientId = null;
-            _currentPlayerUuid = null;
-            _sessionExpiresAtUtc = DateTimeOffset.MinValue;
         }
         finally
         {
@@ -344,6 +819,7 @@ public sealed class MicrosoftMinecraftAccountService(
         while (DateTimeOffset.UtcNow < deadline)
         {
             await Task.Delay(TimeSpan.FromSeconds(interval), cancellationToken);
+            using var reqTimeout = CreateAuthTimeoutSource(cancellationToken);
             using var response = await httpClient.PostAsync(
                 TokenEndpoint,
                 new FormUrlEncodedContent(new Dictionary<string, string>
@@ -352,14 +828,14 @@ public sealed class MicrosoftMinecraftAccountService(
                     ["client_id"] = clientId,
                     ["device_code"] = prompt.DeviceCode
                 }),
-                cancellationToken);
+                reqTimeout.Token);
 
             if (response.IsSuccessStatusCode)
             {
-                return await ReadJsonAsync<OAuthTokenResponse>(response, "Microsoft token exchange", cancellationToken);
+                return await ReadJsonAsync<OAuthTokenResponse>(response, "Microsoft token exchange", reqTimeout.Token);
             }
 
-            var oauthError = await ReadOAuthErrorAsync(response, cancellationToken);
+            var oauthError = await ReadOAuthErrorAsync(response, reqTimeout.Token);
             switch (oauthError.Error)
             {
                 case "authorization_pending":
@@ -385,6 +861,7 @@ public sealed class MicrosoftMinecraftAccountService(
         string refreshToken,
         CancellationToken cancellationToken)
     {
+        using var reqTimeout = CreateAuthTimeoutSource(cancellationToken);
         using var response = await httpClient.PostAsync(
             TokenEndpoint,
             new FormUrlEncodedContent(new Dictionary<string, string>
@@ -394,11 +871,11 @@ public sealed class MicrosoftMinecraftAccountService(
                 ["refresh_token"] = refreshToken,
                 ["scope"] = "XboxLive.signin offline_access"
             }),
-            cancellationToken);
+            reqTimeout.Token);
 
         if (response.IsSuccessStatusCode)
         {
-            var token = await ReadJsonAsync<OAuthTokenResponse>(response, "Microsoft token refresh", cancellationToken);
+            var token = await ReadJsonAsync<OAuthTokenResponse>(response, "Microsoft token refresh", reqTimeout.Token);
             if (string.IsNullOrWhiteSpace(token.AccessToken))
             {
                 throw new InvalidDataException("Microsoft returned an empty access token during refresh.");
@@ -407,7 +884,7 @@ public sealed class MicrosoftMinecraftAccountService(
             return token;
         }
 
-        var error = await ReadOAuthErrorAsync(response, cancellationToken);
+        var error = await ReadOAuthErrorAsync(response, reqTimeout.Token);
         throw new MicrosoftOAuthException(error.Error ?? "oauth_error", "Microsoft account access needs to be renewed.");
     }
 
@@ -452,20 +929,38 @@ public sealed class MicrosoftMinecraftAccountService(
             ensureLegacyEnabled = true
         }, "Minecraft Services account exchange", cancellationToken);
 
-        using var entitlementRequest = new HttpRequestMessage(HttpMethod.Get, MinecraftEntitlementsEndpoint);
-        entitlementRequest.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", minecraftToken.AccessToken);
-        using var entitlementResponse = await httpClient.SendAsync(entitlementRequest, cancellationToken);
-        var entitlements = await ReadJsonAsync<MinecraftEntitlementsResponse>(entitlementResponse, "Minecraft ownership check", cancellationToken);
-        if (entitlements.Items is null || !entitlements.Items.Any(item =>
-                item.Name is "game_minecraft" or "product_minecraft"))
+        var hasEntitlement = false;
+        try
+        {
+            using var entTimeout = CreateAuthTimeoutSource(cancellationToken);
+            using var entitlementRequest = new HttpRequestMessage(HttpMethod.Get, MinecraftEntitlementsEndpoint);
+            entitlementRequest.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", minecraftToken.AccessToken);
+            using var entitlementResponse = await httpClient.SendAsync(entitlementRequest, entTimeout.Token);
+            if (entitlementResponse.IsSuccessStatusCode)
+            {
+                var entitlements = await ReadJsonAsync<MinecraftEntitlementsResponse>(entitlementResponse, "Minecraft ownership check", entTimeout.Token);
+                hasEntitlement = entitlements.Items?.Any(item => item.Name is "game_minecraft" or "product_minecraft") == true;
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            // PC Game Pass accounts may return empty entitlements; verify via /minecraft/profile below.
+        }
+
+        using var profTimeout = CreateAuthTimeoutSource(cancellationToken);
+        using var profileRequest = new HttpRequestMessage(HttpMethod.Get, MinecraftProfileEndpoint);
+        profileRequest.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", minecraftToken.AccessToken);
+        using var profileResponse = await httpClient.SendAsync(profileRequest, profTimeout.Token);
+        if (profileResponse.StatusCode == HttpStatusCode.NotFound && !hasEntitlement)
         {
             throw new InvalidOperationException("This Microsoft account does not have a Minecraft Java Edition entitlement.");
         }
 
-        using var profileRequest = new HttpRequestMessage(HttpMethod.Get, MinecraftProfileEndpoint);
-        profileRequest.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", minecraftToken.AccessToken);
-        using var profileResponse = await httpClient.SendAsync(profileRequest, cancellationToken);
-        var profile = await ReadJsonAsync<MinecraftProfileResponse>(profileResponse, "Minecraft profile lookup", cancellationToken);
+        var profile = await ReadJsonAsync<MinecraftProfileResponse>(profileResponse, "Minecraft profile lookup", profTimeout.Token);
         if (string.IsNullOrWhiteSpace(profile.Id) || string.IsNullOrWhiteSpace(profile.Name))
         {
             throw new InvalidDataException("Minecraft Services returned an incomplete player profile.");
@@ -482,6 +977,7 @@ public sealed class MicrosoftMinecraftAccountService(
             skinVariant ??= sessionSkin.Variant;
         }
 
+        var capes = ExtractCapes(profile);
         var session = new MinecraftAccountSession(
             profile.Name,
             profile.Id,
@@ -491,8 +987,325 @@ public sealed class MicrosoftMinecraftAccountService(
             claims.XboxId,
             userPropertiesJson: "{}",
             skinTextureUrl: skinTextureUrl,
-            skinVariant: skinVariant);
+            skinVariant: skinVariant,
+            capes: capes);
         return (session, Math.Min(minecraftToken.ExpiresIn, microsoftExpiresInSeconds));
+    }
+
+    public async Task<byte[]?> DownloadSkinTextureAsync(string textureUrl, CancellationToken cancellationToken = default)
+    {
+        var safeUrl = TryGetOfficialSkinTextureUrl(textureUrl);
+        if (safeUrl is null)
+        {
+            return null;
+        }
+
+        if (_skinTextureCache.TryGetValue(safeUrl, out var cached))
+        {
+            return cached;
+        }
+
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(12));
+        try
+        {
+            using var response = await httpClient.GetAsync(safeUrl, timeout.Token);
+            if (!response.IsSuccessStatusCode)
+            {
+                return null;
+            }
+
+            var bytes = await response.Content.ReadAsByteArrayAsync(timeout.Token);
+            if (bytes.Length == 0 || bytes.Length > 2 * 1024 * 1024)
+            {
+                return null;
+            }
+
+            if (_skinTextureCache.Count >= 16)
+            {
+                _skinTextureCache.Clear();
+            }
+
+            _skinTextureCache[safeUrl] = bytes;
+            return bytes;
+        }
+        catch (Exception exception) when (exception is HttpRequestException or OperationCanceledException or IOException)
+        {
+            return null;
+        }
+    }
+
+    public async Task<MinecraftAccountSession> UploadSkinAsync(
+        string clientId,
+        string? playerUuid,
+        string pngFilePath,
+        bool isSlim,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(pngFilePath);
+        var fullPath = Path.GetFullPath(pngFilePath.Trim());
+        if (!File.Exists(fullPath))
+        {
+            throw new FileNotFoundException("找不到所选的皮肤 PNG 文件。", fullPath);
+        }
+
+        var bytes = await File.ReadAllBytesAsync(fullPath, cancellationToken);
+        ValidateMinecraftSkinPng(bytes);
+
+        var session = await GetSessionForAccountAsync(clientId, playerUuid, cancellationToken)
+            ?? throw new InvalidOperationException("请先登录 Microsoft 账户后再上传皮肤。");
+
+        using var content = new MultipartFormDataContent();
+        content.Add(new StringContent(isSlim ? "slim" : "classic"), "variant");
+        var fileContent = new ByteArrayContent(bytes);
+        fileContent.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("image/png");
+        content.Add(fileContent, "file", Path.GetFileName(fullPath));
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, MinecraftSkinsEndpoint) { Content = content };
+        using var response = await SendMinecraftProfileRequestAsync(request, session, cancellationToken);
+        var updatedProfile = await ReadJsonAsync<MinecraftProfileResponse>(response, "Minecraft 皮肤上传", cancellationToken);
+        return await UpdateSessionFromProfileAsync(session, updatedProfile, cancellationToken);
+    }
+
+    public async Task<MinecraftAccountSession> ResetSkinAsync(
+        string clientId,
+        string? playerUuid,
+        CancellationToken cancellationToken = default)
+    {
+        var session = await GetSessionForAccountAsync(clientId, playerUuid, cancellationToken)
+            ?? throw new InvalidOperationException("请先登录 Microsoft 账户后再重设皮肤。");
+
+        using var deleteRequest = new HttpRequestMessage(HttpMethod.Delete, MinecraftActiveSkinEndpoint);
+        using var deleteResponse = await SendMinecraftProfileRequestAsync(deleteRequest, session, cancellationToken);
+        if (!deleteResponse.IsSuccessStatusCode)
+        {
+            throw new InvalidOperationException(await FormatSanitizedApiErrorAsync(deleteResponse, "重设默认皮肤", cancellationToken));
+        }
+
+        using var profileRequest = new HttpRequestMessage(HttpMethod.Get, MinecraftProfileEndpoint);
+        using var profileResponse = await SendMinecraftProfileRequestAsync(profileRequest, session, cancellationToken);
+        var updatedProfile = await ReadJsonAsync<MinecraftProfileResponse>(profileResponse, "刷新 Minecraft 资料", cancellationToken);
+        return await UpdateSessionFromProfileAsync(session, updatedProfile, cancellationToken);
+    }
+
+    public async Task<FetchedSkinTexture> FetchSkinFromUsernameAsync(string username, CancellationToken cancellationToken = default)
+    {
+        var trimmed = username?.Trim() ?? string.Empty;
+        if (trimmed.Length is < 1 or > 16 || !trimmed.All(ch => char.IsAsciiLetterOrDigit(ch) || ch == '_'))
+        {
+            throw new ArgumentException("请输入有效的 Minecraft 正版用户名（1-16 个字母、数字或下划线）。", nameof(username));
+        }
+
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(15));
+        using var lookupResponse = await httpClient.GetAsync(
+            new Uri(MojangUsernameProfileEndpoint, Uri.EscapeDataString(trimmed)),
+            timeout.Token);
+        if (lookupResponse.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.NoContent)
+        {
+            throw new KeyNotFoundException($"找不到名为“{trimmed}”的 Minecraft 正版玩家。");
+        }
+
+        var lookup = await ReadJsonAsync<MojangUsernameLookupResponse>(lookupResponse, "查询玩家皮肤", timeout.Token);
+        if (string.IsNullOrWhiteSpace(lookup.Id))
+        {
+            throw new KeyNotFoundException($"找不到名为“{trimmed}”的 Minecraft 正版玩家。");
+        }
+
+        var (textureUrl, variant) = await TryGetSkinFromSessionProfileAsync(lookup.Id, timeout.Token);
+        if (string.IsNullOrWhiteSpace(textureUrl))
+        {
+            throw new InvalidOperationException($"玩家“{lookup.Name ?? trimmed}”当前使用默认皮肤，或暂时无法从 Mojang 获取皮肤纹理。");
+        }
+
+        var bytes = await DownloadSkinTextureAsync(textureUrl, timeout.Token)
+            ?? throw new InvalidOperationException("下载该玩家的皮肤纹理失败，请检查网络后重试。");
+        ValidateMinecraftSkinPng(bytes);
+        var isSlim = string.Equals(variant, "SLIM", StringComparison.OrdinalIgnoreCase);
+        return new FetchedSkinTexture(bytes, isSlim, string.IsNullOrWhiteSpace(lookup.Name) ? trimmed : lookup.Name);
+    }
+
+    public async Task<byte[]> DownloadExternalSkinPngAsync(string url, CancellationToken cancellationToken = default)
+    {
+        var trimmed = url?.Trim() ?? string.Empty;
+        if (!Uri.TryCreate(trimmed, UriKind.Absolute, out var uri) ||
+            (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp))
+        {
+            throw new ArgumentException("请输入有效的 HTTP/HTTPS 皮肤图片链接（PNG，64×64 或 64×32）。", nameof(url));
+        }
+
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(15));
+        using var response = await httpClient.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+        if (!response.IsSuccessStatusCode)
+        {
+            throw new InvalidOperationException($"下载皮肤图片失败（HTTP {(int)response.StatusCode}）。");
+        }
+
+        if (response.Content.Headers.ContentLength is > 1024 * 1024)
+        {
+            throw new InvalidDataException("皮肤 PNG 文件超过 1 MB 限制。");
+        }
+
+        await using var stream = await response.Content.ReadAsStreamAsync(timeout.Token);
+        using var memory = new MemoryStream();
+        var buffer = new byte[16 * 1024];
+        while (true)
+        {
+            var read = await stream.ReadAsync(buffer, timeout.Token);
+            if (read == 0) break;
+            if (memory.Length + read > 1024 * 1024)
+            {
+                throw new InvalidDataException("皮肤 PNG 文件超过 1 MB 限制。");
+            }
+            memory.Write(buffer, 0, read);
+        }
+
+        var bytes = memory.ToArray();
+        ValidateMinecraftSkinPng(bytes);
+        return bytes;
+    }
+
+    public async Task<MinecraftAccountSession> SetActiveCapeAsync(
+        string clientId,
+        string? playerUuid,
+        string? capeId,
+        CancellationToken cancellationToken = default)
+    {
+        var session = await GetSessionForAccountAsync(clientId, playerUuid, cancellationToken)
+            ?? throw new InvalidOperationException("请先登录 Microsoft 账户后再设置披风。");
+
+        if (string.IsNullOrWhiteSpace(capeId))
+        {
+            using var deleteRequest = new HttpRequestMessage(HttpMethod.Delete, MinecraftActiveCapeEndpoint);
+            using var deleteResponse = await SendMinecraftProfileRequestAsync(deleteRequest, session, cancellationToken);
+            if (!deleteResponse.IsSuccessStatusCode)
+            {
+                throw new InvalidOperationException(await FormatSanitizedApiErrorAsync(deleteResponse, "隐藏披风", cancellationToken));
+            }
+        }
+        else
+        {
+            using var putRequest = new HttpRequestMessage(HttpMethod.Put, MinecraftActiveCapeEndpoint)
+            {
+                Content = JsonContent.Create(new { capeId = capeId.Trim() }, options: ApiJsonOptions)
+            };
+            using var putResponse = await SendMinecraftProfileRequestAsync(putRequest, session, cancellationToken);
+            if (!putResponse.IsSuccessStatusCode)
+            {
+                throw new InvalidOperationException(await FormatSanitizedApiErrorAsync(putResponse, "切换披风", cancellationToken));
+            }
+        }
+
+        using var profileRequest = new HttpRequestMessage(HttpMethod.Get, MinecraftProfileEndpoint);
+        using var profileResponse = await SendMinecraftProfileRequestAsync(profileRequest, session, cancellationToken);
+        var updatedProfile = await ReadJsonAsync<MinecraftProfileResponse>(profileResponse, "刷新 Minecraft 资料", cancellationToken);
+        return await UpdateSessionFromProfileAsync(session, updatedProfile, cancellationToken);
+    }
+
+    private async Task<HttpResponseMessage> SendMinecraftProfileRequestAsync(
+        HttpRequestMessage request,
+        MinecraftAccountSession session,
+        CancellationToken cancellationToken)
+    {
+        request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", session.AccessToken);
+        using var timeout = CreateAuthTimeoutSource(cancellationToken);
+        var response = await httpClient.SendAsync(request, timeout.Token);
+        if (response.StatusCode == HttpStatusCode.Unauthorized &&
+            _sessionsByPlayerUuid.TryGetValue(session.PlayerUuid, out var cached) &&
+            string.Equals(cached.Session.AccessToken, session.AccessToken, StringComparison.Ordinal))
+        {
+            _sessionsByPlayerUuid.TryRemove(new KeyValuePair<string, CachedAccountSession>(session.PlayerUuid, cached));
+        }
+
+        return response;
+    }
+
+    private async Task<MinecraftAccountSession> UpdateSessionFromProfileAsync(
+        MinecraftAccountSession current,
+        MinecraftProfileResponse profile,
+        CancellationToken cancellationToken)
+    {
+        var activeSkin = profile.Skins?.FirstOrDefault(skin =>
+            string.Equals(skin.State, "ACTIVE", StringComparison.OrdinalIgnoreCase));
+        var skinTextureUrl = profile.Skins is not null
+            ? TryGetOfficialSkinTextureUrl(activeSkin?.Url)
+            : current.SkinTextureUrl;
+        var skinVariant = activeSkin?.Variant ?? current.SkinVariant;
+        var capes = ExtractCapes(profile);
+
+        var updated = new MinecraftAccountSession(
+            string.IsNullOrWhiteSpace(profile.Name) ? current.PlayerName : profile.Name,
+            string.IsNullOrWhiteSpace(profile.Id) ? current.PlayerUuid : profile.Id,
+            current.AccessToken,
+            current.ClientId,
+            current.UserType,
+            current.Xuid,
+            current.UserPropertiesJson,
+            current.IsDemoUser,
+            current.LegacySessionId,
+            skinTextureUrl,
+            skinVariant,
+            capes);
+
+        await _sessionLock.WaitAsync(cancellationToken);
+        try
+        {
+            if (_sessionsByPlayerUuid.TryGetValue(updated.PlayerUuid, out var existing) &&
+                string.Equals(existing.Session.AccessToken, current.AccessToken, StringComparison.Ordinal))
+            {
+                _sessionsByPlayerUuid[updated.PlayerUuid] = existing with { Session = updated };
+            }
+        }
+        finally
+        {
+            _sessionLock.Release();
+        }
+
+        if (skinTextureUrl is not null)
+        {
+            _skinTextureCache.TryRemove(skinTextureUrl, out _);
+        }
+
+        return updated;
+    }
+
+    private static IReadOnlyList<MinecraftCapeInfo> ExtractCapes(MinecraftProfileResponse profile)
+    {
+        if (profile.Capes is null || profile.Capes.Count == 0)
+        {
+            return Array.Empty<MinecraftCapeInfo>();
+        }
+
+        return profile.Capes
+            .Where(cape => !string.IsNullOrWhiteSpace(cape.Id))
+            .Select(cape => new MinecraftCapeInfo(
+                cape.Id!,
+                string.IsNullOrWhiteSpace(cape.Alias) ? cape.Id! : cape.Alias!,
+                TryGetOfficialSkinTextureUrl(cape.Url),
+                string.Equals(cape.State, "ACTIVE", StringComparison.OrdinalIgnoreCase)))
+            .ToArray();
+    }
+
+    private static void ValidateMinecraftSkinPng(byte[] bytes)
+    {
+        if (bytes.Length < 24 || bytes.Length > 1024 * 1024)
+        {
+            throw new InvalidDataException("皮肤 PNG 文件大小无效（不能超过 1 MB）。");
+        }
+
+        ReadOnlySpan<byte> pngHeader = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+        if (!bytes.AsSpan(0, 8).SequenceEqual(pngHeader))
+        {
+            throw new InvalidDataException("所选文件不是有效的 PNG 图片。");
+        }
+
+        var width = System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(bytes.AsSpan(16, 4));
+        var height = System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(bytes.AsSpan(20, 4));
+        if (width != 64 || (height != 64 && height != 32))
+        {
+            throw new InvalidDataException($"Minecraft 官方皮肤要求尺寸为 64×64 或 64×32 像素（当前为 {width}×{height}）。");
+        }
     }
 
     private async Task<(string? TextureUrl, string? Variant)> TryGetSkinFromSessionProfileAsync(
@@ -579,8 +1392,9 @@ public sealed class MicrosoftMinecraftAccountService(
 
     private async Task<T> PostJsonAsync<T>(Uri endpoint, object body, string operation, CancellationToken cancellationToken)
     {
-        using var response = await httpClient.PostAsync(endpoint, JsonContent.Create(body, options: ApiJsonOptions), cancellationToken);
-        return await ReadJsonAsync<T>(response, operation, cancellationToken);
+        using var reqTimeout = CreateAuthTimeoutSource(cancellationToken);
+        using var response = await httpClient.PostAsync(endpoint, JsonContent.Create(body, options: ApiJsonOptions), reqTimeout.Token);
+        return await ReadJsonAsync<T>(response, operation, reqTimeout.Token);
     }
 
     private static async Task<T> ReadJsonAsync<T>(
@@ -598,7 +1412,13 @@ public sealed class MicrosoftMinecraftAccountService(
                 throw new MinecraftClientIdNotAuthorizedException();
             }
 
-            var detail = apiError?.ErrorMessage ?? apiError?.Message;
+            if (operation.Contains("XSTS", StringComparison.OrdinalIgnoreCase) &&
+                TryTranslateXstsError(content) is { } xstsFriendlyMessage)
+            {
+                throw new InvalidOperationException(xstsFriendlyMessage);
+            }
+
+            var detail = SanitizeErrorDetail(apiError?.ErrorMessage ?? apiError?.Message);
             throw new InvalidOperationException(string.IsNullOrWhiteSpace(detail)
                 ? $"{operation} failed with HTTP {(int)response.StatusCode}."
                 : $"{operation} failed: {detail}");
@@ -606,6 +1426,64 @@ public sealed class MicrosoftMinecraftAccountService(
 
         return JsonSerializer.Deserialize<T>(content, ApiJsonOptions)
             ?? throw new InvalidDataException($"{operation} returned an empty response.");
+    }
+
+    private static string? TryTranslateXstsError(string content)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(content);
+            if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                doc.RootElement.TryGetProperty("XErr", out var xerrEl) &&
+                xerrEl.TryGetInt64(out var xerr))
+            {
+                return xerr switch
+                {
+                    2148916233 => "此 Microsoft 账户尚未创建 Xbox 档案。请先登录 xbox.com 创建 Xbox 玩家档案后再重试。",
+                    2148916235 => "当前账户所在地区暂不支持 Xbox Live 服务。",
+                    2148916236 or 2148916237 => "此 Microsoft 账户需要在 Xbox 官网完成成人年龄验证后才能登录。",
+                    2148916238 => "此账户为未成年人账户，需要由家长将其加入 Microsoft 家庭组并允许 Xbox/Minecraft 访问。",
+                    _ => null
+                };
+            }
+        }
+        catch
+        {
+        }
+
+        return null;
+    }
+
+    private static async Task<string> FormatSanitizedApiErrorAsync(
+        HttpResponseMessage response,
+        string operation,
+        CancellationToken cancellationToken)
+    {
+        var statusCode = (int)response.StatusCode;
+        try
+        {
+            var content = await response.Content.ReadAsStringAsync(cancellationToken);
+            var apiError = TryDeserialize<ApiErrorResponse>(content);
+            var detail = SanitizeErrorDetail(apiError?.ErrorMessage ?? apiError?.Message);
+            return string.IsNullOrWhiteSpace(detail)
+                ? $"{operation}失败（HTTP {statusCode}）。"
+                : $"{operation}失败（HTTP {statusCode}）：{detail}";
+        }
+        catch
+        {
+            return $"{operation}失败（HTTP {statusCode}）。";
+        }
+    }
+
+    private static string? SanitizeErrorDetail(string? rawDetail)
+    {
+        if (string.IsNullOrWhiteSpace(rawDetail))
+        {
+            return null;
+        }
+
+        var redacted = SensitiveDataRedactor.Redact(rawDetail).Trim();
+        return redacted.Length > 240 ? redacted[..240] + "…" : redacted;
     }
 
     private static async Task<OAuthErrorResponse> ReadOAuthErrorAsync(HttpResponseMessage response, CancellationToken cancellationToken)
@@ -616,9 +1494,21 @@ public sealed class MicrosoftMinecraftAccountService(
 
     private async Task<SavedMicrosoftCredentialStore> ReadCredentialStoreAsync(CancellationToken cancellationToken)
     {
-        var value = await credentialStore.ReadAsync(cancellationToken);
+        string? value;
+        try
+        {
+            value = await credentialStore.ReadAsync(cancellationToken);
+        }
+        catch (System.Security.Cryptography.CryptographicException)
+        {
+            // Data directory moved across machines/Windows profiles: clear unreadable DPAPI blob so user can re-sign in cleanly.
+            try { await ClearCredentialStoreAsync(cancellationToken); } catch { }
+            return new SavedMicrosoftCredentialStore();
+        }
+
         if (string.IsNullOrWhiteSpace(value))
         {
+            _cachedAccountsSnapshot = [];
             return new SavedMicrosoftCredentialStore();
         }
 
@@ -628,25 +1518,55 @@ public sealed class MicrosoftMinecraftAccountService(
             if (document.RootElement.ValueKind == JsonValueKind.Object &&
                 document.RootElement.TryGetProperty("accounts", out _))
             {
-                return JsonSerializer.Deserialize<SavedMicrosoftCredentialStore>(value, ApiJsonOptions)
-                    ?? throw new InvalidDataException("Saved Microsoft account data is empty.");
+                var parsed = JsonSerializer.Deserialize<SavedMicrosoftCredentialStore>(value, ApiJsonOptions)
+                    ?? new SavedMicrosoftCredentialStore();
+                _cachedAccountsSnapshot = ToAccountInfoList(parsed);
+                return parsed;
             }
         }
-        catch (JsonException exception)
+        catch (JsonException)
         {
-            throw new InvalidDataException("Saved Microsoft account data could not be read.", exception);
+            try { await ClearCredentialStoreAsync(cancellationToken); } catch { }
+            return new SavedMicrosoftCredentialStore();
         }
 
-        var legacyCredential = TryDeserialize<SavedMicrosoftCredential>(value)
-            ?? throw new InvalidDataException("Saved Microsoft account data has an unsupported format.");
+        var legacyCredential = TryDeserialize<SavedMicrosoftCredential>(value);
+        if (legacyCredential is null)
+        {
+            try { await ClearCredentialStoreAsync(cancellationToken); } catch { }
+            return new SavedMicrosoftCredentialStore();
+        }
+
         var migrated = new SavedMicrosoftCredentialStore();
         migrated.Accounts.Add(legacyCredential);
         migrated.ActivePlayerUuid = legacyCredential.PlayerUuid;
+        _cachedAccountsSnapshot = ToAccountInfoList(migrated);
         return migrated;
     }
 
-    private Task SaveCredentialStoreAsync(SavedMicrosoftCredentialStore state, CancellationToken cancellationToken) =>
-        credentialStore.WriteAsync(JsonSerializer.Serialize(state, ApiJsonOptions), cancellationToken);
+    private async Task SaveCredentialStoreAsync(SavedMicrosoftCredentialStore state, CancellationToken cancellationToken)
+    {
+        await credentialStore.WriteAsync(JsonSerializer.Serialize(state, ApiJsonOptions), cancellationToken);
+        _cachedAccountsSnapshot = ToAccountInfoList(state);
+    }
+
+    private async Task ClearCredentialStoreAsync(CancellationToken cancellationToken)
+    {
+        await credentialStore.ClearAsync(cancellationToken);
+        _cachedAccountsSnapshot = [];
+    }
+
+    private static IReadOnlyList<MinecraftAccountInfo> ToAccountInfoList(SavedMicrosoftCredentialStore state)
+    {
+        var activeCredential = FindActiveCredential(state);
+        return state.Accounts
+            .Select(account => new MinecraftAccountInfo(
+                string.IsNullOrWhiteSpace(account.PlayerName) ? "待验证的账户" : account.PlayerName,
+                account.PlayerUuid ?? string.Empty,
+                ReferenceEquals(account, activeCredential),
+                string.IsNullOrWhiteSpace(account.PlayerUuid) || string.IsNullOrWhiteSpace(account.PlayerName)))
+            .ToArray();
+    }
 
     private static SavedMicrosoftCredential? FindActiveCredential(SavedMicrosoftCredentialStore state)
     {
@@ -667,8 +1587,17 @@ public sealed class MicrosoftMinecraftAccountService(
         string refreshToken,
         MinecraftAccountSession session)
     {
-        state.Accounts.RemoveAll(account => string.Equals(account.PlayerUuid, session.PlayerUuid, StringComparison.OrdinalIgnoreCase));
-        state.Accounts.Add(new SavedMicrosoftCredential(clientId, refreshToken, session.PlayerUuid, session.PlayerName));
+        var updated = new SavedMicrosoftCredential(clientId, refreshToken, session.PlayerUuid, session.PlayerName);
+        var existingIndex = state.Accounts.FindIndex(account =>
+            string.Equals(account.PlayerUuid, session.PlayerUuid, StringComparison.OrdinalIgnoreCase));
+        if (existingIndex >= 0)
+        {
+            state.Accounts[existingIndex] = updated;
+        }
+        else
+        {
+            state.Accounts.Add(updated);
+        }
     }
 
     private static T? TryDeserialize<T>(string content)
@@ -761,15 +1690,26 @@ public sealed class MicrosoftMinecraftAccountService(
     private sealed record MinecraftProfileResponse(
         [property: JsonPropertyName("id")] string? Id,
         [property: JsonPropertyName("name")] string? Name,
-        [property: JsonPropertyName("skins")] IReadOnlyList<MinecraftProfileSkin>? Skins);
+        [property: JsonPropertyName("skins")] IReadOnlyList<MinecraftProfileSkin>? Skins,
+        [property: JsonPropertyName("capes")] IReadOnlyList<MinecraftProfileCape>? Capes = null);
 
     private sealed record MinecraftProfileSkin(
         [property: JsonPropertyName("state")] string? State,
         [property: JsonPropertyName("url")] string? Url,
         [property: JsonPropertyName("variant")] string? Variant);
 
+    private sealed record MinecraftProfileCape(
+        [property: JsonPropertyName("id")] string? Id,
+        [property: JsonPropertyName("state")] string? State,
+        [property: JsonPropertyName("url")] string? Url,
+        [property: JsonPropertyName("alias")] string? Alias);
+
     private sealed record MojangSessionProfileResponse(
         [property: JsonPropertyName("properties")] IReadOnlyList<MojangProfileProperty>? Properties);
+
+    private sealed record MojangUsernameLookupResponse(
+        [property: JsonPropertyName("id")] string? Id,
+        [property: JsonPropertyName("name")] string? Name);
 
     private sealed record MojangProfileProperty(
         [property: JsonPropertyName("name")] string? Name,

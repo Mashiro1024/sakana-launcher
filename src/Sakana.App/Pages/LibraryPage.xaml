@@ -8,37 +8,58 @@
         <ResourceDictionary>
             <ResourceDictionary.ThemeDictionaries>
                 <ResourceDictionary x:Key="Light">
-                    <SolidColorBrush x:Key="SplitButtonBackground" Color="#FF465BDC" />
-                    <SolidColorBrush x:Key="SplitButtonBackgroundPointerOver" Color="#FF3B4FC7" />
-                    <SolidColorBrush x:Key="SplitButtonBackgroundPressed" Color="#FF3144B2" />
-                    <SolidColorBrush x:Key="SplitButtonForeground" Color="#FFFFFFFF" />
-                    <SolidColorBrush x:Key="SplitButtonForegroundPointerOver" Color="#FFFFFFFF" />
-                    <SolidColorBrush x:Key="SplitButtonForegroundPressed" Color="#E6FFFFFF" />
-                    <SolidColorBrush x:Key="SplitButtonBorderBrush" Color="#FF465BDC" />
-                    <SolidColorBrush x:Key="SplitButtonBorderBrushPointerOver" Color="#FF3B4FC7" />
-                    <SolidColorBrush x:Key="SplitButtonBorderBrushPressed" Color="#FF3144B2" />
+                    <StaticResource x:Key="SplitButtonBackground" ResourceKey="AccentFillColorDefaultBrush" />
+                    <StaticResource x:Key="SplitButtonBackgroundPointerOver" ResourceKey="AccentFillColorSecondaryBrush" />
+                    <StaticResource x:Key="SplitButtonBackgroundPressed" ResourceKey="AccentFillColorTertiaryBrush" />
+                    <StaticResource x:Key="SplitButtonBackgroundDisabled" ResourceKey="AccentFillColorDisabledBrush" />
+                    <StaticResource x:Key="SplitButtonForeground" ResourceKey="TextOnAccentFillColorPrimaryBrush" />
+                    <StaticResource x:Key="SplitButtonForegroundPointerOver" ResourceKey="TextOnAccentFillColorPrimaryBrush" />
+                    <StaticResource x:Key="SplitButtonForegroundPressed" ResourceKey="TextOnAccentFillColorSecondaryBrush" />
+                    <StaticResource x:Key="SplitButtonForegroundDisabled" ResourceKey="TextOnAccentFillColorDisabledBrush" />
+                    <StaticResource x:Key="SplitButtonForegroundSecondary" ResourceKey="TextOnAccentFillColorPrimaryBrush" />
+                    <StaticResource x:Key="SplitButtonForegroundSecondaryPointerOver" ResourceKey="TextOnAccentFillColorPrimaryBrush" />
+                    <StaticResource x:Key="SplitButtonForegroundSecondaryPressed" ResourceKey="TextOnAccentFillColorSecondaryBrush" />
+                    <StaticResource x:Key="SplitButtonForegroundSecondaryDisabled" ResourceKey="TextOnAccentFillColorDisabledBrush" />
+                    <StaticResource x:Key="SplitButtonBorderBrush" ResourceKey="AccentControlElevationBorderBrush" />
+                    <StaticResource x:Key="SplitButtonBorderBrushPointerOver" ResourceKey="AccentControlElevationBorderBrush" />
+                    <StaticResource x:Key="SplitButtonBorderBrushPressed" ResourceKey="AccentControlElevationBorderBrush" />
+                    <StaticResource x:Key="SplitButtonBorderBrushDisabled" ResourceKey="AccentControlElevationBorderBrush" />
                 </ResourceDictionary>
                 <ResourceDictionary x:Key="Dark">
-                    <SolidColorBrush x:Key="SplitButtonBackground" Color="#FF5468E8" />
-                    <SolidColorBrush x:Key="SplitButtonBackgroundPointerOver" Color="#FF6679F2" />
-                    <SolidColorBrush x:Key="SplitButtonBackgroundPressed" Color="#FF4559D4" />
-                    <SolidColorBrush x:Key="SplitButtonForeground" Color="#FFFFFFFF" />
-                    <SolidColorBrush x:Key="SplitButtonForegroundPointerOver" Color="#FFFFFFFF" />
-                    <SolidColorBrush x:Key="SplitButtonForegroundPressed" Color="#E6FFFFFF" />
-                    <SolidColorBrush x:Key="SplitButtonBorderBrush" Color="#FF5468E8" />
-                    <SolidColorBrush x:Key="SplitButtonBorderBrushPointerOver" Color="#FF6679F2" />
-                    <SolidColorBrush x:Key="SplitButtonBorderBrushPressed" Color="#FF4559D4" />
+                    <StaticResource x:Key="SplitButtonBackground" ResourceKey="AccentFillColorDefaultBrush" />
+                    <StaticResource x:Key="SplitButtonBackgroundPointerOver" ResourceKey="AccentFillColorSecondaryBrush" />
+                    <StaticResource x:Key="SplitButtonBackgroundPressed" ResourceKey="AccentFillColorTertiaryBrush" />
+                    <StaticResource x:Key="SplitButtonBackgroundDisabled" ResourceKey="AccentFillColorDisabledBrush" />
+                    <StaticResource x:Key="SplitButtonForeground" ResourceKey="TextOnAccentFillColorPrimaryBrush" />
+                    <StaticResource x:Key="SplitButtonForegroundPointerOver" ResourceKey="TextOnAccentFillColorPrimaryBrush" />
+                    <StaticResource x:Key="SplitButtonForegroundPressed" ResourceKey="TextOnAccentFillColorSecondaryBrush" />
+                    <StaticResource x:Key="SplitButtonForegroundDisabled" ResourceKey="TextOnAccentFillColorDisabledBrush" />
+                    <StaticResource x:Key="SplitButtonForegroundSecondary" ResourceKey="TextOnAccentFillColorPrimaryBrush" />
+                    <StaticResource x:Key="SplitButtonForegroundSecondaryPointerOver" ResourceKey="TextOnAccentFillColorPrimaryBrush" />
+                    <StaticResource x:Key="SplitButtonForegroundSecondaryPressed" ResourceKey="TextOnAccentFillColorSecondaryBrush" />
+                    <StaticResource x:Key="SplitButtonForegroundSecondaryDisabled" ResourceKey="TextOnAccentFillColorDisabledBrush" />
+                    <StaticResource x:Key="SplitButtonBorderBrush" ResourceKey="AccentControlElevationBorderBrush" />
+                    <StaticResource x:Key="SplitButtonBorderBrushPointerOver" ResourceKey="AccentControlElevationBorderBrush" />
+                    <StaticResource x:Key="SplitButtonBorderBrushPressed" ResourceKey="AccentControlElevationBorderBrush" />
+                    <StaticResource x:Key="SplitButtonBorderBrushDisabled" ResourceKey="AccentControlElevationBorderBrush" />
                 </ResourceDictionary>
                 <ResourceDictionary x:Key="Default">
-                    <SolidColorBrush x:Key="SplitButtonBackground" Color="#FF5468E8" />
-                    <SolidColorBrush x:Key="SplitButtonBackgroundPointerOver" Color="#FF6679F2" />
-                    <SolidColorBrush x:Key="SplitButtonBackgroundPressed" Color="#FF4559D4" />
-                    <SolidColorBrush x:Key="SplitButtonForeground" Color="#FFFFFFFF" />
-                    <SolidColorBrush x:Key="SplitButtonForegroundPointerOver" Color="#FFFFFFFF" />
-                    <SolidColorBrush x:Key="SplitButtonForegroundPressed" Color="#E6FFFFFF" />
-                    <SolidColorBrush x:Key="SplitButtonBorderBrush" Color="#FF5468E8" />
-                    <SolidColorBrush x:Key="SplitButtonBorderBrushPointerOver" Color="#FF6679F2" />
-                    <SolidColorBrush x:Key="SplitButtonBorderBrushPressed" Color="#FF4559D4" />
+                    <StaticResource x:Key="SplitButtonBackground" ResourceKey="AccentFillColorDefaultBrush" />
+                    <StaticResource x:Key="SplitButtonBackgroundPointerOver" ResourceKey="AccentFillColorSecondaryBrush" />
+                    <StaticResource x:Key="SplitButtonBackgroundPressed" ResourceKey="AccentFillColorTertiaryBrush" />
+                    <StaticResource x:Key="SplitButtonBackgroundDisabled" ResourceKey="AccentFillColorDisabledBrush" />
+                    <StaticResource x:Key="SplitButtonForeground" ResourceKey="TextOnAccentFillColorPrimaryBrush" />
+                    <StaticResource x:Key="SplitButtonForegroundPointerOver" ResourceKey="TextOnAccentFillColorPrimaryBrush" />
+                    <StaticResource x:Key="SplitButtonForegroundPressed" ResourceKey="TextOnAccentFillColorSecondaryBrush" />
+                    <StaticResource x:Key="SplitButtonForegroundDisabled" ResourceKey="TextOnAccentFillColorDisabledBrush" />
+                    <StaticResource x:Key="SplitButtonForegroundSecondary" ResourceKey="TextOnAccentFillColorPrimaryBrush" />
+                    <StaticResource x:Key="SplitButtonForegroundSecondaryPointerOver" ResourceKey="TextOnAccentFillColorPrimaryBrush" />
+                    <StaticResource x:Key="SplitButtonForegroundSecondaryPressed" ResourceKey="TextOnAccentFillColorSecondaryBrush" />
+                    <StaticResource x:Key="SplitButtonForegroundSecondaryDisabled" ResourceKey="TextOnAccentFillColorDisabledBrush" />
+                    <StaticResource x:Key="SplitButtonBorderBrush" ResourceKey="AccentControlElevationBorderBrush" />
+                    <StaticResource x:Key="SplitButtonBorderBrushPointerOver" ResourceKey="AccentControlElevationBorderBrush" />
+                    <StaticResource x:Key="SplitButtonBorderBrushPressed" ResourceKey="AccentControlElevationBorderBrush" />
+                    <StaticResource x:Key="SplitButtonBorderBrushDisabled" ResourceKey="AccentControlElevationBorderBrush" />
                 </ResourceDictionary>
             </ResourceDictionary.ThemeDictionaries>
 
@@ -47,7 +68,7 @@
                 Orientation="Horizontal"
                 ItemsStretch="Fill"
                 MinItemWidth="300"
-                MinItemHeight="224"
+                MinItemHeight="184"
                 MinColumnSpacing="14"
                 MinRowSpacing="14" />
 
@@ -58,13 +79,18 @@
 
         <DataTemplate x:Key="GridInstanceTemplate" x:DataType="vm:InstanceCardViewModel">
             <Border
-                Padding="16,14"
+                Padding="14,12"
                 CornerRadius="12"
                 Background="{ThemeResource SakanaSurfaceBrush}"
                 BorderBrush="{ThemeResource SakanaStrokeBrush}"
                 BorderThickness="1"
-                VerticalAlignment="Stretch">
-                <Grid RowSpacing="10">
+                VerticalAlignment="Stretch"
+                Tag="{x:Bind Id}"
+                DoubleTapped="InstanceCard_DoubleTapped"
+                RightTapped="InstanceCard_RightTapped"
+                PointerEntered="InstanceCard_PointerEntered"
+                PointerExited="InstanceCard_PointerExited">
+                <Grid RowSpacing="8">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" />
@@ -121,9 +147,9 @@
                                 HorizontalAlignment="Right"
                                 VerticalAlignment="Bottom"
                                 Margin="0,0,-4,-4"
-                                ToolTipService.ToolTip="{x:Bind LoaderDisplayName}">
+                                ToolTipService.ToolTip="{x:Bind LoaderDisplayName, Mode=OneWay}">
                                 <TextBlock
-                                    Text="{x:Bind LoaderBadgeText}"
+                                    Text="{x:Bind LoaderBadgeText, Mode=OneWay}"
                                     FontSize="10"
                                     FontWeight="Bold"
                                     HorizontalAlignment="Center"
@@ -141,11 +167,11 @@
                                 TextTrimming="CharacterEllipsis"
                                 ToolTipService.ToolTip="{x:Bind Name, Mode=OneWay}" />
                             <TextBlock
-                                Text="{x:Bind VersionLabel}"
+                                Text="{x:Bind VersionLabel, Mode=OneWay}"
                                 FontSize="12"
                                 Foreground="{ThemeResource SakanaMutedBrush}"
                                 TextTrimming="CharacterEllipsis"
-                                ToolTipService.ToolTip="{x:Bind VersionLabel}" />
+                                ToolTipService.ToolTip="{x:Bind VersionLabel, Mode=OneWay}" />
                         </StackPanel>
 
                         <Button
@@ -224,6 +250,15 @@
                                 <TextBlock Text="{x:Bind CompactMemoryLabel, Mode=OneWay}" FontSize="12" Foreground="{ThemeResource SakanaMutedBrush}" />
                             </Border>
 
+                            <!-- Playtime Chip -->
+                            <Border
+                                Padding="8,3"
+                                CornerRadius="99"
+                                Background="{ThemeResource SakanaNeutralBadgeBrush}"
+                                Visibility="{x:Bind PlaytimeBadgeVisibility, Mode=OneWay}">
+                                <TextBlock Text="{x:Bind PlaytimeBadgeText, Mode=OneWay}" FontSize="12" Foreground="{ThemeResource SakanaMutedBrush}" />
+                            </Border>
+
                             <!-- Quick Play Chip -->
                             <Border
                                 Padding="8,3"
@@ -280,8 +315,8 @@
                                     Tag="{x:Bind Id}"
                                     Click="LaunchSettings_Click"
                                     Visibility="{x:Bind LaunchSettingsVisibility, Mode=OneWay}"
-                                    ToolTipService.ToolTip="启动与内存设置"
-                                    AutomationProperties.Name="启动与内存设置">
+                                    ToolTipService.ToolTip="实例设置"
+                                    AutomationProperties.Name="实例设置">
                                     <FontIcon Glyph="&#xE713;" FontSize="14" Foreground="{ThemeResource SakanaMutedBrush}" />
                                 </Button>
                                 <Button
@@ -296,7 +331,7 @@
                                     IsEnabled="{x:Bind ManageModsActionEnabled, Mode=OneWay}"
                                     ToolTipService.ToolTip="管理模组"
                                     AutomationProperties.Name="管理模组">
-                                    <FontIcon Glyph="&#xEA86;" FontSize="14" Foreground="{ThemeResource SakanaMutedBrush}" />
+                                    <FontIcon Glyph="&#xE7B8;" FontSize="14" Foreground="{ThemeResource SakanaMutedBrush}" />
                                 </Button>
                                 <Button
                                     Width="32"
@@ -314,11 +349,10 @@
 
                             <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right" VerticalAlignment="Center">
                                 <SplitButton
-                                    Style="{ThemeResource SakanaAccentSplitButtonStyle}"
+                                    Style="{StaticResource SakanaAccentSplitButtonStyle}"
                                     Tag="{x:Bind Id}"
                                     Click="LaunchSplitButton_Click"
-                                    Visibility="{x:Bind LaunchActionVisibility, Mode=OneWay}"
-                                    IsEnabled="{x:Bind LaunchActionEnabled, Mode=OneWay}">
+                                    Visibility="{x:Bind LaunchActionVisibility, Mode=OneWay}">
                                     <StackPanel Orientation="Horizontal" Spacing="6">
                                         <FontIcon Glyph="&#xE768;" FontSize="12" />
                                         <TextBlock Text="启动" />
@@ -327,6 +361,11 @@
                                         <MenuFlyout Placement="BottomEdgeAlignedRight" Opening="QuickLaunchFlyout_Opening" />
                                     </SplitButton.Flyout>
                                 </SplitButton>
+
+                                <Button
+                                    Content="启动中…"
+                                    IsEnabled="False"
+                                    Visibility="{x:Bind LaunchingActionVisibility, Mode=OneWay}" />
 
                                 <Button
                                     Content="安装"
@@ -359,7 +398,12 @@
                 CornerRadius="12"
                 Background="{ThemeResource SakanaSurfaceBrush}"
                 BorderBrush="{ThemeResource SakanaStrokeBrush}"
-                BorderThickness="1">
+                BorderThickness="1"
+                Tag="{x:Bind Id}"
+                DoubleTapped="InstanceCard_DoubleTapped"
+                RightTapped="InstanceCard_RightTapped"
+                PointerEntered="InstanceCard_PointerEntered"
+                PointerExited="InstanceCard_PointerExited">
                 <StackPanel Spacing="10">
                     <Grid ColumnSpacing="14">
                         <Grid.ColumnDefinitions>
@@ -409,7 +453,7 @@
                                 VerticalAlignment="Bottom"
                                 Margin="0,0,-4,-4">
                                 <TextBlock
-                                    Text="{x:Bind LoaderBadgeText}"
+                                    Text="{x:Bind LoaderBadgeText, Mode=OneWay}"
                                     FontSize="10"
                                     FontWeight="Bold"
                                     HorizontalAlignment="Center"
@@ -419,7 +463,11 @@
                         </Grid>
 
                         <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="4">
-                            <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Grid HorizontalAlignment="Left" ColumnSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
                                 <TextBlock
                                     Text="{x:Bind Name, Mode=OneWay}"
                                     FontSize="15"
@@ -427,37 +475,39 @@
                                     VerticalAlignment="Center"
                                     Foreground="{ThemeResource SakanaTextBrush}"
                                     TextTrimming="CharacterEllipsis" />
-                                <Border Padding="8,2" CornerRadius="99" Background="{ThemeResource SakanaSuccessSoftBrush}" Visibility="{x:Bind StateReadyVisibility, Mode=OneWay}">
-                                    <StackPanel Orientation="Horizontal" Spacing="5">
-                                        <Ellipse Width="6" Height="6" Fill="{ThemeResource SakanaSuccessBrush}" VerticalAlignment="Center" />
-                                        <TextBlock Text="{x:Bind StateBadgeText, Mode=OneWay}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource SakanaSuccessBrush}" />
-                                    </StackPanel>
-                                </Border>
-                                <Border Padding="8,2" CornerRadius="99" Background="{ThemeResource SakanaAccentSoftBrush}" Visibility="{x:Bind StateActiveVisibility, Mode=OneWay}">
-                                    <StackPanel Orientation="Horizontal" Spacing="5">
-                                        <Ellipse Width="6" Height="6" Fill="{ThemeResource SakanaAccentBrush}" VerticalAlignment="Center" />
-                                        <TextBlock Text="{x:Bind StateBadgeText, Mode=OneWay}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource SakanaAccentBrush}" />
-                                    </StackPanel>
-                                </Border>
-                                <Border Padding="8,2" CornerRadius="99" Background="{ThemeResource SakanaWarningSoftBrush}" Visibility="{x:Bind StateWarningVisibility, Mode=OneWay}">
-                                    <StackPanel Orientation="Horizontal" Spacing="5">
-                                        <Ellipse Width="6" Height="6" Fill="{ThemeResource SakanaWarningBrush}" VerticalAlignment="Center" />
-                                        <TextBlock Text="{x:Bind StateBadgeText, Mode=OneWay}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource SakanaWarningBrush}" />
-                                    </StackPanel>
-                                </Border>
-                                <Border Padding="8,2" CornerRadius="99" Background="{ThemeResource SakanaErrorSoftBrush}" Visibility="{x:Bind StateErrorVisibility, Mode=OneWay}">
-                                    <StackPanel Orientation="Horizontal" Spacing="5">
-                                        <Ellipse Width="6" Height="6" Fill="{ThemeResource SakanaErrorBrush}" VerticalAlignment="Center" />
-                                        <TextBlock Text="{x:Bind StateBadgeText, Mode=OneWay}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource SakanaErrorBrush}" />
-                                    </StackPanel>
-                                </Border>
-                                <Border Padding="8,2" CornerRadius="99" Background="{ThemeResource SakanaNeutralBadgeBrush}" Visibility="{x:Bind QuickPlayChipVisibility, Mode=OneWay}">
-                                    <TextBlock Text="支持直达" FontSize="12" Foreground="{ThemeResource SakanaMutedBrush}" />
-                                </Border>
-                            </StackPanel>
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                    <Border Padding="8,2" CornerRadius="99" Background="{ThemeResource SakanaSuccessSoftBrush}" Visibility="{x:Bind StateReadyVisibility, Mode=OneWay}">
+                                        <StackPanel Orientation="Horizontal" Spacing="5">
+                                            <Ellipse Width="6" Height="6" Fill="{ThemeResource SakanaSuccessBrush}" VerticalAlignment="Center" />
+                                            <TextBlock Text="{x:Bind StateBadgeText, Mode=OneWay}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource SakanaSuccessBrush}" />
+                                        </StackPanel>
+                                    </Border>
+                                    <Border Padding="8,2" CornerRadius="99" Background="{ThemeResource SakanaAccentSoftBrush}" Visibility="{x:Bind StateActiveVisibility, Mode=OneWay}">
+                                        <StackPanel Orientation="Horizontal" Spacing="5">
+                                            <Ellipse Width="6" Height="6" Fill="{ThemeResource SakanaAccentBrush}" VerticalAlignment="Center" />
+                                            <TextBlock Text="{x:Bind StateBadgeText, Mode=OneWay}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource SakanaAccentBrush}" />
+                                        </StackPanel>
+                                    </Border>
+                                    <Border Padding="8,2" CornerRadius="99" Background="{ThemeResource SakanaWarningSoftBrush}" Visibility="{x:Bind StateWarningVisibility, Mode=OneWay}">
+                                        <StackPanel Orientation="Horizontal" Spacing="5">
+                                            <Ellipse Width="6" Height="6" Fill="{ThemeResource SakanaWarningBrush}" VerticalAlignment="Center" />
+                                            <TextBlock Text="{x:Bind StateBadgeText, Mode=OneWay}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource SakanaWarningBrush}" />
+                                        </StackPanel>
+                                    </Border>
+                                    <Border Padding="8,2" CornerRadius="99" Background="{ThemeResource SakanaErrorSoftBrush}" Visibility="{x:Bind StateErrorVisibility, Mode=OneWay}">
+                                        <StackPanel Orientation="Horizontal" Spacing="5">
+                                            <Ellipse Width="6" Height="6" Fill="{ThemeResource SakanaErrorBrush}" VerticalAlignment="Center" />
+                                            <TextBlock Text="{x:Bind StateBadgeText, Mode=OneWay}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource SakanaErrorBrush}" />
+                                        </StackPanel>
+                                    </Border>
+                                    <Border Padding="8,2" CornerRadius="99" Background="{ThemeResource SakanaNeutralBadgeBrush}" Visibility="{x:Bind QuickPlayChipVisibility, Mode=OneWay}">
+                                        <TextBlock Text="支持直达" FontSize="12" Foreground="{ThemeResource SakanaMutedBrush}" />
+                                    </Border>
+                                </StackPanel>
+                            </Grid>
 
                             <StackPanel Orientation="Horizontal" Spacing="8">
-                                <TextBlock Text="{x:Bind VersionLabel}" FontSize="12" Foreground="{ThemeResource SakanaMutedBrush}" />
+                                <TextBlock Text="{x:Bind VersionLabel, Mode=OneWay}" FontSize="12" Foreground="{ThemeResource SakanaMutedBrush}" />
                                 <TextBlock Text="·" FontSize="12" Foreground="{ThemeResource SakanaMutedBrush}" />
                                 <TextBlock Text="{x:Bind MemoryLabel, Mode=OneWay}" FontSize="12" Foreground="{ThemeResource SakanaMutedBrush}" />
                                 <TextBlock Text="·" FontSize="12" Foreground="{ThemeResource SakanaMutedBrush}" Visibility="{x:Bind OrganizationVisibility, Mode=OneWay}" />
@@ -467,11 +517,10 @@
 
                         <StackPanel Grid.Column="2" VerticalAlignment="Center" Orientation="Horizontal" Spacing="8">
                             <SplitButton
-                                Style="{ThemeResource SakanaAccentSplitButtonStyle}"
+                                Style="{StaticResource SakanaAccentSplitButtonStyle}"
                                 Tag="{x:Bind Id}"
                                 Click="LaunchSplitButton_Click"
-                                Visibility="{x:Bind LaunchActionVisibility, Mode=OneWay}"
-                                IsEnabled="{x:Bind LaunchActionEnabled, Mode=OneWay}">
+                                Visibility="{x:Bind LaunchActionVisibility, Mode=OneWay}">
                                 <StackPanel Orientation="Horizontal" Spacing="6">
                                     <FontIcon Glyph="&#xE768;" FontSize="12" />
                                     <TextBlock Text="启动" />
@@ -480,6 +529,7 @@
                                     <MenuFlyout Placement="BottomEdgeAlignedRight" Opening="QuickLaunchFlyout_Opening" />
                                 </SplitButton.Flyout>
                             </SplitButton>
+                            <Button Content="启动中…" IsEnabled="False" Visibility="{x:Bind LaunchingActionVisibility, Mode=OneWay}" />
                             <Button Content="安装" Tag="{x:Bind Id}" Click="InstallProfile_Click" Visibility="{x:Bind InstallActionVisibility, Mode=OneWay}" Style="{ThemeResource AccentButtonStyle}" />
                             <Button Content="停止" Tag="{x:Bind Id}" Click="StopProfile_Click" Visibility="{x:Bind StopActionVisibility, Mode=OneWay}" />
                             <Button Content="取消" Tag="{x:Bind Id}" Click="CancelInstall_Click" Visibility="{x:Bind CancelActionVisibility, Mode=OneWay}" />
@@ -514,7 +564,11 @@
     </Page.Resources>
 
     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-        <Grid Padding="28,24,28,32">
+        <Grid Padding="28,24,28,32" AllowDrop="True" DragOver="LibraryRoot_DragOver" Drop="LibraryRoot_Drop">
+            <Grid.KeyboardAccelerators>
+                <KeyboardAccelerator Key="F" Modifiers="Control" Invoked="FocusSearchAccelerator_Invoked" />
+                <KeyboardAccelerator Key="N" Modifiers="Control" Invoked="NewInstanceAccelerator_Invoked" />
+            </Grid.KeyboardAccelerators>
             <VisualStateManager.VisualStateGroups>
                 <VisualStateGroup>
                     <VisualState x:Name="WideState">
@@ -552,9 +606,9 @@
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
 
-                    <StackPanel Spacing="4">
-                        <TextBlock Text="你的游戏空间" FontSize="28" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
-                        <TextBlock Text="每个实例都有独立的版本、模组目录和运行时配置。" FontSize="14" Foreground="{ThemeResource SakanaMutedBrush}" />
+                    <StackPanel Spacing="2">
+                        <TextBlock Text="实例库" FontSize="26" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
+                        <TextBlock Text="双击或点击设置图标进入实例详情。" FontSize="13" Foreground="{ThemeResource SakanaMutedBrush}" />
                     </StackPanel>
 
                     <StackPanel
@@ -565,7 +619,15 @@
                         HorizontalAlignment="Right"
                         VerticalAlignment="Center">
                         <Button Content="在线浏览整合包" Click="BrowseModrinthPacks_Click" Padding="13,8" />
-                        <Button Content="导入整合包" Click="ImportModpack_Click" Padding="13,8" />
+                        <DropDownButton Content="导入" Padding="13,8" ToolTipService.ToolTip="自动识别导入本地整合包、实例备份或 .minecraft / PCL2 / HMCL 目录">
+                            <DropDownButton.Flyout>
+                                <MenuFlyout Placement="BottomEdgeAlignedRight">
+                                    <MenuFlyoutItem Text="本地整合包或备份 (.zip / .mrpack / .sakanapack)" Click="ImportModpack_Click" />
+                                    <MenuFlyoutSeparator />
+                                    <MenuFlyoutItem Text="从 .minecraft / PCL2 / HMCL 目录导入…" Click="ImportExternalMinecraft_Click" />
+                                </MenuFlyout>
+                            </DropDownButton.Flyout>
+                        </DropDownButton>
                         <Button Content="＋  新建实例" Click="CreateProfile_Click" Padding="15,8" Style="{ThemeResource AccentButtonStyle}" FontWeight="SemiBold" />
                     </StackPanel>
                 </Grid>
@@ -573,14 +635,15 @@
                 <!-- InfoBars -->
                 <InfoBar
                     x:Name="PreviewInfoBar"
-                    IsOpen="True"
+                    IsOpen="False"
+                    Visibility="{x:Bind PreviewInfoBar.IsOpen, Mode=OneWay}"
                     IsClosable="True"
                     CloseButtonClick="PreviewInfoBar_CloseButtonClick"
                     Severity="Informational"
                     Title="实例安装器"
-                    Message="可创建原版、Fabric、Quilt、Forge 或 NeoForge 实例，也可导入 Modrinth .mrpack / CurseForge 整合包；安装时会校验游戏文件并准备匹配的 Java 运行时。" />
-                <InfoBar x:Name="RepairInfoBar" IsOpen="False" Severity="Success" IsClosable="True" />
-                <InfoBar x:Name="ErrorInfoBar" IsOpen="False" Severity="Error" Title="操作失败" />
+                    Message="可创建原版、Fabric、Quilt、Forge 或 NeoForge 实例，也可自动识别导入 Modrinth .mrpack、CurseForge / Prism / MultiMC / 普通整合包 .zip 与 Sakana 备份；支持直接将整合包或 .jar 模组拖放到此窗口。" />
+                <InfoBar x:Name="RepairInfoBar" IsOpen="False" Visibility="{x:Bind RepairInfoBar.IsOpen, Mode=OneWay}" Severity="Success" IsClosable="True" />
+                <InfoBar x:Name="ErrorInfoBar" IsOpen="False" Visibility="{x:Bind ErrorInfoBar.IsOpen, Mode=OneWay}" Severity="Error" Title="操作失败" />
 
                 <!-- Streamlined Single-Row Toolbar -->
                 <Grid x:Name="OrganizationToolbar" ColumnSpacing="12" Visibility="Collapsed">
@@ -673,13 +736,15 @@
 
                                         <ComboBox x:Name="SavedLibraryViewComboBox" Header="已保存的视图" HorizontalAlignment="Stretch" SelectionChanged="SavedLibraryView_SelectionChanged" />
 
-                                        <Grid ColumnSpacing="8">
+                                        <Grid ColumnSpacing="6">
                                             <Grid.ColumnDefinitions>
                                                 <ColumnDefinition Width="*" />
                                                 <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="Auto" />
                                             </Grid.ColumnDefinitions>
-                                            <Button Content="保存当前视图…" Click="SaveCurrentLibraryView_Click" HorizontalAlignment="Stretch" />
-                                            <Button Grid.Column="1" Content="删除" Click="DeleteSavedLibraryView_Click" />
+                                            <Button Content="保存当前…" Click="SaveCurrentLibraryView_Click" HorizontalAlignment="Stretch" />
+                                            <Button Grid.Column="1" Content="重命名" Click="RenameSavedLibraryView_Click" />
+                                            <Button Grid.Column="2" Content="删除" Click="DeleteSavedLibraryView_Click" />
                                         </Grid>
                                     </StackPanel>
                                 </Flyout>

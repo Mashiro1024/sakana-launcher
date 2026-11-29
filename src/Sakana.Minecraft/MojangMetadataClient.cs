@@ -29,11 +29,21 @@ public sealed class MojangMetadataClient : IMinecraftVersionCatalog
         Directory.CreateDirectory(Path.Combine(_cacheDirectory, "versions"));
     }
 
-    public async Task<IReadOnlyList<MinecraftGameVersion>> GetReleaseVersionsAsync(CancellationToken cancellationToken = default)
+    public Task<IReadOnlyList<MinecraftGameVersion>> GetReleaseVersionsAsync(CancellationToken cancellationToken = default) =>
+        GetVersionsAsync(includeSnapshots: false, includeHistorical: false, cancellationToken);
+
+    public async Task<IReadOnlyList<MinecraftGameVersion>> GetVersionsAsync(
+        bool includeSnapshots = false,
+        bool includeHistorical = false,
+        CancellationToken cancellationToken = default)
     {
         var manifest = await GetManifestAsync(cancellationToken);
         return manifest.Versions
-            .Where(version => string.Equals(version.Type, "release", StringComparison.OrdinalIgnoreCase))
+            .Where(version =>
+                string.Equals(version.Type, "release", StringComparison.OrdinalIgnoreCase) ||
+                (includeSnapshots && string.Equals(version.Type, "snapshot", StringComparison.OrdinalIgnoreCase)) ||
+                (includeHistorical && (string.Equals(version.Type, "old_beta", StringComparison.OrdinalIgnoreCase) ||
+                                       string.Equals(version.Type, "old_alpha", StringComparison.OrdinalIgnoreCase))))
             .Select(version => new MinecraftGameVersion(
                 version.Id,
                 version.Type,

@@ -6,6 +6,12 @@ public interface ILocalModService
 {
     Task<IReadOnlyList<MinecraftModFile>> ListAsync(string instanceDirectoryName, CancellationToken cancellationToken = default);
 
+    Task<IReadOnlyList<MinecraftModFile>> ListAsync(
+        string instanceDirectoryName,
+        MinecraftLoaderType? preferredLoaderType,
+        CancellationToken cancellationToken = default) =>
+        ListAsync(instanceDirectoryName, cancellationToken);
+
     Task<LocalModImportResult> ImportAsync(
         string instanceDirectoryName,
         IReadOnlyCollection<string> sourcePaths,

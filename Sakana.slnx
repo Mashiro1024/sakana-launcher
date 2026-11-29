@@ -6,4 +6,7 @@
     <Project Path="src/Sakana.Infrastructure/Sakana.Infrastructure.csproj" />
     <Project Path="src/Sakana.Minecraft/Sakana.Minecraft.csproj" />
   </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Sakana.Tests/Sakana.Tests.csproj" />
+  </Folder>
 </Solution>

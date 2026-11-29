@@ -9,6 +9,7 @@ using System.Runtime.InteropServices;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Microsoft.Windows.Storage.Pickers;
 
@@ -16,10 +17,12 @@ namespace Sakana.App.Pages;
 
 public sealed partial class LibraryPage : Page
 {
+    private readonly DispatcherQueueTimer _runningElapsedTimer;
     private bool _updatingLibraryFilters;
     private IReadOnlyList<LibraryViewPreset> _savedLibraryViews = [];
     private UiPreferences _uiPreferences = new();
     private bool _isGridView = true;
+    private string? _pendingNavigationAction;
 
     public LibraryPage() : this(App.CurrentApp.LauncherService, App.CurrentApp.MinecraftAccountService)
     {
@@ -27,29 +30,64 @@ public sealed partial class LibraryPage : Page
 
     public LibraryPage(ILauncherService launcherService, IMinecraftAccountService accountService)
     {
-        ViewModel = new LibraryViewModel(launcherService, accountService, DispatcherQueue.GetForCurrentThread());
+        var dispatcher = DispatcherQueue.GetForCurrentThread();
+        ViewModel = new LibraryViewModel(launcherService, accountService, dispatcher);
+        _runningElapsedTimer = dispatcher.CreateTimer();
+        _runningElapsedTimer.Interval = TimeSpan.FromSeconds(1);
+        _runningElapsedTimer.IsRepeating = true;
+        _runningElapsedTimer.Tick += (_, _) =>
+        {
+            foreach (var card in ViewModel.Profiles)
+            {
+                if (card.IsRunning) card.RefreshElapsed();
+            }
+        };
         InitializeComponent();
         Loaded += Page_Loaded;
         Unloaded += Page_Unloaded;
     }
 
+    protected override void OnNavigatedTo(Microsoft.UI.Xaml.Navigation.NavigationEventArgs e)
+    {
+        base.OnNavigatedTo(e);
+        if (e.Parameter is string action && !string.IsNullOrWhiteSpace(action))
+        {
+            _pendingNavigationAction = action;
+        }
+    }
+
     public LibraryViewModel ViewModel { get; }
+
+    private bool _isUnloaded;
 
     private async void Page_Loaded(object sender, RoutedEventArgs e)
     {
+        _isUnloaded = false;
+        AppLanguageService.AttachDynamicContainer(ProfileItems);
         _uiPreferences = UiPreferencesStore.Load(ViewModel.DataDirectory);
         _isGridView = !string.Equals(_uiPreferences.LibraryViewMode, "list", StringComparison.OrdinalIgnoreCase);
-        PreviewInfoBar.IsOpen = !_uiPreferences.LibraryGuideDismissed;
-        ShowGuideButton.Visibility = _uiPreferences.LibraryGuideDismissed ? Visibility.Visible : Visibility.Collapsed;
         ApplyViewMode();
 
         try
         {
             await ViewModel.RefreshAsync();
+            if (_isUnloaded) return;
+            var showGuideByDefault = !ViewModel.HasProfiles && !_uiPreferences.LibraryGuideDismissed;
+            PreviewInfoBar.IsOpen = showGuideByDefault;
+            ShowGuideButton.Visibility = showGuideByDefault ? Visibility.Collapsed : Visibility.Visible;
             RefreshGroupFilterOptions();
             await RefreshSavedLibraryViewsAsync();
+            if (_isUnloaded) return;
             ApplyLibraryFilter();
             UpdateLibraryListVisibility();
+            AppLanguageService.ApplyToElementTree(this);
+            _runningElapsedTimer.Start();
+
+            if (string.Equals(_pendingNavigationAction, "import", StringComparison.OrdinalIgnoreCase))
+            {
+                _pendingNavigationAction = null;
+                await ImportModpackArchiveAsync();
+            }
         }
         catch (Exception exception)
         {
@@ -60,7 +98,52 @@ public sealed partial class LibraryPage : Page
 
     private void Page_Unloaded(object sender, RoutedEventArgs e)
     {
+        _isUnloaded = true;
+        _runningElapsedTimer.Stop();
         ViewModel.Dispose();
+    }
+
+    private void OpenInstanceDetail_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: Guid profileId } &&
+            ViewModel.Profiles.FirstOrDefault(item => item.Id == profileId)?.IsTransientImport != true)
+        {
+            App.CurrentApp.RequestNavigation("instance-detail", new InstanceDetailNavArgs(profileId, "overview"));
+        }
+    }
+
+    private void InstanceCard_DoubleTapped(object sender, Microsoft.UI.Xaml.Input.DoubleTappedRoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: Guid profileId } &&
+            ViewModel.Profiles.FirstOrDefault(item => item.Id == profileId)?.IsTransientImport != true)
+        {
+            App.CurrentApp.RequestNavigation("instance-detail", new InstanceDetailNavArgs(profileId, "overview"));
+        }
+    }
+
+    private void InstanceCard_RightTapped(object sender, Microsoft.UI.Xaml.Input.RightTappedRoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: Guid profileId } element)
+        {
+            e.Handled = true;
+            ShowInstanceContextMenu(element, profileId);
+        }
+    }
+
+    private void InstanceCard_PointerEntered(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
+    {
+        if (sender is Border border)
+        {
+            border.BorderBrush = ThemeBrushHelper.GetBrush(this, "SakanaAccentBrush");
+        }
+    }
+
+    private void InstanceCard_PointerExited(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
+    {
+        if (sender is Border border)
+        {
+            border.ClearValue(Border.BorderBrushProperty);
+        }
     }
 
     private void MoreActions_Click(object sender, RoutedEventArgs e)
@@ -70,6 +153,11 @@ public sealed partial class LibraryPage : Page
             return;
         }
 
+        ShowInstanceContextMenu(button, profileId);
+    }
+
+    private void ShowInstanceContextMenu(FrameworkElement anchor, Guid profileId)
+    {
         var profile = ViewModel.Profiles.FirstOrDefault(item => item.Id == profileId);
         if (profile is null)
         {
@@ -93,7 +181,20 @@ public sealed partial class LibraryPage : Page
             return item;
         }
 
+        if (profile.IsTransientImport)
+        {
+            AddItem("取消导入", CancelInstall_Click);
+            AppLanguageService.ApplyToMenuFlyout(menu);
+            menu.ShowAt(anchor, new Microsoft.UI.Xaml.Controls.Primitives.FlyoutShowOptions
+            {
+                Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.BottomEdgeAlignedRight
+            });
+            return;
+        }
+
         var busy = profile.IsRunning || profile.IsLaunching || profile.ProfileState == InstanceProfileState.Installing;
+        AddItem("打开实例详情", OpenInstanceDetail_Click);
+
         if (profile.ProfileState == InstanceProfileState.Installing)
         {
             AddItem("取消安装", CancelInstall_Click);
@@ -104,65 +205,53 @@ public sealed partial class LibraryPage : Page
         }
         else if (profile.ProfileState == InstanceProfileState.Installed)
         {
-            var contentMenu = new MenuFlyoutSubItem { Text = "世界与内容" };
-            AddItem("世界与服务器…", ManageWorldsAndServers_Click, !busy, contentMenu);
-            if (!string.IsNullOrWhiteSpace(profile.ModrinthProjectId))
-            {
-                AddItem("检查 Modrinth 更新…", UpdateModrinthPack_Click, !busy, contentMenu);
-            }
-
-            if (profile.SupportsModManagement)
-            {
-                AddItem("模组", ManageMods_Click, !busy, contentMenu);
-            }
-
-            AddItem("内容包管理", ManagePacks_Click, !busy, contentMenu);
-            contentMenu.IsEnabled = !busy;
-            menu.Items.Add(contentMenu);
-
             var quickLaunchMenu = new MenuFlyoutSubItem { Text = "快速启动" };
             quickLaunchMenu.Items.Add(new MenuFlyoutItem { Text = "正在读取快捷目标…", IsEnabled = false });
             quickLaunchMenu.IsEnabled = !busy;
-            menu.Items.Insert(0, quickLaunchMenu);
+            menu.Items.Add(quickLaunchMenu);
             if (!busy)
             {
                 _ = PopulateQuickLaunchMenuAsync(quickLaunchMenu, profileId);
             }
 
-            var settingsMenu = new MenuFlyoutSubItem { Text = "实例设置" };
-            AddItem("启动设置…", LaunchSettings_Click, !busy, settingsMenu);
-            AddItem("分组、标签与图标…", OrganizeProfile_Click, !busy, settingsMenu);
-            settingsMenu.IsEnabled = !busy;
-            menu.Items.Add(settingsMenu);
-
-            var maintenanceMenu = new MenuFlyoutSubItem { Text = "维护与导出" };
-            AddItem("校验 / 修复", RepairProfile_Click, !busy, maintenanceMenu);
-            AddItem("导出 Modrinth 整合包…", ExportModrinthPack_Click, !busy, maintenanceMenu);
-            maintenanceMenu.IsEnabled = !busy;
-            menu.Items.Add(maintenanceMenu);
-        }
-        else
-        {
-            var settingsMenu = new MenuFlyoutSubItem { Text = "实例设置" };
-            AddItem("分组、标签与图标…", OrganizeProfile_Click, !busy, settingsMenu);
-            settingsMenu.IsEnabled = !busy;
-            menu.Items.Add(settingsMenu);
+            if (!string.IsNullOrWhiteSpace(profile.ModrinthProjectId))
+            {
+                AddItem("检查整合包更新…", UpdateModrinthPack_Click, !busy);
+            }
         }
 
         menu.Items.Add(new MenuFlyoutSeparator());
         AddItem("打开实例文件夹", OpenInstanceFolder_Click);
-        var profileMenu = new MenuFlyoutSubItem { Text = "管理实例" };
-        AddItem("复制实例…", DuplicateProfile_Click, !busy, profileMenu);
-        AddItem("重命名实例…", RenameProfile_Click, !busy, profileMenu);
-        var deleteItem = AddItem("删除实例和文件…", DeleteProfile_Click, !busy, profileMenu);
+        AddItem("创建桌面快捷方式", CreateDesktopShortcut_Click);
+        AddItem("复制实例…", DuplicateProfile_Click, !busy);
+        AddItem("重命名…", RenameProfile_Click, !busy);
+        menu.Items.Add(new MenuFlyoutSeparator());
+        var deleteItem = AddItem("删除实例…", DeleteProfile_Click, !busy);
         if (busy)
         {
-            ToolTipService.SetToolTip(deleteItem, "请先取消安装或停止游戏，再删除实例。");
+            ToolTipService.SetToolTip(deleteItem, "请先取消安装或停止游戏后再删除。");
         }
 
-        menu.Items.Add(profileMenu);
+        AppLanguageService.ApplyToMenuFlyout(menu);
+        menu.ShowAt(anchor, new Microsoft.UI.Xaml.Controls.Primitives.FlyoutShowOptions
+        {
+            Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.BottomEdgeAlignedRight
+        });
+    }
 
-        menu.ShowAt(button);
+    private void FocusSearchAccelerator_Invoked(Microsoft.UI.Xaml.Input.KeyboardAccelerator sender, Microsoft.UI.Xaml.Input.KeyboardAcceleratorInvokedEventArgs args)
+    {
+        if (OrganizationToolbar.Visibility == Visibility.Visible)
+        {
+            LibrarySearchBox.Focus(FocusState.Programmatic);
+            args.Handled = true;
+        }
+    }
+
+    private void NewInstanceAccelerator_Invoked(Microsoft.UI.Xaml.Input.KeyboardAccelerator sender, Microsoft.UI.Xaml.Input.KeyboardAcceleratorInvokedEventArgs args)
+    {
+        args.Handled = true;
+        CreateProfile_Click(this, new RoutedEventArgs());
     }
 
     private async Task PopulateQuickLaunchMenuAsync(MenuFlyoutSubItem quickLaunchMenu, Guid profileId)
@@ -206,17 +295,19 @@ public sealed partial class LibraryPage : Page
                 quickLaunchMenu.Items.Add(new MenuFlyoutSeparator());
             }
 
-            var manageItem = new MenuFlyoutItem { Text = "管理世界与服务器…", Tag = profileId };
-            manageItem.Click += ManageWorldsAndServers_Click;
+            var manageItem = new MenuFlyoutItem { Text = "管理世界与服务器 →" };
+            manageItem.Click += (_, _) => App.CurrentApp.RequestNavigation("instance-detail", new InstanceDetailNavArgs(profileId, "worlds"));
             quickLaunchMenu.Items.Add(manageItem);
+            AppLanguageService.ApplyToMenuFlyoutItems(quickLaunchMenu.Items);
         }
         catch (Exception exception)
         {
             quickLaunchMenu.Items.Clear();
             quickLaunchMenu.Items.Add(new MenuFlyoutItem { Text = "快捷目标读取失败", IsEnabled = false });
-            var retryItem = new MenuFlyoutItem { Text = "打开世界与服务器管理…", Tag = profileId };
-            retryItem.Click += ManageWorldsAndServers_Click;
+            var retryItem = new MenuFlyoutItem { Text = "打开实例详情 →" };
+            retryItem.Click += (_, _) => App.CurrentApp.RequestNavigation("instance-detail", new InstanceDetailNavArgs(profileId, "worlds"));
             quickLaunchMenu.Items.Add(retryItem);
+            AppLanguageService.ApplyToMenuFlyoutItems(quickLaunchMenu.Items);
             await App.CurrentApp.Logger.ErrorAsync("quick_play.targets_load_failed", "Could not load the quick launch targets for an instance.", exception);
         }
     }
@@ -412,7 +503,7 @@ public sealed partial class LibraryPage : Page
             DefaultButton = ContentDialogButton.Primary,
             XamlRoot = XamlRoot
         };
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+        if (await DialogHelper.ShowSafeAsync(dialog, XamlRoot) != ContentDialogResult.Primary) return;
 
         var name = nameInput.Text.Trim();
         if (name.Length == 0)
@@ -439,7 +530,7 @@ public sealed partial class LibraryPage : Page
             await RefreshSavedLibraryViewsAsync(name);
             RepairInfoBar.Severity = InfoBarSeverity.Success;
             RepairInfoBar.Title = "视图已保存";
-            RepairInfoBar.Message = $"“{name}”已保存，可从实例库的视图列表快速切换。";
+            RepairInfoBar.Message = AppLanguageService.Format("“{0}”已保存，可从实例库的视图列表快速切换。", name);
             RepairInfoBar.IsOpen = true;
         }
         catch (Exception exception)
@@ -469,7 +560,7 @@ public sealed partial class LibraryPage : Page
             DefaultButton = ContentDialogButton.Close,
             XamlRoot = XamlRoot
         };
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+        if (await DialogHelper.ShowSafeAsync(dialog, XamlRoot) != ContentDialogResult.Primary) return;
 
         try
         {
@@ -478,7 +569,7 @@ public sealed partial class LibraryPage : Page
             await RefreshSavedLibraryViewsAsync();
             RepairInfoBar.Severity = InfoBarSeverity.Success;
             RepairInfoBar.Title = "视图已删除";
-            RepairInfoBar.Message = $"已删除“{preset.Name}”。实例和文件没有改动。";
+            RepairInfoBar.Message = AppLanguageService.Format("已删除“{0}”。实例和文件没有改动。", preset.Name);
             RepairInfoBar.IsOpen = true;
         }
         catch (Exception exception)
@@ -533,717 +624,9 @@ public sealed partial class LibraryPage : Page
         NoResultsState.Visibility = ViewModel.HasProfiles && ViewModel.VisibleProfiles.Count == 0
             ? Visibility.Visible
             : Visibility.Collapsed;
-        LibraryCountText.Text = ViewModel.VisibleProfiles.Count == ViewModel.Profiles.Count
+        LibraryCountText.Text = AppLanguageService.T(ViewModel.VisibleProfiles.Count == ViewModel.Profiles.Count
             ? $"{ViewModel.Profiles.Count} 个实例"
-            : $"显示 {ViewModel.VisibleProfiles.Count} / {ViewModel.Profiles.Count} 个实例";
-    }
-
-    private async void OrganizeProfile_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is not FrameworkElement { Tag: Guid profileId }) return;
-        var profile = ViewModel.Profiles.FirstOrDefault(item => item.Id == profileId);
-        if (profile is null) return;
-
-        var groupInput = new TextBox
-        {
-            Header = "分组",
-            Text = profile.GroupName ?? string.Empty,
-            PlaceholderText = "例如：生存、整合包、测试",
-            MaxLength = 40
-        };
-        var tagsInput = new TextBox
-        {
-            Header = "标签",
-            Text = string.Join("，", profile.Tags),
-            PlaceholderText = "用逗号分隔，例如：轻量，联机，科技",
-            MaxLength = 640
-        };
-        var iconLabel = new TextBlock
-        {
-            Text = profile.IconFileName is null ? "使用默认图标" : "已设置自定义图标",
-            VerticalAlignment = VerticalAlignment.Center,
-            Foreground = (Microsoft.UI.Xaml.Media.Brush)Microsoft.UI.Xaml.Application.Current.Resources["SakanaMutedBrush"]
-        };
-        string? selectedIconPath = null;
-        var clearIcon = false;
-        var chooseIconButton = new Button { Content = "选择图片…" };
-        chooseIconButton.Click += async (_, _) =>
-        {
-            try
-            {
-                var picker = new FileOpenPicker(Microsoft.UI.Win32Interop.GetWindowIdFromWindow(App.CurrentApp.WindowHandle));
-                picker.FileTypeFilter.Add(".png");
-                picker.FileTypeFilter.Add(".jpg");
-                picker.FileTypeFilter.Add(".jpeg");
-                picker.FileTypeFilter.Add(".bmp");
-                var selected = await picker.PickSingleFileAsync();
-                if (selected is null) return;
-                selectedIconPath = selected.Path;
-                clearIcon = false;
-                iconLabel.Text = Path.GetFileName(selected.Path);
-            }
-            catch (Exception exception)
-            {
-                iconLabel.Text = $"选择图片失败：{exception.Message}";
-            }
-        };
-        var resetIconButton = new Button { Content = "恢复默认图标" };
-        resetIconButton.Click += (_, _) =>
-        {
-            selectedIconPath = null;
-            clearIcon = true;
-            iconLabel.Text = "保存后恢复默认图标";
-        };
-        var iconActions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        iconActions.Children.Add(chooseIconButton);
-        iconActions.Children.Add(resetIconButton);
-        var iconPanel = new StackPanel { Spacing = 8 };
-        iconPanel.Children.Add(new TextBlock { Text = "实例图标", FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
-        iconPanel.Children.Add(iconLabel);
-        iconPanel.Children.Add(iconActions);
-
-        var content = new StackPanel { Spacing = 14, Width = 520 };
-        content.Children.Add(groupInput);
-        content.Children.Add(tagsInput);
-        content.Children.Add(new TextBlock
-        {
-            Text = "标签最多 20 个，每个不超过 32 个字符。自定义图标会复制到此实例文件夹中。",
-            TextWrapping = TextWrapping.Wrap,
-            FontSize = 12,
-            Foreground = (Microsoft.UI.Xaml.Media.Brush)Microsoft.UI.Xaml.Application.Current.Resources["SakanaMutedBrush"]
-        });
-        content.Children.Add(iconPanel);
-
-        var dialog = new ContentDialog
-        {
-            Title = $"整理实例 · {profile.Name}",
-            Content = content,
-            PrimaryButtonText = "保存",
-            CloseButtonText = "取消",
-            DefaultButton = ContentDialogButton.Primary,
-            XamlRoot = XamlRoot
-        };
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
-
-        try
-        {
-            var tags = tagsInput.Text.Split([',', '，', ';', '；'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            await ViewModel.SetInstanceOrganizationAsync(profileId, groupInput.Text, tags);
-            if (clearIcon || selectedIconPath is not null)
-            {
-                await ViewModel.SetProfileIconAsync(profileId, clearIcon ? null : selectedIconPath);
-            }
-
-            var selectedGroup = (GroupFilterComboBox.SelectedItem as ComboBoxItem)?.Tag as string;
-            RefreshGroupFilterOptions(selectedGroup);
-            ApplyLibraryFilter();
-            UpdateLibraryListVisibility();
-            RepairInfoBar.Severity = InfoBarSeverity.Success;
-            RepairInfoBar.Title = "实例信息已保存";
-            RepairInfoBar.Message = "分组、标签和图标已更新。";
-            RepairInfoBar.IsOpen = true;
-            ErrorInfoBar.IsOpen = false;
-        }
-        catch (Exception exception)
-        {
-            await App.CurrentApp.Logger.ErrorAsync("profile.organization_update_failed", "Could not update instance organization or icon.", exception);
-            ShowError("无法保存实例信息", exception.Message, string.Empty);
-        }
-    }
-
-    private async void ManageWorldsAndServers_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is not FrameworkElement { Tag: Guid profileId })
-        {
-            return;
-        }
-
-        var profile = ViewModel.Profiles.FirstOrDefault(item => item.Id == profileId);
-        if (profile is null)
-        {
-            return;
-        }
-
-        try
-        {
-            var worlds = await ViewModel.ListMinecraftWorldsAsync(profileId);
-            var servers = await ViewModel.ListServerBookmarksAsync(profileId);
-            var worldList = new StackPanel { Spacing = 8 };
-            var serverList = new StackPanel { Spacing = 8 };
-            var worldArchiveStatus = new TextBlock
-            {
-                TextWrapping = TextWrapping.Wrap,
-                Foreground = (Microsoft.UI.Xaml.Media.Brush)Microsoft.UI.Xaml.Application.Current.Resources["SakanaMutedBrush"],
-                Visibility = Visibility.Collapsed
-            };
-            var worldImportNameInput = new TextBox
-            {
-                Header = "导入为",
-                PlaceholderText = "世界名称",
-                Width = 250,
-                MaxLength = 80,
-                Visibility = Visibility.Collapsed
-            };
-            var worldImportConfirmButton = new Button { Content = "导入世界", Visibility = Visibility.Collapsed };
-            string? pendingWorldArchivePath = null;
-            Guid? editingServerId = null;
-            var serverNameInput = new TextBox { Header = "收藏名称", PlaceholderText = "例如：生存服", MaxLength = 80 };
-            var serverAddressInput = new TextBox { Header = "服务器地址", PlaceholderText = "play.example.net:25565", MaxLength = 255 };
-            var serverSearchInput = new TextBox { PlaceholderText = "搜索服务器名称或地址", MaxLength = 100 };
-            var serverCountText = new TextBlock
-            {
-                FontSize = 12,
-                Foreground = (Microsoft.UI.Xaml.Media.Brush)Microsoft.UI.Xaml.Application.Current.Resources["SakanaMutedBrush"]
-            };
-            var serverStatusRefreshButton = new Button { Content = "刷新状态" };
-            var serverStatuses = new Dictionary<Guid, MinecraftServerStatus>();
-            var serverStatusLabels = new Dictionary<Guid, TextBlock>();
-            var serverStatusCheckInProgress = false;
-            var serverStatusRefreshRequested = false;
-            using var serverStatusCancellation = new CancellationTokenSource();
-            var cancelServerEditButton = new Button { Content = "取消编辑", Visibility = Visibility.Collapsed, HorizontalAlignment = HorizontalAlignment.Left };
-            var serverError = new TextBlock { Foreground = (Microsoft.UI.Xaml.Media.Brush)Microsoft.UI.Xaml.Application.Current.Resources["SystemFillColorCriticalBrush"], TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
-
-            var dialog = new ContentDialog
-            {
-                Title = $"{profile.Name} · 世界与服务器",
-                PrimaryButtonText = "添加收藏",
-                CloseButtonText = "完成",
-                DefaultButton = ContentDialogButton.Close,
-                XamlRoot = XamlRoot
-            };
-
-            void AddWorldRows()
-            {
-                worldList.Children.Clear();
-                if (worlds.Count == 0)
-                {
-                    worldList.Children.Add(new TextBlock
-                    {
-                        Text = "此实例还没有世界。可以导入世界 ZIP 备份，或启动 Minecraft 创建新世界。",
-                        TextWrapping = TextWrapping.Wrap,
-                        Foreground = (Microsoft.UI.Xaml.Media.Brush)Microsoft.UI.Xaml.Application.Current.Resources["SakanaMutedBrush"]
-                    });
-                    return;
-                }
-
-                foreach (var worldName in worlds)
-                {
-                    var row = new Grid { ColumnSpacing = 12 };
-                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                    var worldLabel = new StackPanel { Spacing = 3, VerticalAlignment = VerticalAlignment.Center };
-                    worldLabel.Children.Add(new TextBlock { Text = worldName, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
-                    worldLabel.Children.Add(new TextBlock { Text = "Minecraft 存档", FontSize = 12, Foreground = (Microsoft.UI.Xaml.Media.Brush)Microsoft.UI.Xaml.Application.Current.Resources["SakanaMutedBrush"] });
-                    row.Children.Add(worldLabel);
-
-                    var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
-                    var openButton = new Button { Content = "打开文件夹", Tag = worldName };
-                    openButton.Click += (_, _) => OpenWorldFolder(profileId, worldName);
-                    var backupButton = new Button { Content = "备份 ZIP…", Tag = worldName };
-                    backupButton.Click += async (_, _) =>
-                    {
-                        try
-                        {
-                            var windowId = Microsoft.UI.Win32Interop.GetWindowIdFromWindow(App.CurrentApp.WindowHandle);
-                            var picker = new FileSavePicker(windowId)
-                            {
-                                SuggestedFileName = worldName,
-                                DefaultFileExtension = ".zip",
-                                CommitButtonText = "保存备份"
-                            };
-                            picker.FileTypeChoices.Add("Minecraft 世界备份", new List<string> { ".zip" });
-                            var destination = await picker.PickSaveFileAsync();
-                            if (destination is null) return;
-
-                            backupButton.IsEnabled = false;
-                            worldArchiveStatus.Text = $"正在备份“{worldName}”…";
-                            worldArchiveStatus.Foreground = (Microsoft.UI.Xaml.Media.Brush)Microsoft.UI.Xaml.Application.Current.Resources["SakanaMutedBrush"];
-                            worldArchiveStatus.Visibility = Visibility.Visible;
-                            await ViewModel.ExportWorldBackupAsync(profileId, worldName, destination.Path);
-                            worldArchiveStatus.Text = $"已备份“{worldName}”：{destination.Path}";
-                            await App.CurrentApp.Logger.InformationAsync("world.backup_exported", $"A world backup was exported for instance {profile.Name}.");
-                        }
-                        catch (Exception exception)
-                        {
-                            worldArchiveStatus.Text = $"备份失败：{exception.Message}";
-                            worldArchiveStatus.Foreground = (Microsoft.UI.Xaml.Media.Brush)Microsoft.UI.Xaml.Application.Current.Resources["SystemFillColorCriticalBrush"];
-                            worldArchiveStatus.Visibility = Visibility.Visible;
-                            await App.CurrentApp.Logger.ErrorAsync("world.backup_export_failed", "A Minecraft world backup could not be exported.", exception);
-                        }
-                        finally
-                        {
-                            backupButton.IsEnabled = true;
-                        }
-                    };
-                    var launchButton = new Button { Content = "快速启动", Tag = worldName, Style = (Style)Microsoft.UI.Xaml.Application.Current.Resources["AccentButtonStyle"] };
-                    launchButton.Click += async (_, _) =>
-                    {
-                        dialog.Hide();
-                        await LaunchProfileWithQuickPlayAsync(profileId, new MinecraftQuickPlayTarget(MinecraftQuickPlayKind.SingleplayerWorld, worldName));
-                    };
-                    actions.Children.Add(openButton);
-                    actions.Children.Add(backupButton);
-                    actions.Children.Add(launchButton);
-                    Grid.SetColumn(actions, 1);
-                    row.Children.Add(actions);
-
-                    var card = new Border { Padding = new Thickness(12), CornerRadius = new CornerRadius(8), BorderThickness = new Thickness(1), BorderBrush = (Microsoft.UI.Xaml.Media.Brush)Microsoft.UI.Xaml.Application.Current.Resources["SakanaStrokeBrush"], Background = (Microsoft.UI.Xaml.Media.Brush)Microsoft.UI.Xaml.Application.Current.Resources["SakanaSurfaceBrush"], Child = row };
-                    worldList.Children.Add(card);
-                }
-            }
-
-            void AddServerRows()
-            {
-                serverList.Children.Clear();
-                serverStatusLabels.Clear();
-                var query = serverSearchInput.Text.Trim();
-                var visibleServers = servers
-                    .Where(server => query.Length == 0 ||
-                        server.Name.Contains(query, StringComparison.CurrentCultureIgnoreCase) ||
-                        server.Address.Contains(query, StringComparison.OrdinalIgnoreCase))
-                    .ToArray();
-                serverCountText.Text = query.Length == 0
-                    ? $"已收藏 {servers.Count} 个服务器"
-                    : $"显示 {visibleServers.Length} / {servers.Count} 个服务器";
-                serverSearchInput.IsEnabled = servers.Count > 0;
-                if (servers.Count == 0)
-                {
-                    serverList.Children.Add(new TextBlock
-                    {
-                        Text = "还没有收藏服务器。添加后可从这里直接快速启动。收藏列表属于此实例，不会修改 Minecraft 的 servers.dat。",
-                        TextWrapping = TextWrapping.Wrap,
-                        Foreground = (Microsoft.UI.Xaml.Media.Brush)Microsoft.UI.Xaml.Application.Current.Resources["SakanaMutedBrush"]
-                    });
-                    return;
-                }
-
-                if (visibleServers.Length == 0)
-                {
-                    serverList.Children.Add(new TextBlock
-                    {
-                        Text = "没有匹配的服务器。试试其他名称或地址。",
-                        TextWrapping = TextWrapping.Wrap,
-                        Foreground = (Microsoft.UI.Xaml.Media.Brush)Microsoft.UI.Xaml.Application.Current.Resources["SakanaMutedBrush"]
-                    });
-                    return;
-                }
-
-                foreach (var server in visibleServers)
-                {
-                    var row = new Grid { ColumnSpacing = 12 };
-                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                    var serverLabel = new StackPanel { Spacing = 3, VerticalAlignment = VerticalAlignment.Center };
-                    serverLabel.Children.Add(new TextBlock { Text = server.Name, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
-                    if (server.IsPinned)
-                    {
-                        serverLabel.Children.Add(new TextBlock
-                        {
-                            Text = "已置顶 · 常用服务器",
-                            FontSize = 11,
-                            Foreground = (Microsoft.UI.Xaml.Media.Brush)Microsoft.UI.Xaml.Application.Current.Resources["SakanaAccentBrush"]
-                        });
-                    }
-                    serverLabel.Children.Add(new TextBlock { Text = server.Address, FontSize = 12, Foreground = (Microsoft.UI.Xaml.Media.Brush)Microsoft.UI.Xaml.Application.Current.Resources["SakanaMutedBrush"] });
-                    var statusText = new TextBlock
-                    {
-                        Text = serverStatuses.TryGetValue(server.Id, out var status) ? FormatServerStatus(status) : "尚未检查",
-                        FontSize = 11,
-                        TextWrapping = TextWrapping.Wrap,
-                        Foreground = (Microsoft.UI.Xaml.Media.Brush)Microsoft.UI.Xaml.Application.Current.Resources["SakanaMutedBrush"]
-                    };
-                    serverStatusLabels[server.Id] = statusText;
-                    serverLabel.Children.Add(statusText);
-                    row.Children.Add(serverLabel);
-
-                    var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
-                    var launchButton = new Button { Content = "快速启动", Style = (Style)Microsoft.UI.Xaml.Application.Current.Resources["AccentButtonStyle"] };
-                    launchButton.Click += async (_, _) =>
-                    {
-                        await LaunchServerBookmarkAsync(server);
-                    };
-                    var serverActions = new MenuFlyout();
-                    var pinItem = new MenuFlyoutItem { Text = server.IsPinned ? "取消置顶" : "置顶为常用服务器" };
-                    pinItem.Click += async (_, _) =>
-                    {
-                        try
-                        {
-                            await ViewModel.SetServerBookmarkPinnedAsync(profileId, server.Id, !server.IsPinned);
-                            servers = await ViewModel.ListServerBookmarksAsync(profileId);
-                            AddServerRows();
-                        }
-                        catch (Exception exception)
-                        {
-                            serverError.Text = exception.Message;
-                            serverError.Visibility = Visibility.Visible;
-                        }
-                    };
-                    serverActions.Items.Add(pinItem);
-                    serverActions.Items.Add(new MenuFlyoutSeparator());
-                    var editItem = new MenuFlyoutItem { Text = "编辑服务器" };
-                    editItem.Click += (_, _) =>
-                    {
-                        editingServerId = server.Id;
-                        serverNameInput.Text = server.Name;
-                        serverAddressInput.Text = server.Address;
-                        serverError.Text = string.Empty;
-                        serverError.Visibility = Visibility.Collapsed;
-                        cancelServerEditButton.Visibility = Visibility.Visible;
-                        dialog.PrimaryButtonText = "保存更改";
-                        serverNameInput.Focus(FocusState.Programmatic);
-                    };
-                    serverActions.Items.Add(editItem);
-                    var removeItem = new MenuFlyoutItem { Text = "移除收藏" };
-                    removeItem.Click += async (_, _) =>
-                    {
-                        try
-                        {
-                            await ViewModel.RemoveServerBookmarkAsync(profileId, server.Id);
-                            if (editingServerId == server.Id)
-                            {
-                                editingServerId = null;
-                                serverNameInput.Text = string.Empty;
-                                serverAddressInput.Text = string.Empty;
-                                cancelServerEditButton.Visibility = Visibility.Collapsed;
-                                dialog.PrimaryButtonText = "添加收藏";
-                            }
-
-                            servers = await ViewModel.ListServerBookmarksAsync(profileId);
-                            AddServerRows();
-                        }
-                        catch (Exception exception)
-                        {
-                            serverError.Text = exception.Message;
-                            serverError.Visibility = Visibility.Visible;
-                        }
-                    };
-                    serverActions.Items.Add(removeItem);
-                    var optionsButton = new Button { Content = "⋯" };
-                    ToolTipService.SetToolTip(optionsButton, "服务器选项");
-                    optionsButton.Flyout = serverActions;
-                    actions.Children.Add(launchButton);
-                    actions.Children.Add(optionsButton);
-                    Grid.SetColumn(actions, 1);
-                    row.Children.Add(actions);
-
-                    var card = new Border { Padding = new Thickness(12), CornerRadius = new CornerRadius(8), BorderThickness = new Thickness(1), BorderBrush = (Microsoft.UI.Xaml.Media.Brush)Microsoft.UI.Xaml.Application.Current.Resources["SakanaStrokeBrush"], Background = (Microsoft.UI.Xaml.Media.Brush)Microsoft.UI.Xaml.Application.Current.Resources["SakanaSurfaceBrush"], Child = row };
-                    serverList.Children.Add(card);
-                }
-            }
-
-            string FormatServerStatus(MinecraftServerStatus status)
-            {
-                if (!status.IsOnline)
-                {
-                    return status.ErrorMessage ?? "离线或无法连接";
-                }
-
-                var details = new List<string>();
-                if (!string.IsNullOrWhiteSpace(status.VersionName)) details.Add(status.VersionName);
-                if (status.OnlinePlayers is { } online && status.MaxPlayers is { } maximum) details.Add($"{online}/{maximum} 人");
-                if (status.LatencyMilliseconds is { } latency) details.Add($"{latency} ms");
-                if (!string.IsNullOrWhiteSpace(status.Description)) details.Add(status.Description);
-                return details.Count == 0 ? "在线" : string.Join(" · ", details);
-            }
-
-            async Task LaunchServerBookmarkAsync(MinecraftServerBookmark server)
-            {
-                if (serverStatuses.TryGetValue(server.Id, out var status) && !status.IsOnline)
-                {
-                    dialog.Hide();
-                    var warningDialog = new ContentDialog
-                    {
-                        Title = "服务器当前无法连接",
-                        Content = new TextBlock
-                        {
-                            Text = $"最近一次状态检查未能连接到“{server.Name}”（{server.Address}）。服务器可能已离线，或网络暂时不可用。仍要启动并尝试连接吗?\n\n{status.ErrorMessage}",
-                            TextWrapping = TextWrapping.Wrap
-                        },
-                        PrimaryButtonText = "仍然启动",
-                        CloseButtonText = "返回服务器列表",
-                        DefaultButton = ContentDialogButton.Close,
-                        XamlRoot = XamlRoot
-                    };
-
-                    if (await warningDialog.ShowAsync() != ContentDialogResult.Primary)
-                    {
-                        await dialog.ShowAsync();
-                        return;
-                    }
-                }
-                else
-                {
-                    dialog.Hide();
-                }
-
-                await LaunchProfileWithQuickPlayAsync(profileId, new MinecraftQuickPlayTarget(MinecraftQuickPlayKind.MultiplayerServer, server.Address));
-            }
-
-            async Task RefreshServerStatusesAsync()
-            {
-                if (serverStatusCheckInProgress)
-                {
-                    serverStatusRefreshRequested = true;
-                    return;
-                }
-
-                if (servers.Count == 0) return;
-                serverStatusCheckInProgress = true;
-                serverStatusRefreshRequested = false;
-                serverStatusRefreshButton.IsEnabled = false;
-                var targets = servers.ToArray();
-                foreach (var server in targets)
-                {
-                    if (serverStatusLabels.TryGetValue(server.Id, out var label)) label.Text = "正在检查…";
-                }
-
-                using var concurrencyLimit = new SemaphoreSlim(4);
-                try
-                {
-                    var checks = targets.Select(async server =>
-                    {
-                        await concurrencyLimit.WaitAsync(serverStatusCancellation.Token);
-                        try
-                        {
-                            var status = await ViewModel.GetServerBookmarkStatusAsync(profileId, server.Id, serverStatusCancellation.Token);
-                            var currentServer = servers.FirstOrDefault(item => item.Id == server.Id);
-                            if (currentServer is not null && string.Equals(currentServer.Address, server.Address, StringComparison.OrdinalIgnoreCase))
-                            {
-                                serverStatuses[server.Id] = status;
-                                if (serverStatusLabels.TryGetValue(server.Id, out var label)) label.Text = FormatServerStatus(status);
-                            }
-                        }
-                        catch (OperationCanceledException) when (serverStatusCancellation.IsCancellationRequested)
-                        {
-                            // The dialog closed while the status query was running.
-                        }
-                        catch (Exception)
-                        {
-                            var status = new MinecraftServerStatus(false, null, null, null, null, string.Empty, "无法读取服务器状态");
-                            var currentServer = servers.FirstOrDefault(item => item.Id == server.Id);
-                            if (currentServer is not null && string.Equals(currentServer.Address, server.Address, StringComparison.OrdinalIgnoreCase))
-                            {
-                                serverStatuses[server.Id] = status;
-                                if (serverStatusLabels.TryGetValue(server.Id, out var label)) label.Text = FormatServerStatus(status);
-                            }
-                        }
-                        finally
-                        {
-                            concurrencyLimit.Release();
-                        }
-                    });
-                    await Task.WhenAll(checks);
-                }
-                catch (OperationCanceledException) when (serverStatusCancellation.IsCancellationRequested)
-                {
-                    // The dialog closed while queued checks were waiting for a slot.
-                }
-                finally
-                {
-                    serverStatusCheckInProgress = false;
-                    serverStatusRefreshButton.IsEnabled = servers.Count > 0;
-                    if (serverStatusRefreshRequested && servers.Count > 0)
-                    {
-                        _ = RefreshServerStatusesAsync();
-                    }
-                }
-            }
-
-            AddWorldRows();
-            AddServerRows();
-            serverSearchInput.TextChanged += (_, _) => AddServerRows();
-            serverStatusRefreshButton.Click += async (_, _) => await RefreshServerStatusesAsync();
-            dialog.Closed += (_, _) => serverStatusCancellation.Cancel();
-
-            var worldImportButton = new Button { Content = "导入世界 ZIP…" };
-            worldImportButton.Click += async (_, _) =>
-            {
-                try
-                {
-                    var picker = new FileOpenPicker(Microsoft.UI.Win32Interop.GetWindowIdFromWindow(App.CurrentApp.WindowHandle));
-                    picker.FileTypeFilter.Add(".zip");
-                    var selected = await picker.PickSingleFileAsync();
-                    if (selected is null) return;
-
-                    pendingWorldArchivePath = selected.Path;
-                    worldImportNameInput.Text = Path.GetFileNameWithoutExtension(selected.Path);
-                    worldImportNameInput.Visibility = Visibility.Visible;
-                    worldImportConfirmButton.Visibility = Visibility.Visible;
-                    worldArchiveStatus.Text = "备份会恢复为一个新世界；已有存档不会被覆盖。";
-                    worldArchiveStatus.Foreground = (Microsoft.UI.Xaml.Media.Brush)Microsoft.UI.Xaml.Application.Current.Resources["SakanaMutedBrush"];
-                    worldArchiveStatus.Visibility = Visibility.Visible;
-                }
-                catch (Exception exception)
-                {
-                    worldArchiveStatus.Text = $"无法选择存档：{exception.Message}";
-                    worldArchiveStatus.Foreground = (Microsoft.UI.Xaml.Media.Brush)Microsoft.UI.Xaml.Application.Current.Resources["SystemFillColorCriticalBrush"];
-                    worldArchiveStatus.Visibility = Visibility.Visible;
-                }
-            };
-            worldImportConfirmButton.Click += async (_, _) =>
-            {
-                if (string.IsNullOrWhiteSpace(pendingWorldArchivePath)) return;
-                worldImportConfirmButton.IsEnabled = false;
-                worldArchiveStatus.Text = "正在恢复世界备份…";
-                worldArchiveStatus.Foreground = (Microsoft.UI.Xaml.Media.Brush)Microsoft.UI.Xaml.Application.Current.Resources["SakanaMutedBrush"];
-                worldArchiveStatus.Visibility = Visibility.Visible;
-                try
-                {
-                    var importedName = await ViewModel.ImportWorldBackupAsync(profileId, pendingWorldArchivePath, worldImportNameInput.Text);
-                    worlds = await ViewModel.ListMinecraftWorldsAsync(profileId);
-                    AddWorldRows();
-                    pendingWorldArchivePath = null;
-                    worldImportNameInput.Text = string.Empty;
-                    worldImportNameInput.Visibility = Visibility.Collapsed;
-                    worldImportConfirmButton.Visibility = Visibility.Collapsed;
-                    worldArchiveStatus.Text = $"世界“{importedName}”已恢复；原有存档没有被覆盖。";
-                    await App.CurrentApp.Logger.InformationAsync("world.backup_imported", $"A world backup was imported for instance {profile.Name}.");
-                }
-                catch (Exception exception)
-                {
-                    worldArchiveStatus.Text = $"恢复失败：{exception.Message}";
-                    worldArchiveStatus.Foreground = (Microsoft.UI.Xaml.Media.Brush)Microsoft.UI.Xaml.Application.Current.Resources["SystemFillColorCriticalBrush"];
-                    await App.CurrentApp.Logger.ErrorAsync("world.backup_import_failed", "A Minecraft world backup could not be imported.", exception);
-                }
-                finally
-                {
-                    worldImportConfirmButton.IsEnabled = true;
-                }
-            };
-            var worldImportPanel = new StackPanel { Spacing = 8 };
-            worldImportPanel.Children.Add(worldImportButton);
-            worldImportPanel.Children.Add(worldImportNameInput);
-            worldImportPanel.Children.Add(worldImportConfirmButton);
-            worldImportPanel.Children.Add(worldArchiveStatus);
-            var worldContent = new StackPanel { Spacing = 10, Margin = new Thickness(0, 12, 0, 0) };
-            worldContent.Children.Add(worldImportPanel);
-            worldContent.Children.Add(worldList);
-
-            var worldTab = new TabViewItem
-            {
-                Header = "世界",
-                IsClosable = false,
-                Content = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = worldContent }
-            };
-            var serverForm = new StackPanel { Spacing = 8 };
-            serverForm.Children.Add(serverNameInput);
-            serverForm.Children.Add(serverAddressInput);
-            serverForm.Children.Add(cancelServerEditButton);
-            cancelServerEditButton.Click += (_, _) =>
-            {
-                editingServerId = null;
-                serverNameInput.Text = string.Empty;
-                serverAddressInput.Text = string.Empty;
-                serverError.Text = string.Empty;
-                serverError.Visibility = Visibility.Collapsed;
-                cancelServerEditButton.Visibility = Visibility.Collapsed;
-                dialog.PrimaryButtonText = "添加收藏";
-            };
-
-            var serverContent = new Grid { RowSpacing = 12, Margin = new Thickness(0, 12, 0, 0) };
-            serverContent.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            serverContent.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            serverContent.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            serverContent.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            serverContent.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-            var serverDescription = new TextBlock { Text = "可收藏多个常用地址；支持 Quick Play 的版本可直达服务器，不支持时会询问是否普通启动。", TextWrapping = TextWrapping.Wrap, Foreground = (Microsoft.UI.Xaml.Media.Brush)Microsoft.UI.Xaml.Application.Current.Resources["SakanaMutedBrush"] };
-            var serverListScrollViewer = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Content = serverList };
-            var serverBrowseControls = new StackPanel { Spacing = 4 };
-            var serverBrowseHeader = new Grid { ColumnSpacing = 8 };
-            serverBrowseHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            serverBrowseHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            serverBrowseHeader.Children.Add(serverCountText);
-            Grid.SetColumn(serverStatusRefreshButton, 1);
-            serverBrowseHeader.Children.Add(serverStatusRefreshButton);
-            serverBrowseControls.Children.Add(serverBrowseHeader);
-            serverBrowseControls.Children.Add(serverSearchInput);
-            serverContent.Children.Add(serverDescription);
-            serverContent.Children.Add(serverForm);
-            serverContent.Children.Add(serverError);
-            serverContent.Children.Add(serverBrowseControls);
-            serverContent.Children.Add(serverListScrollViewer);
-            Grid.SetRow(serverForm, 1);
-            Grid.SetRow(serverError, 2);
-            Grid.SetRow(serverBrowseControls, 3);
-            Grid.SetRow(serverListScrollViewer, 4);
-            var serverTab = new TabViewItem { Header = "服务器", IsClosable = false, Content = serverContent };
-            var tabView = new TabView { IsAddTabButtonVisible = false, Width = 650, Height = 460 };
-            tabView.TabItems.Add(worldTab);
-            tabView.TabItems.Add(serverTab);
-            void UpdatePrimaryAction()
-            {
-                var onServerTab = ReferenceEquals(tabView.SelectedItem, serverTab);
-                dialog.PrimaryButtonText = onServerTab ? (editingServerId.HasValue ? "保存更改" : "添加收藏") : string.Empty;
-                dialog.DefaultButton = onServerTab ? ContentDialogButton.Primary : ContentDialogButton.Close;
-            }
-            tabView.SelectionChanged += (_, _) => UpdatePrimaryAction();
-            UpdatePrimaryAction();
-            dialog.PrimaryButtonClick += async (sender, args) =>
-            {
-                args.Cancel = true;
-                var deferral = args.GetDeferral();
-                try
-                {
-                    if (editingServerId is { } bookmarkId)
-                    {
-                        await ViewModel.UpdateServerBookmarkAsync(profileId, bookmarkId, serverNameInput.Text, serverAddressInput.Text);
-                        serverStatuses.Remove(bookmarkId);
-                        editingServerId = null;
-                        cancelServerEditButton.Visibility = Visibility.Collapsed;
-                    }
-                    else
-                    {
-                        await ViewModel.AddServerBookmarkAsync(profileId, serverNameInput.Text, serverAddressInput.Text);
-                    }
-
-                    serverNameInput.Text = string.Empty;
-                    serverAddressInput.Text = string.Empty;
-                    serverError.Visibility = Visibility.Collapsed;
-                    dialog.PrimaryButtonText = ReferenceEquals(tabView.SelectedItem, serverTab) ? "添加收藏" : string.Empty;
-                    servers = await ViewModel.ListServerBookmarksAsync(profileId);
-                    AddServerRows();
-                    _ = RefreshServerStatusesAsync();
-                }
-                catch (Exception exception)
-                {
-                    serverError.Text = exception.Message;
-                    serverError.Visibility = Visibility.Visible;
-                }
-                finally
-                {
-                    deferral.Complete();
-                }
-            };
-            dialog.Content = tabView;
-            _ = RefreshServerStatusesAsync();
-            await dialog.ShowAsync();
-        }
-        catch (Exception exception)
-        {
-            await App.CurrentApp.Logger.ErrorAsync("world_server.load_failed", "World and server management could not be opened.", exception);
-            ShowError("无法打开世界与服务器", "请确认实例已安装，并查看 Sakana 日志。", exception.Message);
-        }
-    }
-
-    private void OpenWorldFolder(Guid profileId, string worldName)
-    {
-        try
-        {
-            var path = Path.Combine(ViewModel.GetInstanceGameDirectory(profileId), "saves", worldName);
-            if (!Directory.Exists(path))
-            {
-                throw new DirectoryNotFoundException("这个世界目录已不存在，请刷新实例列表后重试。");
-            }
-
-            var startInfo = new ProcessStartInfo("explorer.exe") { UseShellExecute = true };
-            startInfo.ArgumentList.Add(path);
-            Process.Start(startInfo);
-        }
-        catch (Exception exception)
-        {
-            ShowError("无法打开世界文件夹", "请检查实例目录是否仍然存在。", exception.Message);
-        }
+            : $"显示 {ViewModel.VisibleProfiles.Count} / {ViewModel.Profiles.Count} 个实例");
     }
 
     private async Task LaunchProfileWithQuickPlayAsync(Guid profileId, MinecraftQuickPlayTarget target)
@@ -1271,7 +654,7 @@ public sealed partial class LibraryPage : Page
                 XamlRoot = XamlRoot
             };
 
-            if (await fallbackDialog.ShowAsync() == ContentDialogResult.Primary)
+            if (await DialogHelper.ShowSafeAsync(fallbackDialog, XamlRoot) == ContentDialogResult.Primary)
             {
                 await LaunchProfileNormallyAsync(profileId, memoryWarningAlreadyConfirmed: true);
             }
@@ -1341,13 +724,32 @@ public sealed partial class LibraryPage : Page
             Text = suggestedName,
             MaxLength = 64
         };
-        var details = new StackPanel { Spacing = 8 };
+        var includeModsCheckBox = new CheckBox { Content = "模组与配置（mods / config）", IsChecked = true };
+        var includePacksCheckBox = new CheckBox { Content = "资源包与光影包（resourcepacks / shaderpacks）", IsChecked = true };
+        var includeWorldsCheckBox = new CheckBox { Content = "世界存档（saves）", IsChecked = true };
+        var includeScreenshotsCheckBox = new CheckBox { Content = "游戏截图（screenshots）", IsChecked = true };
+        var includeServersCheckBox = new CheckBox { Content = "服务器列表与收藏（servers.dat）", IsChecked = true };
+
+        var details = new StackPanel { Spacing = 8, Width = 440 };
         details.Children.Add(nameInput);
         details.Children.Add(new TextBlock
         {
-            Text = "会复制此实例的游戏文件、模组、世界存档、资源包、光影包、截图和启动设置。副本拥有独立文件夹；两个实例之后的改动互不影响。",
+            Text = "选择要一起复制的实例内容：",
+            FontSize = 13,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            Margin = new Thickness(0, 4, 0, 0)
+        });
+        details.Children.Add(includeModsCheckBox);
+        details.Children.Add(includePacksCheckBox);
+        details.Children.Add(includeWorldsCheckBox);
+        details.Children.Add(includeScreenshotsCheckBox);
+        details.Children.Add(includeServersCheckBox);
+        details.Children.Add(new TextBlock
+        {
+            Text = "副本拥有独立目录，创建后与原实例互不影响。",
             FontSize = 12,
-            TextWrapping = TextWrapping.Wrap
+            TextWrapping = TextWrapping.Wrap,
+            Foreground = GetThemeBrush("SakanaMutedBrush")
         });
 
         var dialog = new ContentDialog
@@ -1359,17 +761,24 @@ public sealed partial class LibraryPage : Page
             DefaultButton = ContentDialogButton.Primary,
             XamlRoot = XamlRoot
         };
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+        if (await DialogHelper.ShowSafeAsync(dialog, XamlRoot) != ContentDialogResult.Primary)
         {
             return;
         }
+
+        var copyOptions = new InstanceCopyOptions(
+            IncludeModsAndConfigs: includeModsCheckBox.IsChecked == true,
+            IncludeResourceAndShaderPacks: includePacksCheckBox.IsChecked == true,
+            IncludeWorlds: includeWorldsCheckBox.IsChecked == true,
+            IncludeScreenshots: includeScreenshotsCheckBox.IsChecked == true,
+            IncludeServerBookmarks: includeServersCheckBox.IsChecked == true);
 
         var progressBar = new ProgressBar { Minimum = 0, Maximum = 100, IsIndeterminate = true };
         var progressStatus = new TextBlock { Text = "正在准备复制…", TextWrapping = TextWrapping.Wrap };
         var progressDetails = new TextBlock
         {
             FontSize = 12,
-            Foreground = (Microsoft.UI.Xaml.Media.Brush)Microsoft.UI.Xaml.Application.Current.Resources["SakanaMutedBrush"],
+            Foreground = GetThemeBrush("SakanaMutedBrush"),
             TextWrapping = TextWrapping.Wrap
         };
         var progressContent = new StackPanel { Spacing = 10 };
@@ -1384,11 +793,9 @@ public sealed partial class LibraryPage : Page
             XamlRoot = XamlRoot
         };
         using var cancellationSource = new CancellationTokenSource();
-        var progressDialogClosed = false;
         var copyFinished = false;
         progressDialog.Closing += (_, _) =>
         {
-            progressDialogClosed = true;
             if (!copyFinished)
             {
                 cancellationSource.Cancel();
@@ -1424,23 +831,13 @@ public sealed partial class LibraryPage : Page
 
         try
         {
-            var progressDialogOperation = progressDialog.ShowAsync();
-            InstanceProfile duplicate;
-            try
+            InstanceProfile? duplicate = null;
+            await DialogHelper.RunWithProgressDialogAsync(progressDialog, XamlRoot, async () =>
             {
-                duplicate = await ViewModel.DuplicateProfileAsync(profileId, nameInput.Text, progress, cancellationSource.Token);
+                duplicate = await ViewModel.DuplicateProfileAsync(profileId, nameInput.Text, progress, cancellationSource.Token, copyOptions);
                 copyFinished = true;
-            }
-            finally
-            {
-                if (!progressDialogClosed)
-                {
-                    copyFinished = true;
-                    progressDialog.Hide();
-                }
-
-                await progressDialogOperation;
-            }
+            });
+            if (duplicate is null) return;
 
             RefreshGroupFilterOptions();
             ApplyLibraryFilter();
@@ -1448,7 +845,7 @@ public sealed partial class LibraryPage : Page
             ErrorInfoBar.IsOpen = false;
             RepairInfoBar.Severity = InfoBarSeverity.Success;
             RepairInfoBar.Title = "实例副本已创建";
-            RepairInfoBar.Message = $"“{duplicate.Name}”保存在 {ViewModel.GetInstanceGameDirectory(duplicate.Id)}。";
+            RepairInfoBar.Message = AppLanguageService.Format("“{0}”保存在 {1}。", duplicate.Name, ViewModel.GetInstanceGameDirectory(duplicate.Id));
             RepairInfoBar.IsOpen = true;
             await App.CurrentApp.Logger.InformationAsync("profile.duplicated", $"Duplicated instance {profile.Name} as {duplicate.Name}.");
         }
@@ -1473,97 +870,6 @@ public sealed partial class LibraryPage : Page
         {
             await App.CurrentApp.Logger.ErrorAsync("profile.duplicate_failed", "The Minecraft instance could not be duplicated.", exception);
             ShowError("无法复制实例", "请检查磁盘空间后重试。原实例文件不会被修改。", exception.Message);
-        }
-    }
-
-    private async void ExportModrinthPack_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is not FrameworkElement { Tag: Guid profileId }) return;
-        var profile = ViewModel.Profiles.FirstOrDefault(item => item.Id == profileId);
-        if (profile is null) return;
-
-        try
-        {
-            var windowId = Microsoft.UI.Win32Interop.GetWindowIdFromWindow(App.CurrentApp.WindowHandle);
-            var picker = new FileSavePicker(windowId)
-            {
-                SuggestedFileName = profile.Name,
-                DefaultFileExtension = ".mrpack",
-                CommitButtonText = "导出整合包"
-            };
-            picker.FileTypeChoices.Add("Modrinth 整合包", new List<string> { ".mrpack" });
-            var destination = await picker.PickSaveFileAsync();
-            if (destination is null) return;
-
-            using var cancellationSource = new CancellationTokenSource();
-            var exportDialog = new ContentDialog
-            {
-                Title = "正在导出整合包",
-                Content = new StackPanel
-                {
-                    Spacing = 10,
-                    Children =
-                    {
-                        new TextBlock { Text = "正在生成可分享的 Modrinth .mrpack 文件…", TextWrapping = TextWrapping.Wrap },
-                        new ProgressBar { IsIndeterminate = true },
-                        new TextBlock
-                        {
-                            Text = "会包含实例配置、资源包和光影；世界存档、截图及账号设置不会导出。无法确认 Modrinth 来源的本地 JAR 会跳过。",
-                            FontSize = 12,
-                            TextWrapping = TextWrapping.Wrap,
-                            Foreground = (Microsoft.UI.Xaml.Media.Brush)Microsoft.UI.Xaml.Application.Current.Resources["SakanaMutedBrush"]
-                        }
-                    }
-                },
-                CloseButtonText = "取消导出",
-                XamlRoot = XamlRoot
-            };
-            var exportDialogClosed = false;
-            var exportFinished = false;
-            exportDialog.Closing += (_, _) =>
-            {
-                exportDialogClosed = true;
-                if (!exportFinished) cancellationSource.Cancel();
-            };
-
-            try
-            {
-                var dialogOperation = exportDialog.ShowAsync();
-                ModrinthModpackExportResult result;
-                try
-                {
-                    result = await ViewModel.ExportModrinthPackAsync(profileId, destination.Path, cancellationSource.Token);
-                    exportFinished = true;
-                }
-                finally
-                {
-                    if (!exportDialogClosed)
-                    {
-                        exportFinished = true;
-                        exportDialog.Hide();
-                    }
-
-                    await dialogOperation;
-                }
-
-                RepairInfoBar.Severity = result.LocalModFilesOmitted > 0 ? InfoBarSeverity.Warning : InfoBarSeverity.Success;
-                RepairInfoBar.Title = result.LocalModFilesOmitted > 0 ? "整合包已导出，部分本地模组已跳过" : "整合包已导出";
-                RepairInfoBar.Message = $"{destination.Path} · {result.ModrinthFilesIncluded} 个 Modrinth 文件，{result.OverrideFilesIncluded} 个配置/资源文件。未打包 {result.LocalModFilesOmitted} 个无法确认 Modrinth 来源的本地 JAR。";
-                RepairInfoBar.IsOpen = true;
-                await App.CurrentApp.Logger.InformationAsync("modpack.exported", $"Exported instance {profile.Name} to a Modrinth modpack with {result.ModrinthFilesIncluded} remote files and {result.OverrideFilesIncluded} overrides.");
-            }
-            catch (OperationCanceledException) when (cancellationSource.IsCancellationRequested)
-            {
-                RepairInfoBar.Severity = InfoBarSeverity.Informational;
-                RepairInfoBar.Title = "整合包导出已取消";
-                RepairInfoBar.Message = "没有覆盖目标文件。";
-                RepairInfoBar.IsOpen = true;
-            }
-        }
-        catch (Exception exception)
-        {
-            await App.CurrentApp.Logger.ErrorAsync("modpack.export_failed", "The instance could not be exported as a Modrinth modpack.", exception);
-            ShowError("无法导出整合包", "请检查目标位置的磁盘空间，并查看 Sakana 日志。", exception.Message);
         }
     }
 
@@ -1629,7 +935,7 @@ public sealed partial class LibraryPage : Page
                 DefaultButton = ContentDialogButton.Primary,
                 XamlRoot = XamlRoot
             };
-            if (await selectionDialog.ShowAsync() != ContentDialogResult.Primary ||
+            if (await DialogHelper.ShowSafeAsync(selectionDialog, XamlRoot) != ContentDialogResult.Primary ||
                 versionPicker.SelectedItem is not ComboBoxItem { Tag: ModrinthModRelease selectedVersion })
             {
                 return;
@@ -1661,7 +967,7 @@ public sealed partial class LibraryPage : Page
                     {
                         Text = "就地更新会先暂存和校验文件。默认保留本地修改、世界存档、截图和游戏设置；整合包移除的文件也会留在实例中。",
                         TextWrapping = TextWrapping.Wrap,
-                        Foreground = (Microsoft.UI.Xaml.Media.Brush)Microsoft.UI.Xaml.Application.Current.Resources["SakanaMutedBrush"]
+                        Foreground = GetThemeBrush("SakanaMutedBrush")
                     });
                 }
                 else
@@ -1670,7 +976,7 @@ public sealed partial class LibraryPage : Page
                     {
                         Text = "此版本更改了 Minecraft 或加载器版本，不能就地更新；创建更新副本可以保留当前实例。",
                         TextWrapping = TextWrapping.Wrap,
-                        Foreground = (Microsoft.UI.Xaml.Media.Brush)Microsoft.UI.Xaml.Application.Current.Resources["SakanaMutedBrush"]
+                        Foreground = GetThemeBrush("SakanaMutedBrush")
                     });
                 }
 
@@ -1756,7 +1062,7 @@ public sealed partial class LibraryPage : Page
                     Text = "就地更新不会删除旧版文件，也不会迁移世界存档、截图或其他个人数据。未勾选的本地冲突会保留原样。",
                     TextWrapping = TextWrapping.Wrap,
                     FontSize = 12,
-                    Foreground = (Microsoft.UI.Xaml.Media.Brush)Microsoft.UI.Xaml.Application.Current.Resources["SakanaMutedBrush"]
+                    Foreground = GetThemeBrush("SakanaMutedBrush")
                 });
 
                 var previewDialog = new ContentDialog
@@ -1774,7 +1080,7 @@ public sealed partial class LibraryPage : Page
                     DefaultButton = ContentDialogButton.Primary,
                     XamlRoot = XamlRoot
                 };
-                var previewResult = await previewDialog.ShowAsync();
+                var previewResult = await DialogHelper.ShowSafeAsync(previewDialog, XamlRoot);
                 if (previewResult == ContentDialogResult.Primary && preview.SupportsInPlaceUpdate)
                 {
                     var selectedConflicts = conflictChoices
@@ -1789,10 +1095,9 @@ public sealed partial class LibraryPage : Page
                             Content = $"你选择覆盖 {selectedConflicts.Length} 个本地修改文件。Sakana 会先备份这些文件；如果更新失败会尝试自动恢复。未勾选的冲突和整合包移除的文件会保留。",
                             PrimaryButtonText = "覆盖所选文件并更新",
                             CloseButtonText = "返回",
-                            DefaultButton = ContentDialogButton.Close,
-                            XamlRoot = XamlRoot
+                            DefaultButton = ContentDialogButton.Close
                         };
-                        if (await confirmation.ShowAsync() != ContentDialogResult.Primary) return;
+                        if (await DialogHelper.ShowSafeAsync(confirmation, XamlRoot) != ContentDialogResult.Primary) return;
                     }
 
                     var updateProgressDialog = new ContentDialog
@@ -1810,13 +1115,10 @@ public sealed partial class LibraryPage : Page
                                     TextWrapping = TextWrapping.Wrap
                                 }
                             }
-                        },
-                        XamlRoot = XamlRoot
+                        }
                     };
-                    var progressDialogOperation = updateProgressDialog.ShowAsync();
-                    await Task.Yield();
-                    ModrinthModpackUpdateResult updateResult;
-                    try
+                    ModrinthModpackUpdateResult? updateResult = null;
+                    await DialogHelper.RunWithProgressDialogAsync(updateProgressDialog, XamlRoot, async () =>
                     {
                         updateResult = await ViewModel.ApplyModrinthPackUpdateAsync(
                             profileId,
@@ -1824,15 +1126,11 @@ public sealed partial class LibraryPage : Page
                             selectedVersion.VersionId,
                             selectedVersion.VersionNumber,
                             selectedConflicts);
-                    }
-                    finally
-                    {
-                        updateProgressDialog.Hide();
-                        await progressDialogOperation;
-                    }
+                    });
+                    if (updateResult is null) return;
                     RepairInfoBar.Severity = InfoBarSeverity.Success;
                     RepairInfoBar.Title = "整合包已就地更新";
-                    RepairInfoBar.Message = $"新增 {updateResult.InstalledFiles} 个文件，更新 {updateResult.UpdatedFiles} 个文件；保留本地文件 {updateResult.PreservedLocalFiles} 个，保留整合包移除文件 {updateResult.RetainedRemovedFiles} 个。";
+                    RepairInfoBar.Message = AppLanguageService.Format("新增 {0} 个文件，更新 {1} 个文件；保留本地文件 {2} 个，保留整合包移除文件 {3} 个。", updateResult.InstalledFiles, updateResult.UpdatedFiles, updateResult.PreservedLocalFiles, updateResult.RetainedRemovedFiles);
                     RepairInfoBar.IsOpen = true;
                 }
                 else if (previewResult == ContentDialogResult.Secondary ||
@@ -1911,7 +1209,7 @@ public sealed partial class LibraryPage : Page
             DefaultButton = ContentDialogButton.Primary,
             XamlRoot = XamlRoot
         };
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+        if (await DialogHelper.ShowSafeAsync(dialog, XamlRoot) != ContentDialogResult.Primary)
         {
             return;
         }
@@ -1923,7 +1221,7 @@ public sealed partial class LibraryPage : Page
             UpdateLibraryListVisibility();
             RepairInfoBar.Severity = InfoBarSeverity.Success;
             RepairInfoBar.Title = "实例已重命名";
-            RepairInfoBar.Message = $"新名称：{nameInput.Text.Trim()}";
+            RepairInfoBar.Message = AppLanguageService.Format("新名称：{0}", nameInput.Text.Trim());
             RepairInfoBar.IsOpen = true;
             ErrorInfoBar.IsOpen = false;
             await App.CurrentApp.Logger.InformationAsync("profile.renamed", $"Renamed instance {profile.Name} to {nameInput.Text.Trim()}.");
@@ -1992,7 +1290,7 @@ public sealed partial class LibraryPage : Page
             DefaultButton = ContentDialogButton.Close,
             XamlRoot = XamlRoot
         };
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+        if (await DialogHelper.ShowSafeAsync(dialog, XamlRoot) != ContentDialogResult.Primary)
         {
             return;
         }
@@ -2046,1309 +1344,329 @@ public sealed partial class LibraryPage : Page
         }
     }
 
-    private async void ManageMods_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is not FrameworkElement { Tag: Guid profileId })
-        {
-            return;
-        }
-
-        var profile = ViewModel.Profiles.FirstOrDefault(item => item.Id == profileId);
-        if (profile is null)
-        {
-            return;
-        }
-
-        try
-        {
-            await ShowLocalModsDialogAsync(profileId, profile.Name);
-        }
-        catch (Exception exception)
-        {
-            await App.CurrentApp.Logger.ErrorAsync("mods.manager_failed", "The local mod manager could not be opened.", exception);
-            ShowError("无法打开模组管理", "Sakana 无法读取这个实例的模组目录。", exception.Message);
-        }
-    }
-
-    private async void ManagePacks_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is not FrameworkElement { Tag: Guid profileId })
-        {
-            return;
-        }
-
-        var profile = ViewModel.Profiles.FirstOrDefault(item => item.Id == profileId);
-        if (profile is null)
-        {
-            return;
-        }
-
-        try
-        {
-            await ShowLocalPacksDialogAsync(profileId, profile.Name, profile.VersionId);
-        }
-        catch (Exception exception)
-        {
-            await App.CurrentApp.Logger.ErrorAsync("packs.manager_failed", "The local resource/shader pack manager could not be opened.", exception);
-            ShowError("无法打开内容包管理", "Sakana 无法读取这个实例的内容目录。", exception.Message);
-        }
-    }
-
-    private async Task ShowLocalPacksDialogAsync(Guid profileId, string profileName, string minecraftVersion)
-    {
-        var kindInput = new ComboBox { Width = 145 };
-        kindInput.Items.Add(new ComboBoxItem { Content = "资源包", Tag = MinecraftLocalPackKind.ResourcePack });
-        kindInput.Items.Add(new ComboBoxItem { Content = "光影包", Tag = MinecraftLocalPackKind.ShaderPack });
-        kindInput.Items.Add(new ComboBoxItem { Content = "数据包", Tag = MinecraftLocalPackKind.DataPack });
-        kindInput.SelectedIndex = 0;
-        var worldInput = new ComboBox { Width = 170, PlaceholderText = "选择世界", Visibility = Visibility.Collapsed };
-        var addButton = new Button { Content = "＋ 添加 ZIP", Width = 112, HorizontalAlignment = HorizontalAlignment.Left };
-        var browseButton = new Button { Content = "从 Modrinth 下载", Width = 148, HorizontalAlignment = HorizontalAlignment.Left };
-        var queryInput = new TextBox { PlaceholderText = "搜索名称；留空可浏览热门内容", MaxLength = 100, MinWidth = 250 };
-        var searchButton = new Button { Content = "搜索", MinWidth = 76 };
-        var sortInput = CreateModrinthSortPicker();
-        var loadMoreButton = new Button { Content = "加载更多", Visibility = Visibility.Collapsed };
-        var searchStatus = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap };
-        var searchResults = new StackPanel { Spacing = 8 };
-        var searchPanel = new StackPanel { Spacing = 8, Visibility = Visibility.Collapsed };
-        var summaryText = new TextBlock { FontSize = 12, Foreground = (Microsoft.UI.Xaml.Media.Brush)Microsoft.UI.Xaml.Application.Current.Resources["SakanaMutedBrush"] };
-        var feedbackText = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap };
-        var packsPanel = new StackPanel { Spacing = 8 };
-        var content = new StackPanel { Spacing = 12 };
-        content.Children.Add(new TextBlock
-        {
-            Text = $"内容保存在“{profileName}”自己的游戏目录中（Minecraft {minecraftVersion}）。光影包需要安装 Iris 等兼容渲染器；数据包安装到所选世界并在世界的数据包列表中启用。",
-            TextWrapping = TextWrapping.Wrap,
-            FontSize = 12
-        });
-        var controls = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        controls.Children.Add(kindInput);
-        controls.Children.Add(worldInput);
-        controls.Children.Add(addButton);
-        content.Children.Add(controls);
-        var downloadRow = new StackPanel { Orientation = Orientation.Horizontal };
-        downloadRow.Children.Add(browseButton);
-        content.Children.Add(downloadRow);
-        var searchControls = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        searchControls.Children.Add(queryInput);
-        searchControls.Children.Add(sortInput);
-        searchControls.Children.Add(searchButton);
-        searchPanel.Children.Add(new TextBlock
-        {
-            Text = $"Modrinth · Minecraft {minecraftVersion}",
-            FontSize = 12
-        });
-        searchPanel.Children.Add(searchControls);
-        searchPanel.Children.Add(searchStatus);
-        searchPanel.Children.Add(loadMoreButton);
-        searchPanel.Children.Add(new ScrollViewer
-        {
-            Content = searchResults,
-            MaxHeight = 230,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto
-        });
-        content.Children.Add(searchPanel);
-        content.Children.Add(summaryText);
-        content.Children.Add(feedbackText);
-        content.Children.Add(new ScrollViewer
-        {
-            Content = packsPanel,
-            MaxHeight = 380,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto
-        });
-
-        var dialog = new ContentDialog
-        {
-            Title = $"{profileName} · 内容包管理",
-            Content = content,
-            CloseButtonText = "关闭",
-            XamlRoot = XamlRoot
-        };
-        var searchOffset = 0;
-        var searchTotalHits = 0;
-        var searchInProgress = false;
-        string? lastSearchQuery = null;
-        string? lastSortOrder = null;
-        ModrinthContentKind? lastKind = null;
-        var suppressWorldSelectionChanged = false;
-
-        MinecraftLocalPackKind GetKind() => (kindInput.SelectedItem as ComboBoxItem)?.Tag is MinecraftLocalPackKind kind
-            ? kind
-            : MinecraftLocalPackKind.ResourcePack;
-
-        ModrinthContentKind GetModrinthKind() => GetKind() switch
-        {
-            MinecraftLocalPackKind.ResourcePack => ModrinthContentKind.ResourcePack,
-            MinecraftLocalPackKind.ShaderPack => ModrinthContentKind.ShaderPack,
-            _ => ModrinthContentKind.DataPack
-        };
-
-        string GetContentKindName() => GetKind() switch
-        {
-            MinecraftLocalPackKind.ResourcePack => "资源包",
-            MinecraftLocalPackKind.ShaderPack => "光影包",
-            MinecraftLocalPackKind.DataPack => "数据包",
-            _ => "内容包"
-        };
-
-        string? GetSelectedWorldName() => worldInput.SelectedItem is ComboBoxItem { Tag: string folderName }
-            ? folderName
-            : null;
-
-        async Task RefreshWorldChoicesAsync()
-        {
-            suppressWorldSelectionChanged = true;
-            worldInput.Items.Clear();
-            try
-            {
-                foreach (var worldName in await ViewModel.ListMinecraftWorldsAsync(profileId))
-                {
-                    worldInput.Items.Add(new ComboBoxItem { Content = worldName, Tag = worldName });
-                }
-
-                worldInput.SelectedIndex = worldInput.Items.Count > 0 ? 0 : -1;
-            }
-            finally
-            {
-                suppressWorldSelectionChanged = false;
-            }
-        }
-
-        async Task RefreshPacksAsync()
-        {
-            var kind = GetKind();
-            packsPanel.Children.Clear();
-            var worldName = kind == MinecraftLocalPackKind.DataPack ? GetSelectedWorldName() : null;
-            if (kind == MinecraftLocalPackKind.DataPack && worldName is null)
-            {
-                summaryText.Text = "此实例尚未发现世界";
-                return;
-            }
-
-            var packs = await ViewModel.ListLocalPacksAsync(profileId, kind, worldName);
-            summaryText.Text = packs.Count == 0
-                ? $"此{GetContentKindName()}尚未添加"
-                : $"{GetContentKindName()} · {packs.Count} 个";
-            if (packs.Count == 0)
-            {
-                var emptyHelpText = kind switch
-                {
-                    MinecraftLocalPackKind.ResourcePack => string.Empty,
-                    MinecraftLocalPackKind.ShaderPack => string.Empty,
-                    _ => "数据包保存在所选世界的 datapacks 目录中，可在 Minecraft 世界的数据包列表中启用。"
-                };
-                if (!string.IsNullOrWhiteSpace(emptyHelpText))
-                {
-                    packsPanel.Children.Add(new TextBlock
-                    {
-                        Text = emptyHelpText,
-                        TextWrapping = TextWrapping.Wrap,
-                        Foreground = (Microsoft.UI.Xaml.Media.Brush)Microsoft.UI.Xaml.Application.Current.Resources["SakanaMutedBrush"]
-                    });
-                }
-
-                return;
-            }
-
-            foreach (var pack in packs)
-            {
-                var toggle = new ToggleSwitch
-                {
-                    Header = pack.DisplayName,
-                    IsOn = pack.IsEnabled,
-                    OnContent = "启用",
-                    OffContent = "已停用",
-                    MinWidth = 160
-                };
-                var details = new List<string>();
-                if (!string.IsNullOrWhiteSpace(pack.Details)) details.Add(pack.Details);
-                details.Add(FormatFileSize(pack.SizeBytes));
-                details.Add(pack.FileName);
-                var detailsText = new TextBlock
-                {
-                    Text = string.Join(" · ", details),
-                    FontSize = 11,
-                    TextWrapping = TextWrapping.Wrap,
-                    Foreground = (Microsoft.UI.Xaml.Media.Brush)Microsoft.UI.Xaml.Application.Current.Resources["SakanaMutedBrush"]
-                };
-                var removeButton = new Button { Content = "移除", VerticalAlignment = VerticalAlignment.Center };
-                var row = new Grid { ColumnSpacing = 12, Margin = new Thickness(0, 0, 0, 8) };
-                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                var info = new StackPanel { Spacing = 2 };
-                info.Children.Add(toggle);
-                info.Children.Add(detailsText);
-                row.Children.Add(info);
-                Grid.SetColumn(removeButton, 1);
-                row.Children.Add(removeButton);
-                packsPanel.Children.Add(new Border
-                {
-                    CornerRadius = new CornerRadius(10),
-                    BorderThickness = new Thickness(1),
-                    BorderBrush = (Microsoft.UI.Xaml.Media.Brush)Microsoft.UI.Xaml.Application.Current.Resources["SakanaStrokeBrush"],
-                    Padding = new Thickness(10),
-                    Child = row
-                });
-
-                toggle.Toggled += async (_, _) =>
-                {
-                    toggle.IsEnabled = false;
-                    try
-                    {
-                        await ViewModel.SetLocalPackEnabledAsync(profileId, kind, pack.FileName, toggle.IsOn, worldName);
-                        feedbackText.Text = $"已{(toggle.IsOn ? "启用" : "停用")} {pack.DisplayName}。";
-                        await RefreshPacksAsync();
-                    }
-                    catch (Exception exception)
-                    {
-                        await App.CurrentApp.Logger.ErrorAsync("packs.toggle_failed", "A resource or shader pack could not be enabled or disabled.", exception);
-                        feedbackText.Text = exception.Message;
-                        await RefreshPacksAsync();
-                    }
-                };
-
-                removeButton.Click += async (_, _) =>
-                {
-                    removeButton.IsEnabled = false;
-                    try
-                    {
-                        await ViewModel.RemoveLocalPackAsync(profileId, kind, pack.FileName, worldName);
-                        feedbackText.Text = $"已移除 {pack.DisplayName}。";
-                        await RefreshPacksAsync();
-                    }
-                    catch (Exception exception)
-                    {
-                        await App.CurrentApp.Logger.ErrorAsync("packs.remove_failed", "A resource or shader pack could not be removed.", exception);
-                        feedbackText.Text = exception.Message;
-                        removeButton.IsEnabled = true;
-                    }
-                };
-            }
-        }
-
-        kindInput.SelectionChanged += async (_, _) =>
-        {
-            try
-            {
-                feedbackText.Text = string.Empty;
-                searchResults.Children.Clear();
-                searchOffset = 0;
-                searchTotalHits = 0;
-                loadMoreButton.Visibility = Visibility.Collapsed;
-                searchStatus.Text = string.Empty;
-                var isDataPack = GetKind() == MinecraftLocalPackKind.DataPack;
-                worldInput.Visibility = isDataPack ? Visibility.Visible : Visibility.Collapsed;
-                if (isDataPack)
-                {
-                    await RefreshWorldChoicesAsync();
-                }
-                await RefreshPacksAsync();
-            }
-            catch (Exception exception)
-            {
-                feedbackText.Text = exception.Message;
-            }
-        };
-
-        worldInput.SelectionChanged += async (_, _) =>
-        {
-            if (suppressWorldSelectionChanged || GetKind() != MinecraftLocalPackKind.DataPack)
-            {
-                return;
-            }
-
-            try
-            {
-                await RefreshPacksAsync();
-            }
-            catch (Exception exception)
-            {
-                feedbackText.Text = exception.Message;
-            }
-        };
-
-        browseButton.Click += (_, _) =>
-        {
-            searchPanel.Visibility = searchPanel.Visibility == Visibility.Visible
-                ? Visibility.Collapsed
-                : Visibility.Visible;
-            if (searchPanel.Visibility == Visibility.Visible)
-            {
-                queryInput.Focus(FocusState.Programmatic);
-            }
-        };
-
-        async Task SearchContentAsync(bool loadMore)
-        {
-            if (searchInProgress)
-            {
-                return;
-            }
-
-            var kind = GetModrinthKind();
-            var sortOrder = GetModrinthSortOrder(sortInput);
-            if (loadMore && (!string.Equals(lastSearchQuery, queryInput.Text, StringComparison.Ordinal) ||
-                             !string.Equals(lastSortOrder, sortOrder, StringComparison.Ordinal) ||
-                             lastKind != kind))
-            {
-                loadMore = false;
-            }
-
-            searchInProgress = true;
-            searchButton.IsEnabled = false;
-            loadMoreButton.IsEnabled = false;
-            if (!loadMore)
-            {
-                searchOffset = 0;
-                searchTotalHits = 0;
-                lastSearchQuery = queryInput.Text;
-                lastSortOrder = sortOrder;
-                lastKind = kind;
-                searchResults.Children.Clear();
-                loadMoreButton.Visibility = Visibility.Collapsed;
-            }
-
-            searchStatus.Text = loadMore
-                ? $"正在加载更多 Modrinth {GetContentKindName()}…"
-                : $"正在搜索兼容的 Modrinth {GetContentKindName()}…";
-            try
-            {
-                var page = await ViewModel.SearchModrinthContentAsync(profileId, kind, queryInput.Text, sortOrder, searchOffset);
-                var projects = page.Projects;
-                searchOffset = Math.Min(page.Offset + page.Limit, page.TotalHits);
-                searchTotalHits = page.TotalHits;
-                searchStatus.Text = searchTotalHits == 0
-                    ? $"没有找到适配 Minecraft {minecraftVersion} 的{GetContentKindName()}。试试其他关键词。"
-                    : $"找到 {searchTotalHits:N0} 个项目，当前显示 {Math.Min(searchOffset, searchTotalHits):N0} 个。选择版本后即可安装到此实例。";
-                if (searchTotalHits > 10000 && searchOffset >= 10000)
-                {
-                    searchStatus.Text += " Modrinth 的单次搜索最多可浏览 10,000 项。";
-                }
-                loadMoreButton.Visibility = searchOffset < searchTotalHits && searchOffset < 10000 ? Visibility.Visible : Visibility.Collapsed;
-
-                foreach (var project in projects)
-                {
-                    var projectPanel = new StackPanel { Spacing = 4 };
-                    projectPanel.Children.Add(CreateModrinthProjectSummary(project, minecraftVersion));
-
-                    var versionInput = new ComboBox
-                    {
-                        PlaceholderText = "选择版本",
-                        MinWidth = 220,
-                        Visibility = Visibility.Collapsed
-                    };
-                    var chooseVersionButton = new Button { Content = "选择版本" };
-                    var installButton = new Button { Content = "安装", Visibility = Visibility.Collapsed };
-                    var projectActions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-                    projectActions.Children.Add(chooseVersionButton);
-                    projectActions.Children.Add(versionInput);
-                    projectActions.Children.Add(installButton);
-                    projectPanel.Children.Add(projectActions);
-                    searchResults.Children.Add(new Border
-                    {
-                        CornerRadius = new CornerRadius(8),
-                        BorderThickness = new Thickness(1),
-                        BorderBrush = (Microsoft.UI.Xaml.Media.Brush)Microsoft.UI.Xaml.Application.Current.Resources["SakanaStrokeBrush"],
-                        Padding = new Thickness(10),
-                        Child = projectPanel
-                    });
-
-                    chooseVersionButton.Click += async (_, _) =>
-                    {
-                        chooseVersionButton.IsEnabled = false;
-                        searchStatus.Text = $"正在读取 {project.Title} 的 Minecraft {minecraftVersion} 兼容版本…";
-                        try
-                        {
-                            var releases = await ViewModel.GetCompatibleModrinthContentVersionsAsync(profileId, kind, project.ProjectId);
-                            versionInput.Items.Clear();
-                            foreach (var release in releases)
-                            {
-                                var loaders = release.Loaders.Count == 0 ? "未标注加载器" : string.Join(", ", release.Loaders);
-                                versionInput.Items.Add(new ComboBoxItem
-                                {
-                                    Content = $"{release.VersionNumber} · {release.VersionType} · {loaders} · {FormatFileSize(release.SizeBytes)}",
-                                    Tag = release
-                                });
-                            }
-
-                            if (versionInput.Items.Count == 0)
-                            {
-                                searchStatus.Text = $"此项目没有适配 Minecraft {minecraftVersion} 且包含 ZIP 文件的{GetContentKindName()}版本。";
-                                return;
-                            }
-
-                            versionInput.SelectedIndex = 0;
-                            versionInput.Visibility = Visibility.Visible;
-                            installButton.Visibility = Visibility.Visible;
-                            searchStatus.Text = GetKind() switch
-                            {
-                                MinecraftLocalPackKind.ShaderPack => $"{project.Title}：选择一个兼容版本。",
-                                MinecraftLocalPackKind.DataPack => $"{project.Title}：选择一个适配 Minecraft {minecraftVersion} 的版本。",
-                                _ => $"{project.Title}：选择一个适配 Minecraft {minecraftVersion} 的版本。"
-                            };
-                        }
-                        catch (Exception exception)
-                        {
-                            await App.CurrentApp.Logger.ErrorAsync("modrinth.pack_versions_failed", "Compatible Modrinth pack versions could not be loaded.", exception);
-                            searchStatus.Text = exception.Message;
-                        }
-                        finally
-                        {
-                            chooseVersionButton.IsEnabled = true;
-                        }
-                    };
-
-                    installButton.Click += async (_, _) =>
-                    {
-                        if (versionInput.SelectedItem is not ComboBoxItem { Tag: ModrinthModRelease release })
-                        {
-                            return;
-                        }
-
-                        installButton.IsEnabled = false;
-                        chooseVersionButton.IsEnabled = false;
-                        var selectedWorldName = kind == ModrinthContentKind.DataPack ? GetSelectedWorldName() : null;
-                        if (kind == ModrinthContentKind.DataPack && selectedWorldName is null)
-                        {
-                            searchStatus.Text = "先选择一个世界；如果列表为空，请在此实例中创建或打开一个世界。";
-                            installButton.IsEnabled = true;
-                            chooseVersionButton.IsEnabled = true;
-                            return;
-                        }
-
-                        searchStatus.Text = $"正在下载并验证 {project.Title}…";
-                        try
-                        {
-                            var result = await ViewModel.InstallModrinthContentVersionAsync(profileId, kind, release.VersionId, selectedWorldName);
-                            feedbackText.Text = result.InstalledCount == 0
-                                ? $"{GetContentKindName()}已存在；没有重复安装。"
-                                : kind == ModrinthContentKind.DataPack
-                                    ? $"已将数据包 {result.FileName} 安装到世界“{selectedWorldName}”。进入该世界的数据包列表启用它。"
-                                    : $"已安装{GetContentKindName()} {result.FileName}。";
-                            searchStatus.Text = feedbackText.Text;
-                            await RefreshPacksAsync();
-                        }
-                        catch (Exception exception)
-                        {
-                            await App.CurrentApp.Logger.ErrorAsync("modrinth.pack_install_failed", "The selected Modrinth resource or shader pack could not be installed.", exception);
-                            searchStatus.Text = exception.Message;
-                        }
-                        finally
-                        {
-                            installButton.IsEnabled = true;
-                            chooseVersionButton.IsEnabled = true;
-                        }
-                    };
-                }
-            }
-            catch (Exception exception)
-            {
-                await App.CurrentApp.Logger.ErrorAsync("modrinth.pack_search_failed", "Modrinth resource or shader pack search failed.", exception);
-                searchStatus.Text = $"搜索失败：{exception.Message}";
-            }
-            finally
-            {
-                searchInProgress = false;
-                searchButton.IsEnabled = true;
-                loadMoreButton.IsEnabled = true;
-            }
-        }
-
-        searchButton.Click += async (_, _) => await SearchContentAsync(loadMore: false);
-        loadMoreButton.Click += async (_, _) => await SearchContentAsync(loadMore: true);
-        queryInput.KeyDown += async (_, args) =>
-        {
-            if (args.Key == Windows.System.VirtualKey.Enter)
-            {
-                args.Handled = true;
-                await SearchContentAsync(loadMore: false);
-            }
-        };
-        sortInput.SelectionChanged += async (_, _) =>
-        {
-            if (lastSearchQuery is not null)
-            {
-                await SearchContentAsync(loadMore: false);
-            }
-        };
-
-        addButton.Click += async (_, _) =>
-        {
-            addButton.IsEnabled = false;
-            var kind = GetKind();
-            try
-            {
-                var worldName = kind == MinecraftLocalPackKind.DataPack ? GetSelectedWorldName() : null;
-                if (kind == MinecraftLocalPackKind.DataPack && worldName is null)
-                {
-                    feedbackText.Text = "先选择一个世界；如果列表为空，请在此实例中创建或打开一个世界。";
-                    return;
-                }
-
-                var windowId = Microsoft.UI.Win32Interop.GetWindowIdFromWindow(App.CurrentApp.WindowHandle);
-                var picker = new FileOpenPicker(windowId);
-                picker.FileTypeFilter.Add(".zip");
-                picker.CommitButtonText = "添加 ZIP";
-                var selectedFiles = await picker.PickMultipleFilesAsync();
-                if (selectedFiles.Count == 0)
-                {
-                    return;
-                }
-
-                var result = await ViewModel.ImportLocalPacksAsync(profileId, kind, selectedFiles.Select(file => file.Path).ToArray(), worldName);
-                feedbackText.Text = kind == MinecraftLocalPackKind.DataPack
-                    ? $"已向世界“{worldName}”添加 {result.ImportedCount} 个数据包；跳过同名文件 {result.SkippedDuplicateCount} 个。"
-                    : $"已添加 {result.ImportedCount} 个包；跳过同名文件 {result.SkippedDuplicateCount} 个。";
-                await RefreshPacksAsync();
-            }
-            catch (Exception exception)
-            {
-                await App.CurrentApp.Logger.ErrorAsync("packs.import_failed", "Local resource or shader packs could not be imported.", exception);
-                feedbackText.Text = exception.Message;
-            }
-            finally
-            {
-                addButton.IsEnabled = true;
-            }
-        };
-
-        await RefreshPacksAsync();
-        await dialog.ShowAsync();
-    }
-
-    private async Task ShowLocalModsDialogAsync(Guid profileId, string profileName)
-    {
-        var summaryText = new TextBlock { FontSize = 12, Foreground = (Microsoft.UI.Xaml.Media.Brush)Microsoft.UI.Xaml.Application.Current.Resources["SakanaMutedBrush"] };
-        var feedbackText = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap };
-        var modsPanel = new StackPanel { Spacing = 8 };
-        var addButton = new Button { Content = "＋ 添加本地模组", HorizontalAlignment = HorizontalAlignment.Left };
-        var downloadButton = new Button { Content = "从 Modrinth 下载", HorizontalAlignment = HorizontalAlignment.Left };
-        var checkUpdatesButton = new Button { Content = "检查更新", HorizontalAlignment = HorizontalAlignment.Left };
-        var availableUpdates = new Dictionary<string, ModrinthModUpdate>(StringComparer.OrdinalIgnoreCase);
-        var queryInput = new TextBox { PlaceholderText = "搜索模组；留空可浏览热门项目", MaxLength = 100, MinWidth = 250 };
-        var searchButton = new Button { Content = "搜索", MinWidth = 76 };
-        var sortInput = CreateModrinthSortPicker();
-        var loadMoreButton = new Button { Content = "加载更多", Visibility = Visibility.Collapsed };
-        var searchStatus = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap };
-        var searchResults = new StackPanel { Spacing = 8 };
-        var searchPanel = new StackPanel { Spacing = 8, Visibility = Visibility.Collapsed };
-        var searchOffset = 0;
-        var searchTotalHits = 0;
-        var searchInProgress = false;
-        string? lastSearchQuery = null;
-        string? lastSortOrder = null;
-        searchPanel.Children.Add(new TextBlock
-        {
-            Text = $"Modrinth · Minecraft {ViewModel.Profiles.First(item => item.Id == profileId).VersionId} · {ViewModel.Profiles.First(item => item.Id == profileId).VersionLabel.Split('·').Last().Trim()}",
-            FontSize = 12
-        });
-        var searchControls = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        searchControls.Children.Add(queryInput);
-        searchControls.Children.Add(sortInput);
-        searchControls.Children.Add(searchButton);
-        searchPanel.Children.Add(searchControls);
-        searchPanel.Children.Add(searchStatus);
-        searchPanel.Children.Add(loadMoreButton);
-        searchPanel.Children.Add(new ScrollViewer
-        {
-            Content = searchResults,
-            MaxHeight = 210,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto
-        });
-        var actionButtons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        actionButtons.Children.Add(addButton);
-        actionButtons.Children.Add(downloadButton);
-        actionButtons.Children.Add(checkUpdatesButton);
-        var content = new StackPanel { Spacing = 12 };
-        content.Children.Add(new TextBlock
-        {
-            Text = "模组只放在这个实例中。可安装适配当前 Minecraft/加载器版本的 Modrinth 模组及必需依赖，也可从本地添加；支持启用、停用、移除，并检查 Sakana 通过 Modrinth 安装且未被修改的模组更新。",
-            TextWrapping = TextWrapping.Wrap,
-            FontSize = 12
-        });
-        content.Children.Add(actionButtons);
-        content.Children.Add(searchPanel);
-        content.Children.Add(summaryText);
-        content.Children.Add(feedbackText);
-        content.Children.Add(new ScrollViewer
-        {
-            Content = modsPanel,
-            MaxHeight = 390,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto
-        });
-
-        var dialog = new ContentDialog
-        {
-            Title = $"{profileName} · 模组",
-            Content = content,
-            CloseButtonText = "关闭",
-            XamlRoot = XamlRoot
-        };
-
-        async Task RefreshModsAsync()
-        {
-            var mods = await ViewModel.ListLocalModsAsync(profileId);
-            modsPanel.Children.Clear();
-            summaryText.Text = mods.Count == 0 ? "尚未添加模组" : $"此实例有 {mods.Count} 个模组";
-            if (mods.Count == 0)
-            {
-                modsPanel.Children.Add(new TextBlock
-                {
-                    Text = "从本地选择一个或多个适用于此加载器的模组 .jar 文件。",
-                    TextWrapping = TextWrapping.Wrap,
-                    Foreground = (Microsoft.UI.Xaml.Media.Brush)Microsoft.UI.Xaml.Application.Current.Resources["SakanaMutedBrush"]
-                });
-                return;
-            }
-
-            foreach (var mod in mods)
-            {
-                var modToggle = new ToggleSwitch
-                {
-                    Header = mod.DisplayName,
-                    IsOn = mod.IsEnabled,
-                    OnContent = "启用",
-                    OffContent = "已停用",
-                    MinWidth = 170
-                };
-                var detailParts = new List<string>();
-                if (!string.IsNullOrWhiteSpace(mod.ModId)) detailParts.Add(mod.ModId);
-                if (!string.IsNullOrWhiteSpace(mod.Version)) detailParts.Add(mod.Version);
-                detailParts.Add(FormatFileSize(mod.SizeBytes));
-                detailParts.Add(mod.FileName);
-                var detailText = new TextBlock
-                {
-                    Text = string.Join(" · ", detailParts),
-                    FontSize = 11,
-                    TextWrapping = TextWrapping.Wrap,
-                    Foreground = (Microsoft.UI.Xaml.Media.Brush)Microsoft.UI.Xaml.Application.Current.Resources["SakanaMutedBrush"]
-                };
-                var removeButton = new Button { Content = "移除", VerticalAlignment = VerticalAlignment.Center };
-                var rowActions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
-                if (availableUpdates.TryGetValue(mod.FileName, out var availableUpdate))
-                {
-                    var updateButton = new Button
-                    {
-                        Content = $"更新到 {availableUpdate.AvailableRelease.VersionNumber}",
-                        VerticalAlignment = VerticalAlignment.Center
-                    };
-                    updateButton.Click += async (_, _) =>
-                    {
-                        updateButton.IsEnabled = false;
-                        feedbackText.Text = $"正在更新 {mod.DisplayName}，并检查必需依赖…";
-                        try
-                        {
-                            var result = await ViewModel.UpdateInstalledModAsync(profileId, mod.FileName, availableUpdate.AvailableRelease.VersionId);
-                            availableUpdates.Clear();
-                            feedbackText.Text = result.InstalledCount == 0
-                                ? $"{mod.DisplayName} 已是最新版本。"
-                                : $"已更新 {mod.DisplayName}，安装或替换 {result.InstalledCount} 个文件；复用了 {result.SkippedDuplicateCount} 个相同文件。";
-                            await RefreshModsAsync();
-                        }
-                        catch (Exception exception)
-                        {
-                            await App.CurrentApp.Logger.ErrorAsync("modrinth.update_failed", "A Modrinth mod update could not be applied.", exception);
-                            feedbackText.Text = $"更新 {mod.DisplayName} 失败：{exception.Message}";
-                            updateButton.IsEnabled = true;
-                        }
-                    };
-                    rowActions.Children.Add(updateButton);
-                }
-
-                rowActions.Children.Add(removeButton);
-                var row = new Grid { ColumnSpacing = 12, Margin = new Thickness(0, 0, 0, 8) };
-                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                var detailsPanel = new StackPanel { Spacing = 2 };
-                detailsPanel.Children.Add(modToggle);
-                detailsPanel.Children.Add(detailText);
-                row.Children.Add(detailsPanel);
-                Grid.SetColumn(rowActions, 1);
-                row.Children.Add(rowActions);
-                modsPanel.Children.Add(new Border
-                {
-                    CornerRadius = new CornerRadius(10),
-                    BorderThickness = new Thickness(1),
-                    BorderBrush = (Microsoft.UI.Xaml.Media.Brush)Microsoft.UI.Xaml.Application.Current.Resources["SakanaStrokeBrush"],
-                    Padding = new Thickness(10),
-                    Child = row
-                });
-
-                modToggle.Toggled += async (_, _) =>
-                {
-                    modToggle.IsEnabled = false;
-                    try
-                    {
-                        await ViewModel.SetLocalModEnabledAsync(profileId, mod.FileName, modToggle.IsOn);
-                        feedbackText.Text = modToggle.IsOn ? $"已启用 {mod.DisplayName}。" : $"已停用 {mod.DisplayName}。";
-                        await RefreshModsAsync();
-                    }
-                    catch (Exception exception)
-                    {
-                        await App.CurrentApp.Logger.ErrorAsync("mods.toggle_failed", "A local mod could not be enabled or disabled.", exception);
-                        feedbackText.Text = exception.Message;
-                        await RefreshModsAsync();
-                    }
-                };
-
-                removeButton.Click += async (_, _) =>
-                {
-                    removeButton.IsEnabled = false;
-                    try
-                    {
-                        await ViewModel.RemoveLocalModAsync(profileId, mod.FileName);
-                        availableUpdates.Remove(mod.FileName);
-                        feedbackText.Text = $"已从此实例移除 {mod.DisplayName}。";
-                        await RefreshModsAsync();
-                    }
-                    catch (Exception exception)
-                    {
-                        await App.CurrentApp.Logger.ErrorAsync("mods.remove_failed", "A local mod could not be removed.", exception);
-                        feedbackText.Text = exception.Message;
-                        removeButton.IsEnabled = true;
-                    }
-                };
-            }
-        }
-
-        addButton.Click += async (_, _) =>
-        {
-            addButton.IsEnabled = false;
-            try
-            {
-                var windowId = Microsoft.UI.Win32Interop.GetWindowIdFromWindow(App.CurrentApp.WindowHandle);
-                var picker = new FileOpenPicker(windowId);
-                picker.FileTypeFilter.Add(".jar");
-                picker.CommitButtonText = "添加模组";
-                var selectedFiles = await picker.PickMultipleFilesAsync();
-                if (selectedFiles.Count == 0)
-                {
-                    return;
-                }
-
-                var result = await ViewModel.ImportLocalModsAsync(profileId, selectedFiles.Select(file => file.Path).ToArray());
-                availableUpdates.Clear();
-                feedbackText.Text = $"已添加 {result.ImportedCount} 个模组；跳过同名文件 {result.SkippedDuplicateCount} 个。";
-                await RefreshModsAsync();
-            }
-            catch (Exception exception)
-            {
-                await App.CurrentApp.Logger.ErrorAsync("mods.import_failed", "Local mod files could not be added to the instance.", exception);
-                feedbackText.Text = exception.Message;
-            }
-            finally
-            {
-                addButton.IsEnabled = true;
-            }
-        };
-
-        downloadButton.Click += (_, _) =>
-        {
-            searchPanel.Visibility = searchPanel.Visibility == Visibility.Visible
-                ? Visibility.Collapsed
-                : Visibility.Visible;
-            if (searchPanel.Visibility == Visibility.Visible)
-            {
-                queryInput.Focus(FocusState.Programmatic);
-            }
-        };
-
-        checkUpdatesButton.Click += async (_, _) =>
-        {
-            checkUpdatesButton.IsEnabled = false;
-            feedbackText.Text = "正在检查此实例中可更新的 Modrinth 模组…";
-            try
-            {
-                var updates = await ViewModel.CheckInstalledModUpdatesAsync(profileId);
-                availableUpdates.Clear();
-                foreach (var update in updates)
-                {
-                    availableUpdates[update.FileName] = update;
-                }
-
-                feedbackText.Text = updates.Count == 0
-                    ? "没有发现可更新的 Modrinth 模组。其他来源或已修改的模组不会自动更新。"
-                    : $"发现 {updates.Count} 个 Modrinth 模组更新；逐项检查后可更新，并保留当前启用/停用状态。";
-                await RefreshModsAsync();
-            }
-            catch (Exception exception)
-            {
-                await App.CurrentApp.Logger.ErrorAsync("modrinth.update_check_failed", "Installed Modrinth mod updates could not be checked.", exception);
-                feedbackText.Text = $"检查更新失败：{exception.Message}";
-            }
-            finally
-            {
-                checkUpdatesButton.IsEnabled = true;
-            }
-        };
-
-        async Task SearchModsAsync(bool loadMore)
-        {
-            if (searchInProgress)
-            {
-                return;
-            }
-
-            var sortOrder = GetModrinthSortOrder(sortInput);
-            if (loadMore && (!string.Equals(lastSearchQuery, queryInput.Text, StringComparison.Ordinal) ||
-                             !string.Equals(lastSortOrder, sortOrder, StringComparison.Ordinal)))
-            {
-                loadMore = false;
-            }
-
-            searchInProgress = true;
-            searchButton.IsEnabled = false;
-            loadMoreButton.IsEnabled = false;
-            if (!loadMore)
-            {
-                searchOffset = 0;
-                searchTotalHits = 0;
-                lastSearchQuery = queryInput.Text;
-                lastSortOrder = sortOrder;
-                searchResults.Children.Clear();
-                loadMoreButton.Visibility = Visibility.Collapsed;
-            }
-
-            searchStatus.Text = loadMore ? "正在加载更多 Modrinth 模组…" : "正在搜索兼容的 Modrinth 模组…";
-            try
-            {
-                var page = await ViewModel.SearchModrinthModsAsync(profileId, queryInput.Text, sortOrder, searchOffset);
-                var projects = page.Projects;
-                searchOffset = Math.Min(page.Offset + page.Limit, page.TotalHits);
-                searchTotalHits = page.TotalHits;
-                searchStatus.Text = searchTotalHits == 0
-                    ? "没有找到兼容的模组。试试其他关键词。"
-                    : $"找到 {searchTotalHits:N0} 个兼容项目，当前显示 {Math.Min(searchOffset, searchTotalHits):N0} 个。选择项目后再选择要安装的版本。";
-                if (searchTotalHits > 10000 && searchOffset >= 10000)
-                {
-                    searchStatus.Text += " Modrinth 的单次搜索最多可浏览 10,000 项。";
-                }
-                loadMoreButton.Visibility = searchOffset < searchTotalHits && searchOffset < 10000 ? Visibility.Visible : Visibility.Collapsed;
-
-                foreach (var project in projects)
-                {
-                    var projectPanel = new StackPanel { Spacing = 4 };
-                    projectPanel.Children.Add(CreateModrinthProjectSummary(project, ViewModel.Profiles.First(item => item.Id == profileId).VersionId));
-
-                    var versionInput = new ComboBox
-                    {
-                        PlaceholderText = "选择版本",
-                        MinWidth = 220,
-                        Visibility = Visibility.Collapsed
-                    };
-                    var installButton = new Button
-                    {
-                        Content = "安装（含必需依赖）",
-                        Visibility = Visibility.Collapsed
-                    };
-                    var projectActions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-                    var chooseVersionButton = new Button { Content = "选择版本" };
-                    projectActions.Children.Add(chooseVersionButton);
-                    projectActions.Children.Add(versionInput);
-                    projectActions.Children.Add(installButton);
-                    projectPanel.Children.Add(projectActions);
-                    searchResults.Children.Add(new Border
-                    {
-                        CornerRadius = new CornerRadius(8),
-                        BorderThickness = new Thickness(1),
-                        BorderBrush = (Microsoft.UI.Xaml.Media.Brush)Microsoft.UI.Xaml.Application.Current.Resources["SakanaStrokeBrush"],
-                        Padding = new Thickness(10),
-                        Child = projectPanel
-                    });
-
-                    chooseVersionButton.Click += async (_, _) =>
-                    {
-                        chooseVersionButton.IsEnabled = false;
-                        searchStatus.Text = $"正在读取 {project.Title} 的兼容版本…";
-                        try
-                        {
-                            var releases = await ViewModel.GetCompatibleModrinthVersionsAsync(profileId, project.ProjectId);
-                            versionInput.Items.Clear();
-                            foreach (var release in releases)
-                            {
-                                versionInput.Items.Add(new ComboBoxItem
-                                {
-                                    Content = $"{release.VersionNumber} · {release.VersionType} · {FormatFileSize(release.SizeBytes)}",
-                                    Tag = release
-                                });
-                            }
-
-                            if (versionInput.Items.Count == 0)
-                            {
-                                searchStatus.Text = "此项目没有适配当前 Minecraft/加载器版本且可下载的 JAR。";
-                                return;
-                            }
-
-                            versionInput.SelectedIndex = 0;
-                            versionInput.Visibility = Visibility.Visible;
-                            installButton.Visibility = Visibility.Visible;
-                            searchStatus.Text = $"{project.Title}：选择一个兼容版本。必需依赖会一起安装。";
-                        }
-                        catch (Exception exception)
-                        {
-                            await App.CurrentApp.Logger.ErrorAsync("modrinth.versions_failed", "Compatible Modrinth mod versions could not be loaded.", exception);
-                            searchStatus.Text = exception.Message;
-                        }
-                        finally
-                        {
-                            chooseVersionButton.IsEnabled = true;
-                        }
-                    };
-
-                    installButton.Click += async (_, _) =>
-                    {
-                        if (versionInput.SelectedItem is not ComboBoxItem { Tag: ModrinthModRelease release })
-                        {
-                            return;
-                        }
-
-                        installButton.IsEnabled = false;
-                        chooseVersionButton.IsEnabled = false;
-                        searchStatus.Text = $"正在安装 {project.Title} 及必需依赖，请稍候…";
-                        try
-                        {
-                            var result = await ViewModel.InstallModrinthVersionAsync(profileId, release.VersionId);
-                            availableUpdates.Clear();
-                            feedbackText.Text = result.InstalledCount == 0
-                                ? "模组文件已经存在；没有重复安装。"
-                                : $"已安装 {result.InstalledCount} 个文件（包含必需依赖）；跳过同名文件 {result.SkippedDuplicateCount} 个。";
-                            searchStatus.Text = feedbackText.Text;
-                            await RefreshModsAsync();
-                        }
-                        catch (Exception exception)
-                        {
-                            await App.CurrentApp.Logger.ErrorAsync("modrinth.install_failed", "The selected Modrinth mod could not be installed.", exception);
-                            searchStatus.Text = exception.Message;
-                        }
-                        finally
-                        {
-                            installButton.IsEnabled = true;
-                            chooseVersionButton.IsEnabled = true;
-                        }
-                    };
-                }
-            }
-            catch (Exception exception)
-            {
-                await App.CurrentApp.Logger.ErrorAsync("modrinth.search_failed", "Modrinth mod search failed.", exception);
-                searchStatus.Text = $"搜索失败：{exception.Message}";
-            }
-            finally
-            {
-                searchInProgress = false;
-                searchButton.IsEnabled = true;
-                loadMoreButton.IsEnabled = true;
-            }
-        }
-
-        searchButton.Click += async (_, _) => await SearchModsAsync(loadMore: false);
-        loadMoreButton.Click += async (_, _) => await SearchModsAsync(loadMore: true);
-        queryInput.KeyDown += async (_, args) =>
-        {
-            if (args.Key == Windows.System.VirtualKey.Enter)
-            {
-                args.Handled = true;
-                await SearchModsAsync(loadMore: false);
-            }
-        };
-        sortInput.SelectionChanged += async (_, _) =>
-        {
-            if (lastSearchQuery is not null)
-            {
-                await SearchModsAsync(loadMore: false);
-            }
-        };
-
-        await RefreshModsAsync();
-        await dialog.ShowAsync();
-    }
-
-    private async void BrowseModrinthPacks_Click(object sender, RoutedEventArgs e)
+    private async Task ImportPrismArchiveFromPathAsync(string archivePath)
     {
         try
         {
-            await ShowModrinthPackBrowserAsync();
+            var desc = await App.CurrentApp.LauncherService.InspectPrismArchiveAsync(archivePath);
+            var nameBox = new TextBox
+            {
+                Header = "实例名称",
+                Text = desc.Name.Length > 64 ? desc.Name[..64] : desc.Name,
+                MaxLength = 64
+            };
+            var loaderLabel = desc.LoaderType == MinecraftLoaderType.Vanilla
+                ? "原版（Vanilla）"
+                : $"{desc.LoaderType} {desc.LoaderVersion}";
+            var contentTags = new List<string>();
+            if (desc.HasWorlds) contentTags.Add("单人世界");
+            if (desc.HasMods) contentTags.Add("模组");
+            if (desc.HasResourcePacks) contentTags.Add("资源包");
+            if (desc.HasShaderPacks) contentTags.Add("光影包");
+            if (!string.IsNullOrWhiteSpace(desc.Notes)) contentTags.Add("实例备注");
+
+            var installNowCheck = new CheckBox { Content = "导入后立即补全官方游戏与加载器文件（推荐）", IsChecked = true };
+            var panel = new StackPanel { Spacing = 10, Width = 460 };
+            panel.Children.Add(new TextBlock
+            {
+                Text = $"检测到 Prism / MultiMC 实例：Minecraft {desc.MinecraftVersion} · {loaderLabel}",
+                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                TextWrapping = TextWrapping.Wrap
+            });
+            panel.Children.Add(new TextBlock
+            {
+                Text = $"共 {desc.FileCount:N0} 个游戏文件（{PlaytimeFormatter.FormatFileSize(desc.UncompressedBytes)}）" +
+                    (contentTags.Count > 0 ? $" · 包含：{string.Join("、", contentTags)}" : string.Empty),
+                FontSize = 12,
+                Foreground = GetThemeBrush("SakanaMutedBrush"),
+                TextWrapping = TextWrapping.Wrap
+            });
+            panel.Children.Add(nameBox);
+            panel.Children.Add(installNowCheck);
+
+            var dialog = new ContentDialog
+            {
+                Title = "导入 Prism / MultiMC 实例",
+                Content = panel,
+                PrimaryButtonText = "开始导入",
+                CloseButtonText = "取消",
+                DefaultButton = ContentDialogButton.Primary,
+                XamlRoot = XamlRoot
+            };
+            if (await DialogHelper.ShowSafeAsync(dialog, XamlRoot) != ContentDialogResult.Primary) return;
+
+            var targetName = string.IsNullOrWhiteSpace(nameBox.Text) ? desc.Name : nameBox.Text.Trim();
+            using var importCts = new CancellationTokenSource();
+            var transientId = ViewModel.BeginTransientImportCard(
+                targetName,
+                desc.MinecraftVersion,
+                desc.LoaderType,
+                desc.LoaderVersion,
+                "正在解压 Prism / MultiMC 实例…",
+                importCts);
+            RefreshGroupFilterOptions();
+            ApplyLibraryFilter();
+            UpdateLibraryListVisibility();
+            ErrorInfoBar.IsOpen = false;
+
+            InstanceProfile created;
+            try
+            {
+                created = await App.CurrentApp.LauncherService.ImportPrismArchiveAsync(archivePath, targetName, importCts.Token);
+                ViewModel.CommitTransientImportCard(transientId, created, keepInstallingState: installNowCheck.IsChecked == true);
+                RefreshGroupFilterOptions();
+                ApplyLibraryFilter();
+                UpdateLibraryListVisibility();
+            }
+            catch
+            {
+                ViewModel.RollbackTransientImportCard(transientId);
+                ApplyLibraryFilter();
+                UpdateLibraryListVisibility();
+                throw;
+            }
+
+            if (installNowCheck.IsChecked == true)
+            {
+                RepairInfoBar.Severity = InfoBarSeverity.Success;
+                RepairInfoBar.Title = "Prism / MultiMC 实例已导入";
+                RepairInfoBar.Message = AppLanguageService.Format("实例「{0}」已加入实例库，正在补全核心与加载器文件…", created.Name);
+                RepairInfoBar.IsOpen = true;
+                try
+                {
+                    await ViewModel.InstallProfileAsync(created.Id);
+                }
+                catch (OperationCanceledException)
+                {
+                }
+                catch (Exception installEx)
+                {
+                    await App.CurrentApp.Logger.ErrorAsync("prism.install_failed", "Imported Prism instance installation failed.", installEx);
+                    ShowError("核心文件补全失败", "实例已保留在实例库中，可稍后点击安装重试。", installEx.Message);
+                }
+            }
+            else
+            {
+                RepairInfoBar.Severity = InfoBarSeverity.Success;
+                RepairInfoBar.Title = "Prism / MultiMC 实例已导入";
+                RepairInfoBar.Message = AppLanguageService.Format("实例「{0}」已加入实例库，可点击安装补全核心文件。", created.Name);
+                RepairInfoBar.IsOpen = true;
+            }
         }
         catch (OperationCanceledException)
         {
-            // Browsing and download can be dismissed by the user.
         }
         catch (Exception exception)
         {
-            await App.CurrentApp.Logger.ErrorAsync("modpack.browser_failed", "The Modrinth modpack browser failed.", exception);
-            ShowError("无法浏览整合包", "请检查网络连接后重试。", exception.Message);
+            await App.CurrentApp.Logger.ErrorAsync("prism.import_failed", "The Prism/MultiMC archive could not be imported.", exception);
+            ShowError("导入 Prism / MultiMC 实例失败", "无法解析或导入所选压缩包。", exception.Message);
         }
     }
 
-    private async Task ShowModrinthPackBrowserAsync()
+    private async void ImportExternalMinecraft_Click(object sender, RoutedEventArgs e)
     {
-        var queryInput = new TextBox { PlaceholderText = "搜索整合包；留空可浏览热门整合包", MaxLength = 100, MinWidth = 0 };
-        var gameVersionInput = new TextBox { PlaceholderText = "Minecraft 版本（可选，例如 1.20.1）", MaxLength = 32, MinWidth = 0 };
-        var loaderInput = new ComboBox { MinWidth = 0, PlaceholderText = "全部加载器" };
-        loaderInput.Items.Add(new ComboBoxItem { Content = "全部加载器", Tag = string.Empty });
-        loaderInput.Items.Add(new ComboBoxItem { Content = "Fabric", Tag = "fabric" });
-        loaderInput.Items.Add(new ComboBoxItem { Content = "Quilt", Tag = "quilt" });
-        loaderInput.Items.Add(new ComboBoxItem { Content = "Forge", Tag = "forge" });
-        loaderInput.Items.Add(new ComboBoxItem { Content = "NeoForge", Tag = "neoforge" });
-        loaderInput.SelectedIndex = 0;
-        var searchButton = new Button { Content = "搜索", MinWidth = 76 };
-        var sortInput = CreateModrinthSortPicker();
-        sortInput.SelectedIndex = 1;
-        sortInput.Width = 142;
-        sortInput.MinWidth = 0;
-        var loadMoreButton = new Button { Content = "加载更多", Visibility = Visibility.Collapsed };
-        var searchStatus = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap };
-        var resultsPanel = new StackPanel { Spacing = 8 };
-        var searchOffset = 0;
-        var searchTotalHits = 0;
-        var searchInProgress = false;
-        string? lastSearchQuery = null;
-        string? lastSortOrder = null;
-        string? lastGameVersion = null;
-        string? lastLoader = null;
-        var content = new StackPanel { Spacing = 10 };
-        content.Children.Add(new TextBlock
+        try
         {
-            Text = "从 Modrinth 在线发现并安装原版、Fabric、Quilt、Forge 和 NeoForge 整合包。Forge 与 NeoForge 的安装和启动仍需在实际环境中持续验证。",
-            TextWrapping = TextWrapping.Wrap,
-            FontSize = 12
-        });
-        var searchControls = new Grid { ColumnSpacing = 8, HorizontalAlignment = HorizontalAlignment.Stretch };
-        searchControls.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        searchControls.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        searchControls.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        Grid.SetColumn(sortInput, 1);
-        Grid.SetColumn(searchButton, 2);
-        searchControls.Children.Add(queryInput);
-        searchControls.Children.Add(sortInput);
-        searchControls.Children.Add(searchButton);
-        content.Children.Add(searchControls);
-        var filterControls = new Grid { ColumnSpacing = 8, HorizontalAlignment = HorizontalAlignment.Stretch };
-        filterControls.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        filterControls.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        Grid.SetColumn(loaderInput, 1);
-        filterControls.Children.Add(gameVersionInput);
-        filterControls.Children.Add(loaderInput);
-        content.Children.Add(filterControls);
-        content.Children.Add(searchStatus);
-        content.Children.Add(loadMoreButton);
-        content.Children.Add(new ScrollViewer
-        {
-            Content = resultsPanel,
-            MaxHeight = 430,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto
-        });
+            var defaultDotMc = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), ".minecraft");
+            var currentRoot = Directory.Exists(defaultDotMc) ? defaultDotMc : string.Empty;
 
-        var dialog = new ContentDialog
-        {
-            Title = "在线浏览 Modrinth 整合包",
-            Content = content,
-            CloseButtonText = "关闭",
-            XamlRoot = XamlRoot
-        };
-        string? selectedVersionId = null;
-        string? selectedProjectId = null;
-        string? selectedVersionNumber = null;
+            var pathBox = new TextBox
+            {
+                Header = ".minecraft 或 PCL2 / HMCL 目录",
+                Text = currentRoot,
+                PlaceholderText = @"例如 C:\Users\你的用户名\AppData\Roaming\.minecraft"
+            };
+            var browseBtn = new Button { Content = "浏览目录…", VerticalAlignment = VerticalAlignment.Bottom };
+            var scanBtn = new Button { Content = "扫描版本", VerticalAlignment = VerticalAlignment.Bottom };
+            var pathRow = new Grid { ColumnSpacing = 8 };
+            pathRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            pathRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            pathRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            pathRow.Children.Add(pathBox);
+            Grid.SetColumn(browseBtn, 1);
+            Grid.SetColumn(scanBtn, 2);
+            pathRow.Children.Add(browseBtn);
+            pathRow.Children.Add(scanBtn);
 
-        async Task SearchModpacksAsync(bool loadMore)
-        {
-            if (searchInProgress)
+            var versionCombo = new ComboBox { Header = "检测到可导入的版本", HorizontalAlignment = HorizontalAlignment.Stretch, PlaceholderText = "请先选择目录并扫描" };
+            var statusText = new TextBlock { FontSize = 12, Foreground = GetThemeBrush("SakanaMutedBrush"), TextWrapping = TextWrapping.Wrap };
+            var nameBox = new TextBox { Header = "导入后的 Sakana 实例名称", MaxLength = 64 };
+            var copyWorldsCheck = new CheckBox { Content = "复制单人世界存档 (saves)", IsChecked = true };
+            var copyModsCheck = new CheckBox { Content = "复制模组 (mods)", IsChecked = true };
+            var copyPacksCheck = new CheckBox { Content = "复制配置、资源包、光影、截图与服务器列表", IsChecked = true };
+            var installNowCheck = new CheckBox { Content = "导入后立即补全游戏核心与加载器文件", IsChecked = true };
+
+            async Task ScanCurrentRootAsync()
+            {
+                var dir = pathBox.Text?.Trim();
+                versionCombo.Items.Clear();
+                if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir))
+                {
+                    statusText.Text = "请选择包含 versions 文件夹的 .minecraft 或 PCL2 目录。";
+                    return;
+                }
+
+                statusText.Text = "正在扫描版本列表…";
+                try
+                {
+                    var found = await App.CurrentApp.LauncherService.ScanExternalMinecraftDirectoryAsync(dir);
+                    if (found.Count == 0)
+                    {
+                        statusText.Text = "该目录下未发现可导入的 Minecraft 版本（未找到 versions/<版本>/<版本>.json）。";
+                        return;
+                    }
+
+                    foreach (var c in found)
+                    {
+                        var loader = c.LoaderType == MinecraftLoaderType.Vanilla ? "原版" : $"{c.LoaderType} {c.LoaderVersion}";
+                        var iso = c.IsVersionIsolated ? "版本隔离" : "共享目录";
+                        versionCombo.Items.Add(new ComboBoxItem
+                        {
+                            Content = $"{c.VersionName} · MC {c.MinecraftVersion} · {loader} · {iso}（{c.WorldCount} 存档 / {c.ModCount} 模组）",
+                            Tag = c
+                        });
+                    }
+
+                    versionCombo.SelectedIndex = 0;
+                    statusText.Text = $"共扫描到 {found.Count} 个版本。原目录文件只会被安全复制，不会被修改或删除。";
+                }
+                catch (Exception ex)
+                {
+                    statusText.Text = $"扫描失败：{ex.Message}";
+                }
+            }
+
+            versionCombo.SelectionChanged += (_, _) =>
+            {
+                if (versionCombo.SelectedItem is ComboBoxItem { Tag: ExternalMinecraftVersionCandidate c })
+                {
+                    nameBox.Text = c.VersionName;
+                }
+            };
+
+            browseBtn.Click += async (_, _) =>
+            {
+                try
+                {
+                    var windowId = Microsoft.UI.Win32Interop.GetWindowIdFromWindow(App.CurrentApp.WindowHandle);
+                    var folderPicker = new FolderPicker(windowId);
+                    var folder = await folderPicker.PickSingleFolderAsync();
+                    if (folder is not null)
+                    {
+                        pathBox.Text = folder.Path;
+                        await ScanCurrentRootAsync();
+                    }
+                }
+                catch (Exception exception)
+                {
+                    statusText.Text = AppLanguageService.Format("无法选择目录：{0}", exception.Message);
+                }
+            };
+            scanBtn.Click += async (_, _) => await ScanCurrentRootAsync();
+
+            var panel = new StackPanel { Spacing = 10, Width = 520 };
+            panel.Children.Add(pathRow);
+            panel.Children.Add(statusText);
+            panel.Children.Add(versionCombo);
+            panel.Children.Add(nameBox);
+            panel.Children.Add(copyWorldsCheck);
+            panel.Children.Add(copyModsCheck);
+            panel.Children.Add(copyPacksCheck);
+            panel.Children.Add(installNowCheck);
+
+            if (!string.IsNullOrWhiteSpace(currentRoot))
+            {
+                _ = ScanCurrentRootAsync();
+            }
+
+            var dialog = new ContentDialog
+            {
+                Title = "从 .minecraft / PCL2 版本目录导入",
+                Content = panel,
+                PrimaryButtonText = "复制并导入",
+                CloseButtonText = "取消",
+                DefaultButton = ContentDialogButton.Primary,
+                XamlRoot = XamlRoot
+            };
+            dialog.Resources["ContentDialogMaxWidth"] = 600d;
+
+            if (await DialogHelper.ShowSafeAsync(dialog, XamlRoot) != ContentDialogResult.Primary ||
+                versionCombo.SelectedItem is not ComboBoxItem { Tag: ExternalMinecraftVersionCandidate selected })
             {
                 return;
             }
 
-            var sortOrder = GetModrinthSortOrder(sortInput);
-            var gameVersion = string.IsNullOrWhiteSpace(gameVersionInput.Text) ? null : gameVersionInput.Text.Trim();
-            var loader = (loaderInput.SelectedItem as ComboBoxItem)?.Tag as string;
-            if (string.IsNullOrWhiteSpace(loader)) loader = null;
-            if (loadMore && (!string.Equals(lastSearchQuery, queryInput.Text, StringComparison.Ordinal) ||
-                             !string.Equals(lastSortOrder, sortOrder, StringComparison.Ordinal) ||
-                             !string.Equals(lastGameVersion, gameVersion, StringComparison.OrdinalIgnoreCase) ||
-                             !string.Equals(lastLoader, loader, StringComparison.OrdinalIgnoreCase)))
-            {
-                loadMore = false;
-            }
+            var targetName = string.IsNullOrWhiteSpace(nameBox.Text) ? selected.VersionName : nameBox.Text.Trim();
+            using var importCts = new CancellationTokenSource();
+            var transientId = ViewModel.BeginTransientImportCard(
+                targetName,
+                selected.MinecraftVersion,
+                selected.LoaderType,
+                selected.LoaderVersion,
+                "正在复制 .minecraft 实例文件…",
+                importCts);
+            RefreshGroupFilterOptions();
+            ApplyLibraryFilter();
+            UpdateLibraryListVisibility();
+            ErrorInfoBar.IsOpen = false;
 
-            searchInProgress = true;
-            searchButton.IsEnabled = false;
-            loadMoreButton.IsEnabled = false;
-            if (!loadMore)
-            {
-                searchOffset = 0;
-                searchTotalHits = 0;
-                lastSearchQuery = queryInput.Text;
-                lastSortOrder = sortOrder;
-                lastGameVersion = gameVersion;
-                lastLoader = loader;
-                resultsPanel.Children.Clear();
-                loadMoreButton.Visibility = Visibility.Collapsed;
-            }
-
-            searchStatus.Text = loadMore ? "正在加载更多 Modrinth 整合包…" : "正在搜索 Modrinth 整合包…";
+            InstanceProfile created;
             try
             {
-                var page = await ViewModel.SearchModrinthModpacksAsync(
-                    queryInput.Text,
-                    sortOrder,
-                    searchOffset,
-                    gameVersion: gameVersion,
-                    loader: loader);
-                var projects = page.Projects;
-                searchOffset = Math.Min(page.Offset + page.Limit, page.TotalHits);
-                searchTotalHits = page.TotalHits;
-                searchStatus.Text = searchTotalHits == 0
-                    ? "没有找到匹配的整合包。试试其他关键词。"
-                    : $"找到 {searchTotalHits:N0} 个整合包，当前显示 {Math.Min(searchOffset, searchTotalHits):N0} 个。打开版本列表后，可查看游戏版本和加载器。";
-                if (searchTotalHits > 10000 && searchOffset >= 10000)
-                {
-                    searchStatus.Text += " Modrinth 的单次搜索最多可浏览 10,000 项。";
-                }
-                loadMoreButton.Visibility = searchOffset < searchTotalHits && searchOffset < 10000 ? Visibility.Visible : Visibility.Collapsed;
-                foreach (var project in projects)
-                {
-                    var projectPanel = new StackPanel { Spacing = 5 };
-                    projectPanel.Children.Add(CreateModrinthProjectSummary(project, minecraftVersion: null));
-                    var versionInput = new ComboBox
-                    {
-                        PlaceholderText = "选择版本",
-                        MinWidth = 260,
-                        Visibility = Visibility.Collapsed
-                    };
-                    var chooseButton = new Button { Content = "查看可安装版本" };
-                    var continueButton = new Button { Content = "下载并导入", Visibility = Visibility.Collapsed };
-                    var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-                    actions.Children.Add(chooseButton);
-                    actions.Children.Add(versionInput);
-                    actions.Children.Add(continueButton);
-                    projectPanel.Children.Add(actions);
-                    resultsPanel.Children.Add(new Border
-                    {
-                        CornerRadius = new CornerRadius(8),
-                        BorderThickness = new Thickness(1),
-                        BorderBrush = (Microsoft.UI.Xaml.Media.Brush)Microsoft.UI.Xaml.Application.Current.Resources["SakanaStrokeBrush"],
-                        Padding = new Thickness(10),
-                        Child = projectPanel
-                    });
-
-                    chooseButton.Click += async (_, _) =>
-                    {
-                        chooseButton.IsEnabled = false;
-                        searchStatus.Text = $"正在读取 {project.Title} 的版本…";
-                        try
-                        {
-                            var versions = await ViewModel.GetSupportedModrinthModpackVersionsAsync(project.ProjectId);
-                            versionInput.Items.Clear();
-                            foreach (var version in versions)
-                            {
-                                var gameVersions = version.GameVersions.Count <= 3
-                                    ? string.Join(", ", version.GameVersions)
-                                    : $"{string.Join(", ", version.GameVersions.Take(3))} 等 {version.GameVersions.Count} 个版本";
-                                var loaders = string.Join(", ", version.Loaders);
-                                versionInput.Items.Add(new ComboBoxItem
-                                {
-                                    Content = $"{version.VersionNumber} · Minecraft {gameVersions} · {loaders} · {FormatFileSize(version.SizeBytes)}",
-                                    Tag = version
-                                });
-                            }
-
-                            if (versionInput.Items.Count == 0)
-                            {
-                                searchStatus.Text = "这个整合包没有可安装的 Vanilla、Fabric、Quilt、Forge 或 NeoForge .mrpack 版本。";
-                                return;
-                            }
-
-                            versionInput.SelectedIndex = 0;
-                            versionInput.Visibility = Visibility.Visible;
-                            continueButton.Visibility = Visibility.Visible;
-                            searchStatus.Text = $"{project.Title}：选择一个版本后继续。";
-                        }
-                        catch (Exception exception)
-                        {
-                            await App.CurrentApp.Logger.ErrorAsync("modpack.versions_failed", "Supported Modrinth modpack versions could not be loaded.", exception);
-                            searchStatus.Text = exception.Message;
-                        }
-                        finally
-                        {
-                            chooseButton.IsEnabled = true;
-                        }
-                    };
-
-                    continueButton.Click += (_, _) =>
-                    {
-                        if (versionInput.SelectedItem is not ComboBoxItem { Tag: ModrinthModRelease version }) return;
-                        selectedVersionId = version.VersionId;
-                        selectedProjectId = project.ProjectId;
-                        selectedVersionNumber = version.VersionNumber;
-                        dialog.Hide();
-                    };
-                }
+                created = await App.CurrentApp.LauncherService.ImportExternalMinecraftVersionAsync(
+                    selected,
+                    targetName,
+                    copyWorlds: copyWorldsCheck.IsChecked == true,
+                    copyMods: copyModsCheck.IsChecked == true,
+                    copyConfigAndPacks: copyPacksCheck.IsChecked == true,
+                    cancellationToken: importCts.Token);
+                ViewModel.CommitTransientImportCard(transientId, created, keepInstallingState: installNowCheck.IsChecked == true);
+                RefreshGroupFilterOptions();
+                ApplyLibraryFilter();
+                UpdateLibraryListVisibility();
             }
-            catch (Exception exception)
+            catch
             {
-                await App.CurrentApp.Logger.ErrorAsync("modpack.search_failed", "Modrinth modpack search failed.", exception);
-                searchStatus.Text = $"搜索失败：{exception.Message}";
+                ViewModel.RollbackTransientImportCard(transientId);
+                ApplyLibraryFilter();
+                UpdateLibraryListVisibility();
+                throw;
             }
-            finally
+
+            if (installNowCheck.IsChecked == true)
             {
-                searchInProgress = false;
-                searchButton.IsEnabled = true;
-                loadMoreButton.IsEnabled = true;
+                _ = ViewModel.InstallProfileAsync(created.Id);
             }
+
+            RepairInfoBar.Severity = InfoBarSeverity.Success;
+            RepairInfoBar.Title = "外部实例导入成功";
+            RepairInfoBar.Message = installNowCheck.IsChecked == true
+                ? AppLanguageService.Format("已将「{0}」导入 Sakana 并在后台补全运行核心。", created.Name)
+                : AppLanguageService.Format("已将「{0}」导入 Sakana 实例库。", created.Name);
+            RepairInfoBar.IsOpen = true;
         }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception exception)
+        {
+            ShowError("从 .minecraft / PCL2 导入失败", "无法复制或导入所选版本目录。", exception.Message);
+        }
+    }
 
-        searchButton.Click += async (_, _) => await SearchModpacksAsync(loadMore: false);
-        loadMoreButton.Click += async (_, _) => await SearchModpacksAsync(loadMore: true);
-        queryInput.KeyDown += async (_, args) =>
-        {
-            if (args.Key == Windows.System.VirtualKey.Enter)
-            {
-                args.Handled = true;
-                await SearchModpacksAsync(loadMore: false);
-            }
-        };
-        sortInput.SelectionChanged += async (_, _) =>
-        {
-            if (lastSearchQuery is not null)
-            {
-                await SearchModpacksAsync(loadMore: false);
-            }
-        };
-        loaderInput.SelectionChanged += async (_, _) =>
-        {
-            if (lastSearchQuery is not null)
-            {
-                await SearchModpacksAsync(loadMore: false);
-            }
-        };
-        gameVersionInput.KeyDown += async (_, args) =>
-        {
-            if (args.Key == Windows.System.VirtualKey.Enter)
-            {
-                args.Handled = true;
-                await SearchModpacksAsync(loadMore: false);
-            }
-        };
-
-        _ = SearchModpacksAsync(loadMore: false);
-        await dialog.ShowAsync();
-        if (selectedVersionId is null)
+    private void ManageMods_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement { Tag: Guid profileId })
         {
             return;
         }
 
-        var archivePath = await ViewModel.DownloadModrinthModpackVersionAsync(selectedVersionId);
-        var stagingDirectory = Path.GetDirectoryName(archivePath);
-        try
-        {
-            await ImportModrinthPackArchiveAsync(archivePath, selectedProjectId, selectedVersionId, selectedVersionNumber);
-        }
-        finally
-        {
-            if (stagingDirectory is not null && Directory.Exists(stagingDirectory))
-            {
-                Directory.Delete(stagingDirectory, recursive: true);
-            }
-        }
+        App.CurrentApp.RequestNavigation("instance-detail", new InstanceDetailNavArgs(profileId, "mods"));
+    }
+
+    private void BrowseModrinthPacks_Click(object sender, RoutedEventArgs e)
+    {
+        App.CurrentApp.RequestNavigation("discover", new DiscoverNavArgs(null, "modpack"));
     }
 
     private async Task ImportModpackArchiveAsync()
@@ -3356,8 +1674,9 @@ public sealed partial class LibraryPage : Page
         var windowId = Microsoft.UI.Win32Interop.GetWindowIdFromWindow(App.CurrentApp.WindowHandle);
         var picker = new FileOpenPicker(windowId);
         picker.FileTypeFilter.Add(".mrpack");
+        picker.FileTypeFilter.Add(".sakanapack");
         picker.FileTypeFilter.Add(".zip");
-        picker.CommitButtonText = "导入整合包";
+        picker.CommitButtonText = "导入整合包 / 备份";
 
         var selectedFile = await picker.PickSingleFileAsync();
         if (selectedFile is null)
@@ -3365,14 +1684,7 @@ public sealed partial class LibraryPage : Page
             return;
         }
 
-        if (string.Equals(Path.GetExtension(selectedFile.Path), ".zip", StringComparison.OrdinalIgnoreCase))
-        {
-            await ImportCurseForgePackArchiveAsync(selectedFile.Path);
-        }
-        else
-        {
-            await ImportModrinthPackArchiveAsync(selectedFile.Path);
-        }
+        await ImportArchiveByExtensionAsync(selectedFile.Path);
     }
 
     private async Task ImportCurseForgePackArchiveAsync(string archivePath)
@@ -3392,8 +1704,8 @@ public sealed partial class LibraryPage : Page
         var nameInput = new TextBox
         {
             Header = "实例名称",
-            Text = description.Name.Length <= 40 ? description.Name : description.Name[..40],
-            MaxLength = 40
+            Text = description.Name.Length <= 64 ? description.Name : description.Name[..64],
+            MaxLength = 64
         };
         var loaderName = description.LoaderType switch
         {
@@ -3436,26 +1748,15 @@ public sealed partial class LibraryPage : Page
             });
         }
 
-        bool hasCurseForgeApiKey;
-        try
-        {
-            hasCurseForgeApiKey = !string.IsNullOrWhiteSpace(await App.CurrentApp.CurseForgeApiKeyStore.ReadAsync());
-        }
-        catch (Exception exception)
-        {
-            await App.CurrentApp.Logger.ErrorAsync("curseforge.api_key_read_failed", "The CurseForge API key could not be read while importing a modpack.", exception);
-            ShowError("无法读取 CurseForge API Key", "请在设置 > CurseForge 检查密钥状态。", exception.Message);
-            return;
-        }
-        if (description.Files.Count > 0 && !hasCurseForgeApiKey)
+        if (description.Files.Count > 0)
         {
             content.Children.Add(new InfoBar
             {
                 IsOpen = true,
                 IsClosable = false,
-                Severity = InfoBarSeverity.Warning,
-                Title = "将手动下载部分模组",
-                Message = "未配置 CurseForge API Key。Sakana 仍会安装 Minecraft、加载器和整合包配置；模组文件会列出官方页面，供你手动下载后导入。"
+                Severity = InfoBarSeverity.Informational,
+                Title = "纯本地解析 manifest.json",
+                Message = "Sakana 会自动安装 Minecraft、对应加载器并解压 overrides 配置；CurseForge manifest.json 仅记录模组项目/文件 ID，不直接包含 JAR，安装后会列出清单供你从合法来源手动下载并导入。"
             });
         }
 
@@ -3468,27 +1769,53 @@ public sealed partial class LibraryPage : Page
             DefaultButton = ContentDialogButton.Primary,
             XamlRoot = XamlRoot
         };
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+        if (await DialogHelper.ShowSafeAsync(dialog, XamlRoot) != ContentDialogResult.Primary) return;
 
         InstanceProfile profile;
+        using var importCts = new CancellationTokenSource();
+        var transientId = ViewModel.BeginTransientImportCard(
+            nameInput.Text,
+            description.MinecraftVersion,
+            description.LoaderType,
+            description.LoaderVersion,
+            "正在导入整合包归档…",
+            importCts);
+        RefreshGroupFilterOptions();
+        ApplyLibraryFilter();
+        UpdateLibraryListVisibility();
+        ErrorInfoBar.IsOpen = false;
         try
         {
             profile = await ViewModel.ImportCurseForgePackAsync(
                 archivePath,
                 nameInput.Text,
-                optionalChoices.Where(choice => choice.IsChecked == true).Select(choice => (string)choice.Tag).ToArray());
+                optionalChoices.Where(choice => choice.IsChecked == true).Select(choice => (string)choice.Tag).ToArray(),
+                cancellationToken: importCts.Token,
+                replaceTransientId: transientId);
             RefreshGroupFilterOptions();
             ApplyLibraryFilter();
             UpdateLibraryListVisibility();
-            ErrorInfoBar.IsOpen = false;
+        }
+        catch (OperationCanceledException) when (importCts.IsCancellationRequested)
+        {
+            ViewModel.RollbackTransientImportCard(transientId);
+            ApplyLibraryFilter();
+            UpdateLibraryListVisibility();
+            return;
         }
         catch (ProfileNameInUseException)
         {
+            ViewModel.RollbackTransientImportCard(transientId);
+            ApplyLibraryFilter();
+            UpdateLibraryListVisibility();
             ShowError("配置名称已存在", "请为这个整合包输入一个不同的实例名称。", string.Empty);
             return;
         }
         catch (Exception exception)
         {
+            ViewModel.RollbackTransientImportCard(transientId);
+            ApplyLibraryFilter();
+            UpdateLibraryListVisibility();
             await App.CurrentApp.Logger.ErrorAsync("curseforge.modpack_import_failed", "The CurseForge modpack could not be imported.", exception);
             ShowError("无法导入 ZIP 整合包", "Sakana 无法创建这个整合包实例。", exception.Message);
             return;
@@ -3603,7 +1930,7 @@ public sealed partial class LibraryPage : Page
             XamlRoot = XamlRoot
         };
 
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+        if (await DialogHelper.ShowSafeAsync(dialog, XamlRoot) != ContentDialogResult.Primary)
         {
             return;
         }
@@ -3613,27 +1940,53 @@ public sealed partial class LibraryPage : Page
             .Select(checkBox => (string)checkBox.Tag)
             .ToArray();
         InstanceProfile profile;
+        using var importCts = new CancellationTokenSource();
+        var transientId = ViewModel.BeginTransientImportCard(
+            nameInput.Text,
+            description.MinecraftVersion,
+            description.LoaderType,
+            description.LoaderVersion,
+            "正在导入整合包归档…",
+            importCts);
+        RefreshGroupFilterOptions();
+        ApplyLibraryFilter();
+        UpdateLibraryListVisibility();
+        ErrorInfoBar.IsOpen = false;
         try
         {
             profile = await ViewModel.ImportModrinthPackAsync(
                 archivePath,
                 nameInput.Text,
                 selectedOptionalFiles,
+                cancellationToken: importCts.Token,
                 modrinthProjectId: modrinthProjectId,
                 modrinthVersionId: modrinthVersionId,
-                modrinthVersionNumber: modrinthVersionNumber);
+                modrinthVersionNumber: modrinthVersionNumber,
+                replaceTransientId: transientId);
             RefreshGroupFilterOptions();
             ApplyLibraryFilter();
             UpdateLibraryListVisibility();
-            ErrorInfoBar.IsOpen = false;
+        }
+        catch (OperationCanceledException) when (importCts.IsCancellationRequested)
+        {
+            ViewModel.RollbackTransientImportCard(transientId);
+            ApplyLibraryFilter();
+            UpdateLibraryListVisibility();
+            return;
         }
         catch (ProfileNameInUseException)
         {
+            ViewModel.RollbackTransientImportCard(transientId);
+            ApplyLibraryFilter();
+            UpdateLibraryListVisibility();
             ShowError("配置名称已存在", "请为这个整合包输入一个不同的实例名称。", string.Empty);
             return;
         }
         catch (Exception exception)
         {
+            ViewModel.RollbackTransientImportCard(transientId);
+            ApplyLibraryFilter();
+            UpdateLibraryListVisibility();
             await App.CurrentApp.Logger.ErrorAsync("modpack.import_failed", "The Modrinth modpack could not be imported.", exception);
             ShowError("无法导入整合包", "Sakana 无法创建这个整合包实例。", exception.Message);
             return;
@@ -3654,99 +2007,6 @@ public sealed partial class LibraryPage : Page
         }
     }
 
-    private static UIElement CreateModrinthProjectSummary(ModrinthModProject project, string? minecraftVersion)
-    {
-        var mutedBrush = (Microsoft.UI.Xaml.Media.Brush)Microsoft.UI.Xaml.Application.Current.Resources["SakanaMutedBrush"];
-        var fallbackIcon = new TextBlock
-        {
-            Text = string.IsNullOrWhiteSpace(project.Title) ? "M" : project.Title[..1],
-            FontSize = 20,
-            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        var iconBorder = new Border
-        {
-            Width = 48,
-            Height = 48,
-            CornerRadius = new CornerRadius(8),
-            Background = (Microsoft.UI.Xaml.Media.Brush)Microsoft.UI.Xaml.Application.Current.Resources["SakanaAccentSoftBrush"],
-            Child = fallbackIcon
-        };
-        if (Uri.TryCreate(project.IconUrl, UriKind.Absolute, out var iconUri) &&
-            iconUri.Scheme == Uri.UriSchemeHttps &&
-            iconUri.Host.Equals("cdn.modrinth.com", StringComparison.OrdinalIgnoreCase))
-        {
-            var image = new Image
-            {
-                Width = 48,
-                Height = 48,
-                Stretch = Microsoft.UI.Xaml.Media.Stretch.UniformToFill,
-                Source = new BitmapImage(iconUri)
-            };
-            image.ImageFailed += (_, _) => iconBorder.Child = fallbackIcon;
-            iconBorder.Child = image;
-        }
-
-        var metadataLines = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
-        metadataLines.Children.Add(new TextBlock
-        {
-            Text = $"{project.Title} · {project.Author} · {project.Downloads:N0} 次下载",
-            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-            TextWrapping = TextWrapping.Wrap
-        });
-        if (project.Categories is { Count: > 0 })
-        {
-            metadataLines.Children.Add(new TextBlock
-            {
-                Text = string.Join(" · ", project.Categories.Take(4)),
-                FontSize = 11,
-                TextWrapping = TextWrapping.Wrap,
-                Foreground = mutedBrush
-            });
-        }
-
-        if (!string.IsNullOrWhiteSpace(minecraftVersion))
-        {
-            metadataLines.Children.Add(new TextBlock
-            {
-                Text = $"Minecraft {minecraftVersion} · Modrinth 兼容搜索",
-                FontSize = 11,
-                Foreground = mutedBrush
-            });
-        }
-
-        var header = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
-        header.Children.Add(iconBorder);
-        header.Children.Add(metadataLines);
-        var summary = new StackPanel { Spacing = 4 };
-        summary.Children.Add(header);
-        summary.Children.Add(new TextBlock
-        {
-            Text = project.Description,
-            FontSize = 12,
-            TextWrapping = TextWrapping.Wrap,
-            MaxLines = 3,
-            Foreground = mutedBrush
-        });
-        return summary;
-    }
-
-    private static ComboBox CreateModrinthSortPicker()
-    {
-        var picker = new ComboBox { MinWidth = 136, PlaceholderText = "排序方式" };
-        picker.Items.Add(new ComboBoxItem { Content = "相关度", Tag = "relevance" });
-        picker.Items.Add(new ComboBoxItem { Content = "下载最多", Tag = "downloads" });
-        picker.Items.Add(new ComboBoxItem { Content = "关注最多", Tag = "follows" });
-        picker.Items.Add(new ComboBoxItem { Content = "最新发布", Tag = "newest" });
-        picker.Items.Add(new ComboBoxItem { Content = "最近更新", Tag = "updated" });
-        picker.SelectedIndex = 0;
-        return picker;
-    }
-
-    private static string GetModrinthSortOrder(ComboBox picker) =>
-        picker.SelectedItem is ComboBoxItem { Tag: string sortOrder } ? sortOrder : "relevance";
-
     private static string FormatFileSize(long bytes)
     {
         string[] units = ["B", "KB", "MB", "GB"];
@@ -3761,58 +2021,21 @@ public sealed partial class LibraryPage : Page
         return $"{size:0.#} {units[unit]}";
     }
 
-    private static string FormatEnvironmentVariables(string json)
-    {
-        try
-        {
-            var variables = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(json)
-                ?? new Dictionary<string, string>();
-            return string.Join(Environment.NewLine, variables.OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase)
-                .Select(pair => $"{pair.Key}={pair.Value}"));
-        }
-        catch (System.Text.Json.JsonException)
-        {
-            return string.Empty;
-        }
-    }
-
-    private static IReadOnlyDictionary<string, string> ParseEnvironmentVariables(string text)
-    {
-        var variables = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var rawLine in text.Split(["\r\n", "\n", "\r"], StringSplitOptions.None))
-        {
-            var line = rawLine.Trim();
-            if (line.Length == 0 || line.StartsWith('#'))
-            {
-                continue;
-            }
-
-            var separator = line.IndexOf('=');
-            if (separator <= 0)
-            {
-                throw new FormatException($"环境变量格式无效：{line}。请按 KEY=VALUE 每行填写一项。");
-            }
-
-            var name = line[..separator].Trim();
-            var value = line[(separator + 1)..];
-            if (!variables.TryAdd(name, value))
-            {
-                throw new FormatException($"环境变量名称重复：{name}。");
-            }
-        }
-
-        return variables;
-    }
-
     private async void CreateProfile_Click(object sender, RoutedEventArgs e)
     {
         var nameInput = new TextBox { Text = "我的世界", PlaceholderText = "例如：生存世界", MaxLength = 40 };
         var filteredVersions = new ObservableCollection<MinecraftGameVersion>();
         var versionSearchInput = new TextBox
         {
-            PlaceholderText = "搜索版本号，例如：1.20.1",
+            PlaceholderText = "搜索版本号，例如：1.21.4 或 25w15a",
             MaxLength = 40
         };
+        var includeSnapshotsCheck = new CheckBox { Content = "显示快照版（Snapshot）", IsChecked = false, MinWidth = 0 };
+        var includeHistoricalCheck = new CheckBox { Content = "显示远古版（Beta/Alpha）", IsChecked = false, MinWidth = 0 };
+        var versionTypeRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 14 };
+        versionTypeRow.Children.Add(includeSnapshotsCheck);
+        versionTypeRow.Children.Add(includeHistoricalCheck);
+        var installImmediatelyCheck = new CheckBox { Content = "创建后立即安装游戏文件与 Java 运行时（推荐）", IsChecked = true };
         var versionInput = new ComboBox
         {
             ItemsSource = filteredVersions,
@@ -3866,40 +2089,78 @@ public sealed partial class LibraryPage : Page
             Visibility = Visibility.Collapsed
         };
 
+        var loadingCancellation = new CancellationTokenSource();
+        var loadingToken = loadingCancellation.Token;
+        CancellationTokenSource? activeLoaderRefreshCts = null;
+        var loaderRefreshSequence = 0;
+
         async Task RefreshLoaderVersionsAsync()
         {
+            if (loadingToken.IsCancellationRequested) return;
+
             var loaderType = (loaderInput.SelectedItem as ComboBoxItem)?.Tag;
             var selectedVersion = versionInput.SelectedItem as MinecraftGameVersion;
             var showLoader = loaderType is MinecraftLoaderType.Fabric or MinecraftLoaderType.Quilt or MinecraftLoaderType.Forge or MinecraftLoaderType.NeoForge;
             var loaderName = loaderType?.ToString() ?? "加载器";
             loaderVersionInput.Visibility = showLoader ? Visibility.Visible : Visibility.Collapsed;
             loaderVersionStatus.Visibility = showLoader ? Visibility.Visible : Visibility.Collapsed;
+
+            activeLoaderRefreshCts?.Cancel();
+            activeLoaderRefreshCts?.Dispose();
+            activeLoaderRefreshCts = null;
+            var requestId = ++loaderRefreshSequence;
+
             if (!showLoader || selectedVersion is null || loaderType is not MinecraftLoaderType selectedLoaderType)
             {
                 return;
             }
+
+            var requestCts = CancellationTokenSource.CreateLinkedTokenSource(loadingToken);
+            requestCts.CancelAfter(TimeSpan.FromSeconds(15));
+            activeLoaderRefreshCts = requestCts;
+            var requestToken = requestCts.Token;
 
             loaderVersionInput.IsEnabled = false;
             loaderVersionInput.ItemsSource = null;
             loaderVersionStatus.Text = $"正在读取兼容的 {loaderName} Loader 版本…";
             try
             {
-                await ViewModel.LoadLoaderVersionsAsync(selectedLoaderType, selectedVersion.Id);
+                await ViewModel.LoadLoaderVersionsAsync(selectedLoaderType, selectedVersion.Id, requestToken);
+                if (requestId != loaderRefreshSequence || loadingToken.IsCancellationRequested)
+                {
+                    return;
+                }
+
                 loaderVersionInput.ItemsSource = ViewModel.AvailableLoaderVersions;
                 loaderVersionInput.SelectedItem = ViewModel.AvailableLoaderVersions.FirstOrDefault(item => item.IsStable)
                     ?? ViewModel.AvailableLoaderVersions.FirstOrDefault();
                 loaderVersionStatus.Text = loaderVersionInput.SelectedItem is null
                     ? $"Minecraft {selectedVersion.Id} 暂无可用的 {loaderName} Loader 版本。"
-                    : "默认选择稳定版本；安装时会下载对应的启动库。";
+                    : $"已加载 {ViewModel.AvailableLoaderVersions.Count} 个版本，默认选择最新稳定版。";
+            }
+            catch (OperationCanceledException) when (requestId != loaderRefreshSequence || loadingToken.IsCancellationRequested)
+            {
+                // Superseded by a newer selection or the dialog was closed.
+                return;
             }
             catch (Exception exception)
             {
+                if (requestId != loaderRefreshSequence || loadingToken.IsCancellationRequested)
+                {
+                    return;
+                }
+
                 loaderVersionInput.ItemsSource = null;
-                loaderVersionStatus.Text = $"无法读取 {loaderName} 版本：{exception.Message}";
+                loaderVersionStatus.Text = exception is OperationCanceledException
+                    ? $"读取 {loaderName} 版本超时，请切换版本重试或检查网络设置。"
+                    : $"无法读取 {loaderName} 版本：{exception.Message}";
             }
             finally
             {
-                loaderVersionInput.IsEnabled = true;
+                if (requestId == loaderRefreshSequence && !loadingToken.IsCancellationRequested)
+                {
+                    loaderVersionInput.IsEnabled = true;
+                }
             }
         }
 
@@ -3907,6 +2168,8 @@ public sealed partial class LibraryPage : Page
         var filteringVersions = false;
         versionSearchInput.TextChanged += async (_, _) =>
         {
+            if (loadingToken.IsCancellationRequested) return;
+
             var previousSelection = (versionInput.SelectedItem as MinecraftGameVersion)?.Id;
             var query = versionSearchInput.Text.Trim();
             var matchingVersions = ViewModel.AvailableVersions
@@ -3930,7 +2193,10 @@ public sealed partial class LibraryPage : Page
                 await RefreshLoaderVersionsAsync();
             }
 
-            dialog.IsPrimaryButtonEnabled = versionInput.SelectedItem is not null;
+            if (!loadingToken.IsCancellationRequested)
+            {
+                dialog.IsPrimaryButtonEnabled = versionInput.SelectedItem is not null;
+            }
         };
         versionInput.SelectionChanged += async (_, _) =>
         {
@@ -3939,18 +2205,24 @@ public sealed partial class LibraryPage : Page
                 await RefreshLoaderVersionsAsync();
             }
         };
-        var loadingCancellation = new CancellationTokenSource();
         async Task LoadVersionOptionsAsync()
         {
+            if (loadingToken.IsCancellationRequested) return;
+
             dialog.IsPrimaryButtonEnabled = false;
             retryVersionLoadButton.IsEnabled = false;
             retryVersionLoadButton.Visibility = Visibility.Collapsed;
             versionStatus.Text = "正在读取 Minecraft 版本列表…";
             try
             {
-                using var attemptCancellation = CancellationTokenSource.CreateLinkedTokenSource(loadingCancellation.Token);
+                using var attemptCancellation = CancellationTokenSource.CreateLinkedTokenSource(loadingToken);
                 attemptCancellation.CancelAfter(TimeSpan.FromSeconds(20));
-                await ViewModel.LoadAvailableVersionsAsync(attemptCancellation.Token);
+                await ViewModel.LoadAvailableVersionsAsync(
+                    attemptCancellation.Token,
+                    includeSnapshots: includeSnapshotsCheck.IsChecked == true,
+                    includeHistorical: includeHistoricalCheck.IsChecked == true);
+                if (loadingToken.IsCancellationRequested) return;
+
                 var query = versionSearchInput.Text.Trim();
                 var matchingVersions = ViewModel.AvailableVersions
                     .Where(item => item.Id.Contains(query, StringComparison.OrdinalIgnoreCase))
@@ -3967,10 +2239,10 @@ public sealed partial class LibraryPage : Page
                 filteringVersions = false;
                 dialog.IsPrimaryButtonEnabled = versionInput.SelectedItem is not null;
                 versionStatus.Text = matchingVersions.Length == 0
-                    ? "没有匹配的正式版，请修改搜索内容。"
-                    : $"已加载 {ViewModel.AvailableVersions.Count} 个正式版。";
+                    ? "没有匹配的版本，请修改搜索或勾选快照/远古版。"
+                    : $"已加载 {ViewModel.AvailableVersions.Count} 个可用版本。";
             }
-            catch (OperationCanceledException) when (loadingCancellation.IsCancellationRequested)
+            catch (OperationCanceledException) when (loadingToken.IsCancellationRequested)
             {
                 // The dialog was closed while the request was in flight.
             }
@@ -3995,11 +2267,16 @@ public sealed partial class LibraryPage : Page
             currentVersionLoad = LoadVersionOptionsAsync();
             await currentVersionLoad;
         };
+        includeSnapshotsCheck.Checked += async (_, _) => { currentVersionLoad = LoadVersionOptionsAsync(); await currentVersionLoad; };
+        includeSnapshotsCheck.Unchecked += async (_, _) => { currentVersionLoad = LoadVersionOptionsAsync(); await currentVersionLoad; };
+        includeHistoricalCheck.Checked += async (_, _) => { currentVersionLoad = LoadVersionOptionsAsync(); await currentVersionLoad; };
+        includeHistoricalCheck.Unchecked += async (_, _) => { currentVersionLoad = LoadVersionOptionsAsync(); await currentVersionLoad; };
 
-        var fields = new StackPanel { Spacing = 12 };
+        var fields = new StackPanel { Spacing = 10 };
         fields.Children.Add(new TextBlock { Text = "配置名称" });
         fields.Children.Add(nameInput);
-        fields.Children.Add(new TextBlock { Text = "Minecraft 发布版本" });
+        fields.Children.Add(new TextBlock { Text = "Minecraft 版本" });
+        fields.Children.Add(versionTypeRow);
         fields.Children.Add(versionSearchInput);
         fields.Children.Add(versionStatus);
         fields.Children.Add(retryVersionLoadButton);
@@ -4008,6 +2285,7 @@ public sealed partial class LibraryPage : Page
         fields.Children.Add(loaderInput);
         fields.Children.Add(loaderVersionInput);
         fields.Children.Add(loaderVersionStatus);
+        fields.Children.Add(installImmediatelyCheck);
         fields.Children.Add(new TextBlock
         {
             Text = "安装会下载游戏文件与匹配的 Java 运行时。Fabric、Quilt、Forge 和 NeoForge 实例还会安装对应加载器；启动游戏仍需连接 Minecraft Java 账户。",
@@ -4026,16 +2304,16 @@ public sealed partial class LibraryPage : Page
             XamlRoot = XamlRoot
         };
 
-        var dialogOperation = dialog.ShowAsync();
         currentVersionLoad = LoadVersionOptionsAsync();
-        ContentDialogResult dialogResult;
+        ContentDialogResult? dialogResult;
         try
         {
-            dialogResult = await dialogOperation;
+            dialogResult = await DialogHelper.ShowSafeAsync(dialog, XamlRoot);
         }
         finally
         {
             loadingCancellation.Cancel();
+            activeLoaderRefreshCts?.Dispose();
             await currentVersionLoad;
             loadingCancellation.Dispose();
         }
@@ -4069,11 +2347,16 @@ public sealed partial class LibraryPage : Page
 
         try
         {
-            await ViewModel.CreateProfileAsync(nameInput.Text, version.Id, loaderType, loaderVersion);
+            var createdProfile = await ViewModel.CreateProfileAsync(nameInput.Text, version.Id, loaderType, loaderVersion);
             ErrorInfoBar.IsOpen = false;
             RefreshGroupFilterOptions();
             ApplyLibraryFilter();
             UpdateLibraryListVisibility();
+
+            if (installImmediatelyCheck.IsChecked == true)
+            {
+                _ = InstallCreatedProfileAsync(createdProfile.Id);
+            }
         }
         catch (ProfileNameInUseException)
         {
@@ -4089,6 +2372,23 @@ public sealed partial class LibraryPage : Page
         {
             await App.CurrentApp.Logger.ErrorAsync("profile.create_failed", "Could not save an instance profile.", exception);
             ShowError("无法创建配置", "保存失败。请查看 Sakana 日志后重试。", exception.Message);
+        }
+    }
+
+    private async Task InstallCreatedProfileAsync(Guid profileId)
+    {
+        try
+        {
+            var manualDownloads = await ViewModel.InstallProfileAsync(profileId);
+            await OfferCurseForgeManualDownloadsAsync(profileId, manualDownloads);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception exception)
+        {
+            await App.CurrentApp.Logger.ErrorAsync("profile.auto_install_failed", "Auto-installation after instance creation failed.", exception);
+            ShowError("自动安装未完成", "实例已创建，但安装游戏文件时出现问题，可点击卡片上的「安装」重试。", exception.Message);
         }
     }
 
@@ -4124,36 +2424,6 @@ public sealed partial class LibraryPage : Page
         }
     }
 
-    private async void RepairProfile_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is not FrameworkElement { Tag: Guid profileId })
-        {
-            return;
-        }
-
-        RepairInfoBar.IsOpen = false;
-        ErrorInfoBar.IsOpen = false;
-        var profileName = ViewModel.Profiles.FirstOrDefault(profile => profile.Id == profileId)?.Name ?? "实例";
-        try
-        {
-            var manualDownloads = await ViewModel.RepairProfileAsync(profileId);
-            await OfferCurseForgeManualDownloadsAsync(profileId, manualDownloads);
-            RepairInfoBar.Severity = InfoBarSeverity.Success;
-            RepairInfoBar.Title = "校验完成";
-            RepairInfoBar.Message = $"{profileName} 的官方游戏文件和 Java 运行时已校验；缺失或损坏的文件已自动下载。世界存档和实例配置未被改动。";
-            RepairInfoBar.IsOpen = true;
-        }
-        catch (OperationCanceledException)
-        {
-            // Repair cancellation is initiated by the user from this instance card.
-        }
-        catch (Exception exception)
-        {
-            await App.CurrentApp.Logger.ErrorAsync("profile.repair_failed", "The Minecraft instance could not be checked or repaired.", exception);
-            ShowError("校验或修复失败", "请检查下载状态和 Sakana 日志，然后重试。", exception.Message);
-        }
-    }
-
     private async Task OfferCurseForgeManualDownloadsAsync(Guid profileId, IReadOnlyList<CurseForgeManualDownload> manualDownloads)
     {
         if (manualDownloads.Count == 0)
@@ -4164,7 +2434,7 @@ public sealed partial class LibraryPage : Page
         var content = new StackPanel { Spacing = 10 };
         content.Children.Add(new TextBlock
         {
-            Text = $"其余 {manualDownloads.Count} 个文件已跳过第三方下载并继续完成安装。请在 CurseForge 官方页面手动下载，然后选择下载的 JAR；Sakana 会将其导入此实例的 mods 文件夹。",
+            Text = $"整合包中的 Minecraft、加载器与配置文件（overrides）已安装完成。CurseForge manifest.json 仅记录了以下 {manualDownloads.Count} 个模组的项目与文件 ID，请从合法来源手动下载对应 JAR 后点击下方按钮导入到本实例的 mods 文件夹。",
             TextWrapping = TextWrapping.Wrap
         });
 
@@ -4248,7 +2518,7 @@ public sealed partial class LibraryPage : Page
             DefaultButton = ContentDialogButton.Primary,
             XamlRoot = XamlRoot
         };
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+        if (await DialogHelper.ShowSafeAsync(dialog, XamlRoot) != ContentDialogResult.Primary)
         {
             return;
         }
@@ -4268,7 +2538,7 @@ public sealed partial class LibraryPage : Page
             var result = await ViewModel.ImportLocalModsAsync(profileId, selectedFiles.Select(file => file.Path).ToArray());
             ErrorInfoBar.Severity = InfoBarSeverity.Informational;
             ErrorInfoBar.Title = "手动下载的模组已导入";
-            ErrorInfoBar.Message = $"已导入 {result.ImportedCount} 个模组；跳过同名文件 {result.SkippedDuplicateCount} 个。";
+            ErrorInfoBar.Message = AppLanguageService.Format("已导入 {0} 个模组；跳过同名文件 {1} 个。", result.ImportedCount, result.SkippedDuplicateCount);
             ErrorInfoBar.IsOpen = true;
         }
         catch (Exception exception)
@@ -4278,645 +2548,14 @@ public sealed partial class LibraryPage : Page
         }
     }
 
-    private async void LaunchSettings_Click(object sender, RoutedEventArgs e)
+    private void LaunchSettings_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not FrameworkElement { Tag: Guid profileId })
         {
             return;
         }
 
-        var profile = ViewModel.Profiles.FirstOrDefault(item => item.Id == profileId);
-        if (profile is null)
-        {
-            return;
-        }
-
-        var globalSettings = (await ViewModel.GetSettingsAsync()).GlobalLaunchSettings;
-        InstanceLaunchSettings GetEffectiveSettings(InstanceCardViewModel candidate) => candidate.UseGlobalLaunchSettings
-            ? new InstanceLaunchSettings(
-                globalSettings.UseAutomaticMemory,
-                globalSettings.MinMemoryMb,
-                globalSettings.MaxMemoryMb,
-                globalSettings.JavaExecutablePath,
-                globalSettings.CustomJavaArguments,
-                ParseEnvironmentVariables(FormatEnvironmentVariables(globalSettings.CustomEnvironmentVariablesJson)),
-                globalSettings.Fullscreen,
-                globalSettings.WindowWidth,
-                globalSettings.WindowHeight,
-                UseGlobalSettings: true,
-                MinecraftAccountUuid: candidate.MinecraftAccountUuid)
-            : new InstanceLaunchSettings(
-                candidate.UseAutomaticMemory,
-                candidate.MinMemoryMb,
-                candidate.MaxMemoryMb,
-                candidate.JavaExecutablePath,
-                candidate.CustomJavaArguments,
-                ParseEnvironmentVariables(FormatEnvironmentVariables(candidate.CustomEnvironmentVariablesJson)),
-                candidate.Fullscreen,
-                candidate.WindowWidth,
-                candidate.WindowHeight,
-                UseGlobalSettings: false,
-                MinecraftAccountUuid: candidate.MinecraftAccountUuid);
-        var currentSettings = GetEffectiveSettings(profile);
-
-        IReadOnlyList<MinecraftAccountInfo> savedAccounts = [];
-        var accountSelectionStatus = new TextBlock
-        {
-            Text = "留空会跟随账户页中的当前账户；指定账户只应用于此实例。",
-            FontSize = 12,
-            TextWrapping = TextWrapping.Wrap,
-            Foreground = (Microsoft.UI.Xaml.Media.Brush)Microsoft.UI.Xaml.Application.Current.Resources["SakanaMutedBrush"]
-        };
-        var accountSelector = new ComboBox
-        {
-            Header = "启动此实例时使用的账户",
-            PlaceholderText = "跟随账户页中的当前账户",
-            HorizontalAlignment = HorizontalAlignment.Stretch
-        };
-        var followCurrentAccountItem = new ComboBoxItem { Content = "跟随账户页中的当前账户" };
-        accountSelector.Items.Add(followCurrentAccountItem);
-        try
-        {
-            savedAccounts = (await ViewModel.GetSavedAccountsAsync())
-                .Where(account => !account.NeedsVerification && !string.IsNullOrWhiteSpace(account.PlayerUuid))
-                .ToArray();
-            foreach (var account in savedAccounts)
-            {
-                accountSelector.Items.Add(new ComboBoxItem
-                {
-                    Content = account.PlayerName,
-                    Tag = account.PlayerUuid
-                });
-            }
-        }
-        catch (Exception exception)
-        {
-            accountSelectionStatus.Text = $"无法读取已保存账户：{exception.Message}。仍可选择跟随账户页中的当前账户。";
-        }
-
-        void SelectAccount(string? playerUuid)
-        {
-            var savedAccountUuids = savedAccounts.Select(account => account.PlayerUuid).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            foreach (var staleItem in accountSelector.Items.OfType<ComboBoxItem>()
-                         .Where(item => item.Tag is string uuid && !savedAccountUuids.Contains(uuid))
-                         .ToArray())
-            {
-                accountSelector.Items.Remove(staleItem);
-            }
-
-            var matchingItem = playerUuid is null
-                ? followCurrentAccountItem
-                : accountSelector.Items.OfType<ComboBoxItem>().FirstOrDefault(item =>
-                    string.Equals(item.Tag as string, playerUuid, StringComparison.OrdinalIgnoreCase));
-            if (playerUuid is not null && matchingItem is null)
-            {
-                matchingItem = new ComboBoxItem
-                {
-                    Content = "所选账户已不在本机保存；请选择其他账户",
-                    Tag = playerUuid
-                };
-                accountSelector.Items.Add(matchingItem);
-            }
-
-            accountSelector.SelectedItem = matchingItem ?? followCurrentAccountItem;
-        }
-
-        SelectAccount(currentSettings.MinecraftAccountUuid);
-        var accountSettingsPanel = new StackPanel { Spacing = 4 };
-        accountSettingsPanel.Children.Add(accountSelector);
-        accountSettingsPanel.Children.Add(accountSelectionStatus);
-
-        var automaticMemoryToggle = new ToggleSwitch
-        {
-            Header = "自动分配内存",
-            IsOn = currentSettings.UseAutomaticMemory,
-            OnContent = "自动",
-            OffContent = "手动"
-        };
-        var minMemoryInput = new NumberBox
-        {
-            Header = "最小内存（MB）",
-            Minimum = 256,
-            Maximum = 65536,
-            SmallChange = 256,
-            LargeChange = 1024,
-            SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Inline,
-            Value = currentSettings.MinMemoryMb
-        };
-        var maxMemoryInput = new NumberBox
-        {
-            Header = "最大内存（MB）",
-            Minimum = 256,
-            Maximum = 65536,
-            SmallChange = 256,
-            LargeChange = 1024,
-            SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Inline,
-            Value = currentSettings.MaxMemoryMb
-        };
-        var manualMemoryPanel = new StackPanel { Spacing = 8 };
-        manualMemoryPanel.Children.Add(minMemoryInput);
-        manualMemoryPanel.Children.Add(maxMemoryInput);
-        manualMemoryPanel.Children.Add(new TextBlock
-        {
-            Text = "最大内存作为 Minecraft 的 Java 堆上限。大型整合包通常需要更多内存，请给 Windows 和其他程序留出空间。",
-            TextWrapping = TextWrapping.Wrap,
-            FontSize = 12
-        });
-        automaticMemoryToggle.Toggled += (_, _) =>
-        {
-            minMemoryInput.IsEnabled = !automaticMemoryToggle.IsOn;
-            maxMemoryInput.IsEnabled = !automaticMemoryToggle.IsOn;
-        };
-        minMemoryInput.IsEnabled = !automaticMemoryToggle.IsOn;
-        maxMemoryInput.IsEnabled = !automaticMemoryToggle.IsOn;
-
-        var customJavaToggle = new ToggleSwitch
-        {
-            Header = "使用自定义 Java",
-            IsOn = !string.IsNullOrWhiteSpace(currentSettings.JavaExecutablePath),
-            OnContent = "自定义",
-            OffContent = "自动匹配"
-        };
-        var javaPathLabel = new TextBlock { Text = "Java 可执行文件", Foreground = (Microsoft.UI.Xaml.Media.Brush)Microsoft.UI.Xaml.Application.Current.Resources["SakanaMutedBrush"] };
-        var javaPathInput = new TextBox
-        {
-            PlaceholderText = "留空时自动选择适配 Minecraft 的 Java",
-            Text = currentSettings.JavaExecutablePath ?? string.Empty,
-            IsEnabled = customJavaToggle.IsOn,
-            Height = 40,
-            VerticalContentAlignment = VerticalAlignment.Center,
-            MinWidth = 0
-        };
-        var javaBrowseButton = new Button { Content = "浏览 java.exe", IsEnabled = customJavaToggle.IsOn, Height = 40, VerticalAlignment = VerticalAlignment.Center };
-        var javaResetButton = new Button { Content = "自动匹配", IsEnabled = customJavaToggle.IsOn, Height = 40, VerticalAlignment = VerticalAlignment.Center };
-        customJavaToggle.Toggled += (_, _) =>
-        {
-            javaPathInput.IsEnabled = customJavaToggle.IsOn;
-            javaBrowseButton.IsEnabled = customJavaToggle.IsOn;
-            javaResetButton.IsEnabled = customJavaToggle.IsOn;
-        };
-        javaBrowseButton.Click += async (_, _) =>
-        {
-            var windowId = Microsoft.UI.Win32Interop.GetWindowIdFromWindow(App.CurrentApp.WindowHandle);
-            var picker = new FileOpenPicker(windowId);
-            picker.FileTypeFilter.Add(".exe");
-            picker.CommitButtonText = "选择 Java";
-            var selectedFile = await picker.PickSingleFileAsync();
-            if (selectedFile is not null)
-            {
-                javaPathInput.Text = selectedFile.Path;
-            }
-        };
-        javaResetButton.Click += (_, _) =>
-        {
-            customJavaToggle.IsOn = false;
-            javaPathInput.Text = string.Empty;
-        };
-        var javaPathControls = new Grid { ColumnSpacing = 8, HorizontalAlignment = HorizontalAlignment.Stretch };
-        javaPathControls.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        javaPathControls.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        javaPathControls.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        Grid.SetColumn(javaBrowseButton, 1);
-        Grid.SetColumn(javaResetButton, 2);
-        javaPathControls.Children.Add(javaPathInput);
-        javaPathControls.Children.Add(javaBrowseButton);
-        javaPathControls.Children.Add(javaResetButton);
-
-        var detectedJavaCombo = new ComboBox
-        {
-            PlaceholderText = "检测后选择本机已安装的 Java",
-            IsEnabled = false,
-            HorizontalAlignment = HorizontalAlignment.Stretch
-        };
-        var detectJavaButton = new Button { Content = "检测本机 Java", VerticalAlignment = VerticalAlignment.Center };
-        var detectedJavaStatus = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap };
-        var detectJavaRow = new Grid { ColumnSpacing = 8 };
-        detectJavaRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        detectJavaRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        Grid.SetColumn(detectJavaButton, 1);
-        detectJavaRow.Children.Add(detectedJavaCombo);
-        detectJavaRow.Children.Add(detectJavaButton);
-        detectJavaButton.Click += async (_, _) =>
-        {
-            detectJavaButton.IsEnabled = false;
-            detectedJavaCombo.IsEnabled = false;
-            detectedJavaCombo.Items.Clear();
-            detectedJavaStatus.Text = "正在检查本机 Java…";
-            try
-            {
-                var installations = await ViewModel.DetectJavaInstallationsAsync();
-                foreach (var installation in installations)
-                {
-                    detectedJavaCombo.Items.Add(new ComboBoxItem
-                    {
-                        Content = $"Java {installation.MajorVersion} · {installation.Version} · {installation.ExecutablePath}",
-                        Tag = installation
-                    });
-                }
-
-                detectedJavaCombo.IsEnabled = installations.Count > 0;
-                detectedJavaStatus.Text = installations.Count == 0
-                    ? "没有找到本机 Java。自动匹配模式会按需下载；也可到设置中的 Java 运行时页面下载常用版本。"
-                    : $"找到 {installations.Count} 个 Java。选中一个即可填入当前实例的 Java 路径。";
-            }
-            catch (Exception exception)
-            {
-                detectedJavaStatus.Text = $"Java 检测失败：{exception.Message}";
-            }
-            finally
-            {
-                detectJavaButton.IsEnabled = true;
-            }
-        };
-        detectedJavaCombo.SelectionChanged += (_, _) =>
-        {
-            if (detectedJavaCombo.SelectedItem is ComboBoxItem { Tag: JavaInstallation installation })
-            {
-                javaPathInput.Text = installation.ExecutablePath;
-                customJavaToggle.IsOn = true;
-            }
-        };
-
-        var javaArgumentsInput = new TextBox
-        {
-            Header = "自定义 Java 参数",
-            PlaceholderText = "例如：-XX:+UseG1GC -XX:+UnlockExperimentalVMOptions",
-            Text = currentSettings.CustomJavaArguments,
-            AcceptsReturn = true,
-            TextWrapping = TextWrapping.Wrap,
-            MinHeight = 60
-        };
-        var environmentVariablesInput = new TextBox
-        {
-            Header = "自定义环境变量",
-            PlaceholderText = "每行一项，例如：\nMALLOC_ARENA_MAX=2\nJAVA_TOOL_OPTIONS=-Dfile.encoding=UTF-8",
-            Text = string.Join(Environment.NewLine, currentSettings.CustomEnvironmentVariables.OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase).Select(pair => $"{pair.Key}={pair.Value}")),
-            AcceptsReturn = true,
-            TextWrapping = TextWrapping.Wrap,
-            MinHeight = 80
-        };
-
-        var javaMemoryFields = new StackPanel { Spacing = 12, Padding = new Thickness(4) };
-        javaMemoryFields.Children.Add(new TextBlock
-        {
-            Text = "此实例使用独立的 Java 和内存配置。自动 Java 会选择适配此 Minecraft 版本的 Sakana 运行时。",
-            TextWrapping = TextWrapping.Wrap,
-            FontSize = 12
-        });
-        javaMemoryFields.Children.Add(automaticMemoryToggle);
-        javaMemoryFields.Children.Add(new TextBlock
-        {
-            Text = "自动模式会在每次启动时按设备可供 Java 使用的内存计算堆上限（1–16 GB）；游戏运行后不会热调整。手动模式使用下方的最小和最大值。",
-            TextWrapping = TextWrapping.Wrap,
-            FontSize = 12
-        });
-        javaMemoryFields.Children.Add(manualMemoryPanel);
-        javaMemoryFields.Children.Add(customJavaToggle);
-        javaMemoryFields.Children.Add(javaPathLabel);
-        javaMemoryFields.Children.Add(javaPathControls);
-        javaMemoryFields.Children.Add(detectJavaRow);
-        javaMemoryFields.Children.Add(detectedJavaStatus);
-        javaMemoryFields.Children.Add(javaArgumentsInput);
-        javaMemoryFields.Children.Add(environmentVariablesInput);
-
-        var fullscreenToggle = new ToggleSwitch
-        {
-            Header = "全屏启动",
-            IsOn = currentSettings.Fullscreen,
-            OnContent = "全屏",
-            OffContent = "窗口"
-        };
-        var widthInput = new NumberBox
-        {
-            Header = "窗口宽度",
-            Minimum = 640,
-            Maximum = 16384,
-            SmallChange = 16,
-            LargeChange = 100,
-            SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Inline,
-            Value = currentSettings.WindowWidth,
-            IsEnabled = !currentSettings.Fullscreen
-        };
-        var heightInput = new NumberBox
-        {
-            Header = "窗口高度",
-            Minimum = 480,
-            Maximum = 16384,
-            SmallChange = 16,
-            LargeChange = 100,
-            SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Inline,
-            Value = currentSettings.WindowHeight,
-            IsEnabled = !currentSettings.Fullscreen
-        };
-        fullscreenToggle.Toggled += (_, _) =>
-        {
-            widthInput.IsEnabled = !fullscreenToggle.IsOn;
-            heightInput.IsEnabled = !fullscreenToggle.IsOn;
-        };
-        var windowFields = new StackPanel { Spacing = 12, Padding = new Thickness(4) };
-        windowFields.Children.Add(new TextBlock
-        {
-            Text = "窗口尺寸会在启动时传给 Minecraft。全屏模式会同步更新此实例的 options.txt。",
-            TextWrapping = TextWrapping.Wrap,
-            FontSize = 12
-        });
-        windowFields.Children.Add(fullscreenToggle);
-        windowFields.Children.Add(widthInput);
-        windowFields.Children.Add(heightInput);
-
-        var tabs = new Pivot();
-        tabs.Items.Add(new PivotItem
-        {
-            Header = "Java 和内存",
-            Content = new ScrollViewer { Content = javaMemoryFields, VerticalScrollBarVisibility = ScrollBarVisibility.Auto }
-        });
-        tabs.Items.Add(new PivotItem
-        {
-            Header = "游戏窗口",
-            Content = new ScrollViewer { Content = windowFields, VerticalScrollBarVisibility = ScrollBarVisibility.Auto }
-        });
-        var useGlobalSettingsToggle = new ToggleSwitch
-        {
-            Header = "使用全局启动设置",
-            IsOn = profile.UseGlobalLaunchSettings,
-            OnContent = "跟随全局",
-            OffContent = "使用此实例设置"
-        };
-        useGlobalSettingsToggle.Toggled += (_, _) => tabs.IsEnabled = !useGlobalSettingsToggle.IsOn;
-        tabs.IsEnabled = !useGlobalSettingsToggle.IsOn;
-
-        void ApplySettingsToControls(InstanceLaunchSettings settings)
-        {
-            useGlobalSettingsToggle.IsOn = false;
-            tabs.IsEnabled = true;
-            detectedJavaCombo.SelectedItem = null;
-            SelectAccount(settings.MinecraftAccountUuid);
-            automaticMemoryToggle.IsOn = settings.UseAutomaticMemory;
-            minMemoryInput.Value = settings.MinMemoryMb;
-            maxMemoryInput.Value = settings.MaxMemoryMb;
-            customJavaToggle.IsOn = !string.IsNullOrWhiteSpace(settings.JavaExecutablePath);
-            javaPathInput.Text = settings.JavaExecutablePath ?? string.Empty;
-            javaArgumentsInput.Text = settings.CustomJavaArguments;
-            environmentVariablesInput.Text = string.Join(Environment.NewLine, settings.CustomEnvironmentVariables
-                .OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase)
-                .Select(pair => $"{pair.Key}={pair.Value}"));
-            fullscreenToggle.IsOn = settings.Fullscreen;
-            widthInput.Value = settings.WindowWidth;
-            heightInput.Value = settings.WindowHeight;
-        }
-
-        InstanceLaunchSettings ReadSettingsFromControls() => new(
-            automaticMemoryToggle.IsOn,
-            (int)minMemoryInput.Value,
-            (int)maxMemoryInput.Value,
-            customJavaToggle.IsOn ? javaPathInput.Text.Trim() : null,
-            javaArgumentsInput.Text,
-            ParseEnvironmentVariables(environmentVariablesInput.Text),
-            fullscreenToggle.IsOn,
-            (int)widthInput.Value,
-            (int)heightInput.Value,
-            UseGlobalSettings: false,
-            MinecraftAccountUuid: (accountSelector.SelectedItem as ComboBoxItem)?.Tag as string);
-
-        void ValidatePreset(InstanceLaunchSettingsPreset preset)
-        {
-            if (preset.SchemaVersion != InstanceLaunchSettingsPreset.CurrentSchemaVersion)
-            {
-                throw new InvalidDataException("此设置模板版本不受支持。");
-            }
-
-            if (preset.MinMemoryMb is < 256 or > 65536 || preset.MaxMemoryMb is < 256 or > 65536 ||
-                preset.MinMemoryMb > preset.MaxMemoryMb || preset.WindowWidth is < 640 or > 16384 ||
-                preset.WindowHeight is < 480 or > 16384 || (preset.CustomJavaArguments?.Length ?? 0) > 8192)
-            {
-                throw new InvalidDataException("模板中的内存、窗口尺寸或 Java 参数超出允许范围。");
-            }
-        }
-
-        var sourceProfileCombo = new ComboBox
-        {
-            Header = "从另一个实例复制",
-            PlaceholderText = "选择实例",
-            HorizontalAlignment = HorizontalAlignment.Stretch
-        };
-        foreach (var sourceProfile in ViewModel.Profiles.Where(item => item.Id != profileId))
-        {
-            sourceProfileCombo.Items.Add(new ComboBoxItem { Content = sourceProfile.Name, Tag = sourceProfile.Id });
-        }
-
-        var copySettingsButton = new Button
-        {
-            Content = "载入设置",
-            IsEnabled = sourceProfileCombo.Items.Count > 0,
-            VerticalAlignment = VerticalAlignment.Bottom
-        };
-        var exportSettingsButton = new Button { Content = "导出模板" };
-        var importSettingsButton = new Button { Content = "导入模板" };
-        var settingsTransferStatus = new TextBlock
-        {
-            Text = "模板包括内存、Java 参数和窗口设置；不会包含 Java 路径、账户选择或自定义环境变量。",
-            FontSize = 12,
-            TextWrapping = TextWrapping.Wrap,
-            Foreground = (Microsoft.UI.Xaml.Media.Brush)Microsoft.UI.Xaml.Application.Current.Resources["SakanaMutedBrush"]
-        };
-
-        copySettingsButton.Click += (_, _) =>
-        {
-            if (sourceProfileCombo.SelectedItem is not ComboBoxItem { Tag: Guid sourceId })
-            {
-                settingsTransferStatus.Text = "先选择要复制设置的实例。";
-                return;
-            }
-
-            var sourceProfile = ViewModel.Profiles.FirstOrDefault(item => item.Id == sourceId);
-            if (sourceProfile is null)
-            {
-                settingsTransferStatus.Text = "所选实例已不存在，请重新打开启动设置。";
-                return;
-            }
-
-            ApplySettingsToControls(GetEffectiveSettings(sourceProfile));
-            settingsTransferStatus.Text = $"已载入“{sourceProfile.Name}”的启动设置。点保存后应用到当前实例。";
-        };
-
-        exportSettingsButton.Click += async (_, _) =>
-        {
-            try
-            {
-                if (!double.IsFinite(minMemoryInput.Value) || !double.IsFinite(maxMemoryInput.Value) ||
-                    !double.IsFinite(widthInput.Value) || !double.IsFinite(heightInput.Value) ||
-                    minMemoryInput.Value != Math.Truncate(minMemoryInput.Value) || maxMemoryInput.Value != Math.Truncate(maxMemoryInput.Value) ||
-                    widthInput.Value != Math.Truncate(widthInput.Value) || heightInput.Value != Math.Truncate(heightInput.Value))
-                {
-                    settingsTransferStatus.Text = "请先将内存和窗口尺寸设置为整数，再导出模板。";
-                    return;
-                }
-
-                var snapshot = ReadSettingsFromControls();
-                var preset = new InstanceLaunchSettingsPreset(
-                    InstanceLaunchSettingsPreset.CurrentSchemaVersion,
-                    snapshot.UseAutomaticMemory,
-                    snapshot.MinMemoryMb,
-                    snapshot.MaxMemoryMb,
-                    snapshot.CustomJavaArguments,
-                    snapshot.Fullscreen,
-                    snapshot.WindowWidth,
-                    snapshot.WindowHeight);
-                ValidatePreset(preset);
-
-                var windowId = Microsoft.UI.Win32Interop.GetWindowIdFromWindow(App.CurrentApp.WindowHandle);
-                var picker = new FileSavePicker(windowId)
-                {
-                    SuggestedFileName = $"{profile.Name}-启动设置",
-                    DefaultFileExtension = ".sakanlaunch",
-                    CommitButtonText = "导出设置模板"
-                };
-                picker.FileTypeChoices.Add("Sakana 启动设置模板", new List<string> { ".sakanlaunch" });
-                var destination = await picker.PickSaveFileAsync();
-                if (destination is null) return;
-
-                var json = JsonSerializer.Serialize(preset, new JsonSerializerOptions { WriteIndented = true });
-                await File.WriteAllTextAsync(destination.Path, json);
-                settingsTransferStatus.Text = $"设置模板已导出：{destination.Path}";
-            }
-            catch (Exception exception)
-            {
-                await App.CurrentApp.Logger.ErrorAsync("profile.settings_preset_export_failed", "A launch settings preset could not be exported.", exception);
-                settingsTransferStatus.Text = $"无法导出模板：{exception.Message}";
-            }
-        };
-
-        importSettingsButton.Click += async (_, _) =>
-        {
-            try
-            {
-                var windowId = Microsoft.UI.Win32Interop.GetWindowIdFromWindow(App.CurrentApp.WindowHandle);
-                var picker = new FileOpenPicker(windowId);
-                picker.FileTypeFilter.Add(".sakanlaunch");
-                picker.CommitButtonText = "导入设置模板";
-                var selectedFile = await picker.PickSingleFileAsync();
-                if (selectedFile is null) return;
-                if (new FileInfo(selectedFile.Path).Length > 64 * 1024)
-                {
-                    throw new InvalidDataException("设置模板过大，无法导入。");
-                }
-
-                var json = await File.ReadAllTextAsync(selectedFile.Path);
-                var preset = JsonSerializer.Deserialize<InstanceLaunchSettingsPreset>(json, new JsonSerializerOptions { PropertyNameCaseInsensitive = true })
-                    ?? throw new InvalidDataException("模板内容为空或格式无效。");
-                ValidatePreset(preset);
-
-                ApplySettingsToControls(new InstanceLaunchSettings(
-                    preset.UseAutomaticMemory,
-                    preset.MinMemoryMb,
-                    preset.MaxMemoryMb,
-                    currentSettings.JavaExecutablePath,
-                    preset.CustomJavaArguments ?? string.Empty,
-                    currentSettings.CustomEnvironmentVariables,
-                    preset.Fullscreen,
-                    preset.WindowWidth,
-                    preset.WindowHeight,
-                    UseGlobalSettings: false,
-                    MinecraftAccountUuid: currentSettings.MinecraftAccountUuid));
-                settingsTransferStatus.Text = $"已载入模板“{Path.GetFileName(selectedFile.Path)}”。Java 路径和环境变量保留当前实例的值；点保存后应用。";
-            }
-            catch (Exception exception)
-            {
-                await App.CurrentApp.Logger.ErrorAsync("profile.settings_preset_import_failed", "A launch settings preset could not be imported.", exception);
-                settingsTransferStatus.Text = $"无法导入模板：{exception.Message}";
-            }
-        };
-
-        var copySettingsRow = new Grid { ColumnSpacing = 8 };
-        copySettingsRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        copySettingsRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        Grid.SetColumn(copySettingsButton, 1);
-        copySettingsRow.Children.Add(sourceProfileCombo);
-        copySettingsRow.Children.Add(copySettingsButton);
-        var templateActions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        templateActions.Children.Add(exportSettingsButton);
-        templateActions.Children.Add(importSettingsButton);
-        var transferActions = new StackPanel { Spacing = 8 };
-        transferActions.Children.Add(copySettingsRow);
-        transferActions.Children.Add(templateActions);
-        var transferContent = new StackPanel { Spacing = 8 };
-        transferContent.Children.Add(transferActions);
-        transferContent.Children.Add(settingsTransferStatus);
-        var transferExpander = new Expander
-        {
-            Header = "跨实例复制与分享",
-            IsExpanded = false,
-            Content = transferContent
-        };
-
-        var dialogContent = new Grid { RowSpacing = 8 };
-        dialogContent.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        dialogContent.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        dialogContent.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        dialogContent.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-        Grid.SetRow(useGlobalSettingsToggle, 0);
-        Grid.SetRow(transferExpander, 1);
-        Grid.SetRow(accountSettingsPanel, 2);
-        Grid.SetRow(tabs, 3);
-        dialogContent.Children.Add(useGlobalSettingsToggle);
-        dialogContent.Children.Add(transferExpander);
-        dialogContent.Children.Add(accountSettingsPanel);
-        dialogContent.Children.Add(tabs);
-
-        var dialog = new ContentDialog
-        {
-            Title = $"{profile.Name} · 启动设置",
-            Content = dialogContent,
-            PrimaryButtonText = "保存",
-            CloseButtonText = "取消",
-            DefaultButton = ContentDialogButton.Primary,
-            XamlRoot = XamlRoot
-        };
-
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary)
-        {
-            return;
-        }
-
-        if (!useGlobalSettingsToggle.IsOn && customJavaToggle.IsOn && string.IsNullOrWhiteSpace(javaPathInput.Text))
-        {
-            ShowError("Java 路径为空", "请选择 java.exe，或将 Java 切换为自动匹配。", string.Empty);
-            return;
-        }
-
-        if (!double.IsFinite(minMemoryInput.Value) || !double.IsFinite(maxMemoryInput.Value) ||
-            minMemoryInput.Value != Math.Truncate(minMemoryInput.Value) || maxMemoryInput.Value != Math.Truncate(maxMemoryInput.Value) ||
-            !double.IsFinite(widthInput.Value) || !double.IsFinite(heightInput.Value) ||
-            widthInput.Value != Math.Truncate(widthInput.Value) || heightInput.Value != Math.Truncate(heightInput.Value))
-        {
-            ShowError("设置数值无效", "内存和窗口尺寸都必须是整数。", string.Empty);
-            return;
-        }
-
-        try
-        {
-            var environmentVariables = ParseEnvironmentVariables(environmentVariablesInput.Text);
-            var settings = new InstanceLaunchSettings(
-                automaticMemoryToggle.IsOn,
-                (int)minMemoryInput.Value,
-                (int)maxMemoryInput.Value,
-                customJavaToggle.IsOn ? javaPathInput.Text.Trim() : null,
-                javaArgumentsInput.Text,
-                environmentVariables,
-                fullscreenToggle.IsOn,
-                (int)widthInput.Value,
-                (int)heightInput.Value,
-                useGlobalSettingsToggle.IsOn,
-                (accountSelector.SelectedItem as ComboBoxItem)?.Tag as string);
-            await ViewModel.SaveInstanceLaunchSettingsAsync(profileId, settings);
-            RepairInfoBar.IsOpen = false;
-            ErrorInfoBar.IsOpen = false;
-        }
-        catch (Exception exception)
-        {
-            await App.CurrentApp.Logger.ErrorAsync("profile.memory_settings_failed", "Instance launch memory settings could not be saved.", exception);
-            ShowError("无法保存启动设置", exception.Message, string.Empty);
-        }
+        App.CurrentApp.RequestNavigation("instance-detail", new InstanceDetailNavArgs(profileId, "settings"));
     }
 
     private async void LaunchSplitButton_Click(SplitButton sender, SplitButtonClickEventArgs args)
@@ -4947,7 +2586,7 @@ public sealed partial class LibraryPage : Page
 
         var busy = profile.IsRunning || profile.IsLaunching || profile.ProfileState == InstanceProfileState.Installing;
         menu.Items.Clear();
-        menu.Items.Add(new MenuFlyoutItem { Text = "正在读取快捷目标…", IsEnabled = false });
+        menu.Items.Add(new MenuFlyoutItem { Text = AppLanguageService.T("正在读取快捷目标…"), IsEnabled = false });
         if (!busy)
         {
             _ = PopulateQuickLaunchSplitMenuAsync(menu, id, profile.SupportsModManagement);
@@ -5015,45 +2654,21 @@ public sealed partial class LibraryPage : Page
             }
 
             menu.Items.Add(new MenuFlyoutSeparator());
-
-            var worldsItem = new MenuFlyoutItem { Text = "管理世界与服务器…", Tag = profileId };
-            worldsItem.Click += ManageWorldsAndServers_Click;
-            menu.Items.Add(worldsItem);
-
-            if (supportsModManagement)
-            {
-                var modsItem = new MenuFlyoutItem { Text = "管理模组…", Tag = profileId };
-                modsItem.Click += ManageMods_Click;
-                menu.Items.Add(modsItem);
-            }
-
-            var settingsItem = new MenuFlyoutItem { Text = "启动与内存设置…", Tag = profileId };
-            settingsItem.Click += LaunchSettings_Click;
-            menu.Items.Add(settingsItem);
-
-            var folderItem = new MenuFlyoutItem { Text = "打开实例文件夹", Tag = profileId };
-            folderItem.Click += OpenInstanceFolder_Click;
-            menu.Items.Add(folderItem);
+            var detailWorldsItem = new MenuFlyoutItem { Text = "管理世界与服务器 →" };
+            detailWorldsItem.Click += (_, _) => App.CurrentApp.RequestNavigation("instance-detail", new InstanceDetailNavArgs(profileId, "worlds"));
+            menu.Items.Add(detailWorldsItem);
+            AppLanguageService.ApplyToMenuFlyout(menu);
         }
         catch (Exception exception)
         {
             menu.Items.Clear();
             menu.Items.Add(new MenuFlyoutItem { Text = "快捷目标读取失败", IsEnabled = false });
-            var worldsItem = new MenuFlyoutItem { Text = "管理世界与服务器…", Tag = profileId };
-            worldsItem.Click += ManageWorldsAndServers_Click;
-            menu.Items.Add(worldsItem);
+            var detailWorldsItem = new MenuFlyoutItem { Text = "打开实例详情 →" };
+            detailWorldsItem.Click += (_, _) => App.CurrentApp.RequestNavigation("instance-detail", new InstanceDetailNavArgs(profileId, "worlds"));
+            menu.Items.Add(detailWorldsItem);
+            AppLanguageService.ApplyToMenuFlyout(menu);
             await App.CurrentApp.Logger.ErrorAsync("quick_play.targets_load_failed", "Could not load the quick launch targets for an instance.", exception);
         }
-    }
-
-    private async void LaunchProfile_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is not FrameworkElement { Tag: Guid profileId })
-        {
-            return;
-        }
-
-        await LaunchProfileByIdAsync(profileId);
     }
 
     private async Task LaunchProfileByIdAsync(Guid profileId)
@@ -5101,6 +2716,8 @@ public sealed partial class LibraryPage : Page
         ErrorInfoBar.IsOpen = true;
     }
 
+    private Brush GetThemeBrush(string key) => ThemeBrushHelper.GetBrush(this, key);
+
     private async Task<bool> ConfirmLaunchMemoryIfNeededAsync(Guid profileId)
     {
         var profile = ViewModel.Profiles.FirstOrDefault(item => item.Id == profileId);
@@ -5134,7 +2751,7 @@ public sealed partial class LibraryPage : Page
             XamlRoot = XamlRoot
         };
 
-        var result = await dialog.ShowAsync();
+        var result = await DialogHelper.ShowSafeAsync(dialog, XamlRoot);
         if (result != ContentDialogResult.Primary)
         {
             return false;

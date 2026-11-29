@@ -6,7 +6,12 @@ public sealed record MinecraftModFile(
     string? ModId,
     string? Version,
     long SizeBytes,
-    bool IsEnabled);
+    bool IsEnabled,
+    string? Description = null,
+    string? Authors = null,
+    string? HomepageUrl = null,
+    IReadOnlyList<string>? RequiredDependencies = null,
+    IReadOnlyList<string>? ProvidedModIds = null);
 
 public sealed record LocalModImportResult(int ImportedCount, int SkippedDuplicateCount);
 

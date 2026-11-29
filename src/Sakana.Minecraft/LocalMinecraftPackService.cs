@@ -1,4 +1,6 @@
+using System.Collections.Concurrent;
 using System.IO.Compression;
+using System.Text;
 using System.Text.Json;
 using Sakana.Application;
 using Sakana.Domain;
@@ -9,25 +11,39 @@ public sealed class LocalMinecraftPackService(string dataDirectory) : ILocalPack
 {
     private const string DisabledSuffix = ".disabled";
     private const long MaximumPackFileBytes = 2L * 1024 * 1024 * 1024;
-    private const long MaximumMetadataBytes = 256 * 1024;
-    private const int MaximumZipEntries = 10000;
+    private const int MaximumMetadataBytes = 256 * 1024;
+    private const int MaximumZipEntries = 100_000;
+    private const int MaxDirectorySizeScanFiles = 2_500;
+    private const int MaximumPackCacheEntries = 2048;
+
+    private readonly record struct PackCacheKey(string Directory, string NormalizedName, long Length, long LastWriteUtcTicks, MinecraftLocalPackKind Kind);
+    private readonly ConcurrentDictionary<PackCacheKey, MinecraftLocalPack> _zipPackCache = new();
+
+    private static readonly JsonDocumentOptions LenientJsonOptions = new()
+    {
+        MaxDepth = 24,
+        AllowTrailingCommas = true,
+        CommentHandling = JsonCommentHandling.Skip
+    };
 
     public Task<IReadOnlyList<string>> ListWorldsAsync(string instanceDirectoryName, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var instanceDirectory = Path.Combine(dataDirectory, "instances", InstanceDirectoryName.Validate(instanceDirectoryName), "game");
         var savesDirectory = Path.Combine(instanceDirectory, "saves");
-        if (!Directory.Exists(savesDirectory))
+        return Task.Run<IReadOnlyList<string>>(() =>
         {
-            return Task.FromResult<IReadOnlyList<string>>([]);
-        }
+            if (!Directory.Exists(savesDirectory))
+            {
+                return [];
+            }
 
-        IReadOnlyList<string> worlds = Directory.EnumerateDirectories(savesDirectory, "*", SearchOption.TopDirectoryOnly)
-            .Where(path => IsWorldDirectory(path, cancellationToken))
-            .Select(path => Path.GetFileName(path)!)
-            .OrderBy(name => name, StringComparer.CurrentCultureIgnoreCase)
-            .ToArray()!;
-        return Task.FromResult(worlds);
+            return Directory.EnumerateDirectories(savesDirectory, "*", SearchOption.TopDirectoryOnly)
+                .Where(path => IsWorldDirectory(path, cancellationToken))
+                .Select(path => Path.GetFileName(path)!)
+                .OrderBy(name => name, StringComparer.CurrentCultureIgnoreCase)
+                .ToArray()!;
+        }, cancellationToken);
     }
 
     private static bool IsWorldDirectory(string path, CancellationToken cancellationToken)
@@ -54,35 +70,109 @@ public sealed class LocalMinecraftPackService(string dataDirectory) : ILocalPack
     {
         cancellationToken.ThrowIfCancellationRequested();
         var directory = GetPackDirectory(instanceDirectoryName, kind, worldName);
-        Directory.CreateDirectory(directory);
-        var packs = new Dictionary<string, MinecraftLocalPack>(StringComparer.OrdinalIgnoreCase);
-        foreach (var path in Directory.EnumerateFiles(directory, "*", SearchOption.TopDirectoryOnly))
+        return Task.Run<IReadOnlyList<MinecraftLocalPack>>(() =>
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            var diskName = Path.GetFileName(path);
-            var isEnabled = diskName.EndsWith(".zip", StringComparison.OrdinalIgnoreCase);
-            var fileName = isEnabled
-                ? diskName
-                : diskName.EndsWith($".zip{DisabledSuffix}", StringComparison.OrdinalIgnoreCase)
-                    ? diskName[..^DisabledSuffix.Length]
-                    : null;
-            if (fileName is null || !TryNormalizeFileName(fileName, out var normalizedName))
+            Directory.CreateDirectory(directory);
+            if (_zipPackCache.Count > MaximumPackCacheEntries)
             {
-                continue;
+                _zipPackCache.Clear();
             }
 
-            var pack = ReadPack(path, normalizedName, kind, isEnabled);
-            if (!packs.TryGetValue(normalizedName, out var current) || (!current.IsEnabled && pack.IsEnabled))
+            var packs = new Dictionary<string, MinecraftLocalPack>(StringComparer.OrdinalIgnoreCase);
+            foreach (var path in Directory.EnumerateFiles(directory, "*", SearchOption.TopDirectoryOnly))
             {
-                packs[normalizedName] = pack;
+                cancellationToken.ThrowIfCancellationRequested();
+                var diskName = Path.GetFileName(path);
+                var isEnabled = diskName.EndsWith(".zip", StringComparison.OrdinalIgnoreCase);
+                var fileName = isEnabled
+                    ? diskName
+                    : diskName.EndsWith($".zip{DisabledSuffix}", StringComparison.OrdinalIgnoreCase)
+                        ? diskName[..^DisabledSuffix.Length]
+                        : null;
+                if (fileName is null || !TryNormalizeFileName(fileName, out var normalizedName))
+                {
+                    continue;
+                }
+
+                var pack = ReadZipPackCached(directory, path, normalizedName, kind, isEnabled);
+                if (!packs.TryGetValue(normalizedName, out var current) || (!current.IsEnabled && pack.IsEnabled))
+                {
+                    packs[normalizedName] = pack;
+                }
             }
+
+            foreach (var dirPath in Directory.EnumerateDirectories(directory, "*", SearchOption.TopDirectoryOnly))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                try
+                {
+                    if ((File.GetAttributes(dirPath) & FileAttributes.ReparsePoint) != 0)
+                    {
+                        continue;
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    continue;
+                }
+
+                var diskName = Path.GetFileName(dirPath);
+                if (string.IsNullOrWhiteSpace(diskName) || diskName.StartsWith('.'))
+                {
+                    continue;
+                }
+
+                var isEnabled = !diskName.EndsWith(DisabledSuffix, StringComparison.OrdinalIgnoreCase);
+                var baseName = isEnabled ? diskName : diskName[..^DisabledSuffix.Length];
+                if (!TryNormalizeEntryName(baseName, requireZipExtension: false, out var normalizedDirName) ||
+                    !IsDirectoryPack(dirPath, kind))
+                {
+                    continue;
+                }
+
+                var dirPack = ReadDirectoryPack(dirPath, normalizedDirName, kind, isEnabled);
+                if (!packs.TryGetValue(normalizedDirName, out var existing) || (!existing.IsEnabled && dirPack.IsEnabled))
+                {
+                    packs[normalizedDirName] = dirPack;
+                }
+            }
+
+            return packs.Values
+                .OrderBy(pack => pack.DisplayName, StringComparer.CurrentCultureIgnoreCase)
+                .ThenBy(pack => pack.FileName, StringComparer.CurrentCultureIgnoreCase)
+                .ToArray();
+        }, cancellationToken);
+    }
+
+    private MinecraftLocalPack ReadZipPackCached(
+        string directory,
+        string path,
+        string normalizedName,
+        MinecraftLocalPackKind kind,
+        bool isEnabled)
+    {
+        try
+        {
+            var info = new FileInfo(path);
+            if (!info.Exists)
+            {
+                return ReadPack(path, normalizedName, kind, isEnabled);
+            }
+
+            var key = new PackCacheKey(directory, normalizedName, info.Length, info.LastWriteTimeUtc.Ticks, kind);
+            if (_zipPackCache.TryGetValue(key, out var cached))
+            {
+                return cached.IsEnabled == isEnabled ? cached : cached with { IsEnabled = isEnabled };
+            }
+
+            var parsed = ReadPack(path, normalizedName, kind, isEnabled);
+            _zipPackCache[key] = parsed;
+            return parsed;
         }
-
-        IReadOnlyList<MinecraftLocalPack> result = packs.Values
-            .OrderBy(pack => pack.DisplayName, StringComparer.CurrentCultureIgnoreCase)
-            .ThenBy(pack => pack.FileName, StringComparer.CurrentCultureIgnoreCase)
-            .ToArray();
-        return Task.FromResult(result);
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return ReadPack(path, normalizedName, kind, isEnabled);
+        }
     }
 
     public async Task<LocalPackImportResult> ImportAsync(
@@ -148,41 +238,55 @@ public sealed class LocalMinecraftPackService(string dataDirectory) : ILocalPack
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var normalizedName = NormalizeFileName(fileName);
+        var normalizedName = NormalizeEntryName(fileName);
         var directory = GetPackDirectory(instanceDirectoryName, kind, worldName);
         Directory.CreateDirectory(directory);
         var enabledPath = Path.Combine(directory, normalizedName);
         var disabledPath = enabledPath + DisabledSuffix;
         if (isEnabled)
         {
-            if (File.Exists(enabledPath))
+            if (File.Exists(enabledPath) || Directory.Exists(enabledPath))
             {
                 return Task.CompletedTask;
             }
 
-            if (!File.Exists(disabledPath))
+            if (File.Exists(disabledPath))
             {
-                throw new FileNotFoundException("The pack file no longer exists in this instance.", disabledPath);
+                File.Move(disabledPath, enabledPath, overwrite: false);
+                return Task.CompletedTask;
             }
 
-            File.Move(disabledPath, enabledPath, overwrite: false);
+            if (Directory.Exists(disabledPath))
+            {
+                EnsureNotReparsePoint(disabledPath);
+                Directory.Move(disabledPath, enabledPath);
+                return Task.CompletedTask;
+            }
+
+            throw new FileNotFoundException("The pack file no longer exists in this instance.", disabledPath);
         }
         else
         {
-            if (File.Exists(disabledPath))
+            if (File.Exists(disabledPath) || Directory.Exists(disabledPath))
             {
                 return Task.CompletedTask;
             }
 
-            if (!File.Exists(enabledPath))
+            if (File.Exists(enabledPath))
             {
-                throw new FileNotFoundException("The pack file no longer exists in this instance.", enabledPath);
+                File.Move(enabledPath, disabledPath, overwrite: false);
+                return Task.CompletedTask;
             }
 
-            File.Move(enabledPath, disabledPath, overwrite: false);
-        }
+            if (Directory.Exists(enabledPath))
+            {
+                EnsureNotReparsePoint(enabledPath);
+                Directory.Move(enabledPath, disabledPath);
+                return Task.CompletedTask;
+            }
 
-        return Task.CompletedTask;
+            throw new FileNotFoundException("The pack file no longer exists in this instance.", enabledPath);
+        }
     }
 
     public Task RemoveAsync(
@@ -193,7 +297,7 @@ public sealed class LocalMinecraftPackService(string dataDirectory) : ILocalPack
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var normalizedName = NormalizeFileName(fileName);
+        var normalizedName = NormalizeEntryName(fileName);
         var directory = GetPackDirectory(instanceDirectoryName, kind, worldName);
         var enabledPath = Path.Combine(directory, normalizedName);
         var disabledPath = enabledPath + DisabledSuffix;
@@ -203,10 +307,22 @@ public sealed class LocalMinecraftPackService(string dataDirectory) : ILocalPack
             File.Delete(enabledPath);
             removed = true;
         }
+        else if (Directory.Exists(enabledPath))
+        {
+            EnsureNotReparsePoint(enabledPath);
+            Directory.Delete(enabledPath, recursive: true);
+            removed = true;
+        }
 
         if (File.Exists(disabledPath))
         {
             File.Delete(disabledPath);
+            removed = true;
+        }
+        else if (Directory.Exists(disabledPath))
+        {
+            EnsureNotReparsePoint(disabledPath);
+            Directory.Delete(disabledPath, recursive: true);
             removed = true;
         }
 
@@ -254,13 +370,10 @@ public sealed class LocalMinecraftPackService(string dataDirectory) : ILocalPack
 
         var isSupported = kind switch
         {
-            MinecraftLocalPackKind.ResourcePack => archive.GetEntry("pack.mcmeta") is not null,
-            MinecraftLocalPackKind.DataPack => archive.GetEntry("pack.mcmeta") is not null &&
-                archive.Entries.Any(entry => entry.FullName.StartsWith("data/", StringComparison.OrdinalIgnoreCase)),
-            MinecraftLocalPackKind.ShaderPack => archive.Entries.Any(entry =>
-                entry.FullName.StartsWith("shaders/", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(entry.FullName, "shaders", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(entry.FullName, "shaders.properties", StringComparison.OrdinalIgnoreCase)),
+            MinecraftLocalPackKind.ResourcePack => FindRootMetadataEntry(archive) is not null,
+            MinecraftLocalPackKind.DataPack => FindRootMetadataEntry(archive) is not null &&
+                archive.Entries.Any(entry => NormalizeArchivePath(entry.FullName).StartsWith("data/", StringComparison.OrdinalIgnoreCase)),
+            MinecraftLocalPackKind.ShaderPack => IsShaderPackArchive(archive),
             _ => throw new ArgumentOutOfRangeException(nameof(kind))
         };
         if (!isSupported)
@@ -275,37 +388,59 @@ public sealed class LocalMinecraftPackService(string dataDirectory) : ILocalPack
         }
     }
 
+    private static ZipArchiveEntry? FindRootMetadataEntry(ZipArchive archive) =>
+        archive.Entries.FirstOrDefault(entry =>
+            string.Equals(NormalizeArchivePath(entry.FullName), "pack.mcmeta", StringComparison.OrdinalIgnoreCase));
+
+    private static bool IsShaderPackArchive(ZipArchive archive)
+    {
+        foreach (var entry in archive.Entries)
+        {
+            var normalized = NormalizeArchivePath(entry.FullName).TrimEnd('/');
+            if (normalized.StartsWith("shaders/", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(normalized, "shaders", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(normalized, "shaders.properties", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            // Iris and OptiFine also load shaderpacks wrapped inside a single top-level folder.
+            var firstSlash = normalized.IndexOf('/');
+            if (firstSlash > 0 && firstSlash + 1 < normalized.Length)
+            {
+                var subPath = normalized[(firstSlash + 1)..];
+                if (subPath.StartsWith("shaders/", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(subPath, "shaders", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(subPath, "shaders.properties", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static string NormalizeArchivePath(string fullName) =>
+        fullName.Replace('\\', '/').TrimStart('/');
+
     private static MinecraftLocalPack ReadPack(string path, string fileName, MinecraftLocalPackKind kind, bool isEnabled)
     {
         var displayName = Path.GetFileNameWithoutExtension(fileName);
         string? details = null;
         try
         {
-            using var archive = ZipFile.OpenRead(path);
-            if ((kind is MinecraftLocalPackKind.ResourcePack or MinecraftLocalPackKind.DataPack) && archive.GetEntry("pack.mcmeta") is { Length: <= MaximumMetadataBytes } metadataEntry)
+            using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            using var archive = new ZipArchive(file, ZipArchiveMode.Read);
+            if ((kind is MinecraftLocalPackKind.ResourcePack or MinecraftLocalPackKind.DataPack) &&
+                FindRootMetadataEntry(archive) is { Length: <= MaximumMetadataBytes } metadataEntry)
             {
                 using var stream = metadataEntry.Open();
-                using var document = JsonDocument.Parse(stream, new JsonDocumentOptions { MaxDepth = 24 });
-                var root = document.RootElement;
-                if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty("pack", out var pack) && pack.ValueKind == JsonValueKind.Object)
-                {
-                    if (pack.TryGetProperty("description", out var description))
-                    {
-                        details = GetDescriptionText(description);
-                    }
-
-                    if (pack.TryGetProperty("pack_format", out var format) && format.TryGetInt32(out var packFormat))
-                    {
-                        var formatName = kind == MinecraftLocalPackKind.DataPack ? "数据包格式" : "资源格式";
-                        details = string.IsNullOrWhiteSpace(details) ? $"{formatName} {packFormat}" : $"{details} · {formatName} {packFormat}";
-                    }
-                }
+                details = ParsePackMetadataDetails(stream, kind);
             }
             else if (kind == MinecraftLocalPackKind.ShaderPack)
             {
-                details = archive.GetEntry("shaders/gbuffers_terrain.vsh") is not null || archive.Entries.Any(entry => entry.FullName.StartsWith("shaders/", StringComparison.OrdinalIgnoreCase))
-                    ? "光影包"
-                    : "未读取到光影元数据";
+                details = IsShaderPackArchive(archive) ? "光影包" : "未读取到光影元数据";
             }
         }
         catch (Exception exception) when (exception is IOException or InvalidDataException or JsonException or UnauthorizedAccessException)
@@ -316,17 +451,254 @@ public sealed class LocalMinecraftPackService(string dataDirectory) : ILocalPack
         return new MinecraftLocalPack(fileName, displayName, details, new FileInfo(path).Length, isEnabled);
     }
 
+    private static bool IsDirectoryPack(string dirPath, MinecraftLocalPackKind kind) => kind switch
+    {
+        MinecraftLocalPackKind.ResourcePack => File.Exists(Path.Combine(dirPath, "pack.mcmeta")),
+        MinecraftLocalPackKind.DataPack => File.Exists(Path.Combine(dirPath, "pack.mcmeta")) &&
+                                           Directory.Exists(Path.Combine(dirPath, "data")),
+        MinecraftLocalPackKind.ShaderPack => Directory.Exists(Path.Combine(dirPath, "shaders")) ||
+                                             File.Exists(Path.Combine(dirPath, "shaders.properties")),
+        _ => false
+    };
+
+    private static MinecraftLocalPack ReadDirectoryPack(string dirPath, string folderName, MinecraftLocalPackKind kind, bool isEnabled)
+    {
+        string? details = null;
+        try
+        {
+            if (kind is MinecraftLocalPackKind.ResourcePack or MinecraftLocalPackKind.DataPack)
+            {
+                var metaPath = Path.Combine(dirPath, "pack.mcmeta");
+                if (File.Exists(metaPath) && new FileInfo(metaPath).Length <= MaximumMetadataBytes)
+                {
+                    using var stream = new FileStream(metaPath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+                    details = ParsePackMetadataDetails(stream, kind);
+                }
+                details = string.IsNullOrWhiteSpace(details) ? "文件夹包" : $"{details} · 文件夹";
+            }
+            else if (kind == MinecraftLocalPackKind.ShaderPack)
+            {
+                details = "光影包 · 文件夹";
+            }
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or JsonException or UnauthorizedAccessException)
+        {
+        }
+
+        long totalBytes = 0;
+        try
+        {
+            var scanned = 0;
+            foreach (var file in Directory.EnumerateFiles(dirPath, "*", new EnumerationOptions
+                     {
+                         RecurseSubdirectories = true,
+                         IgnoreInaccessible = true,
+                         AttributesToSkip = FileAttributes.ReparsePoint
+                     }))
+            {
+                totalBytes += new FileInfo(file).Length;
+                if (++scanned >= MaxDirectorySizeScanFiles)
+                {
+                    break;
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+        }
+
+        return new MinecraftLocalPack(folderName, folderName, details, totalBytes, isEnabled);
+    }
+
+    private static string? ParsePackMetadataDetails(Stream stream, MinecraftLocalPackKind kind)
+    {
+        using var memory = ArchiveMetadataReader.Read(stream, MaximumMetadataBytes);
+        var rawBytes = memory.ToArray();
+        if (rawBytes.Length == 0)
+        {
+            return null;
+        }
+
+        var jsonBytes = System.Text.Unicode.Utf8.IsValid(rawBytes)
+            ? rawBytes
+            : Encoding.UTF8.GetBytes(Encoding.Latin1.GetString(rawBytes));
+        using var document = JsonDocument.Parse(jsonBytes, LenientJsonOptions);
+        var root = document.RootElement;
+        if (root.ValueKind != JsonValueKind.Object ||
+            !root.TryGetProperty("pack", out var pack) ||
+            pack.ValueKind != JsonValueKind.Object)
+        {
+            return null;
+        }
+
+        string? details = null;
+        if (pack.TryGetProperty("description", out var description))
+        {
+            details = GetDescriptionText(description);
+        }
+
+        if (pack.TryGetProperty("pack_format", out var format) && format.TryGetInt32(out var packFormat))
+        {
+            var formatName = kind == MinecraftLocalPackKind.DataPack ? "数据包格式" : "资源格式";
+            details = string.IsNullOrWhiteSpace(details) ? $"{formatName} {packFormat}" : $"{details} · {formatName} {packFormat}";
+        }
+
+        return details;
+    }
+
     private static string? GetDescriptionText(JsonElement description)
     {
-        var text = description.ValueKind switch
+        var sb = new StringBuilder();
+        AppendTextComponent(description, sb, depth: 0);
+        if (sb.Length == 0)
         {
-            JsonValueKind.String => description.GetString(),
-            JsonValueKind.Array => string.Join("", description.EnumerateArray()
-                .Where(item => item.ValueKind == JsonValueKind.Object && item.TryGetProperty("text", out _))
-                .Select(item => item.GetProperty("text").ValueKind == JsonValueKind.String ? item.GetProperty("text").GetString() : string.Empty)),
-            _ => null
-        };
-        return string.IsNullOrWhiteSpace(text) ? null : text.Length > 240 ? $"{text[..237]}…" : text;
+            return null;
+        }
+
+        var cleaned = StripMinecraftFormatting(sb.ToString());
+        if (string.IsNullOrWhiteSpace(cleaned))
+        {
+            return null;
+        }
+
+        return cleaned.Length > 240 ? $"{cleaned[..237]}…" : cleaned;
+    }
+
+    private static void AppendTextComponent(JsonElement element, StringBuilder builder, int depth)
+    {
+        if (depth > 8 || builder.Length > 512)
+        {
+            return;
+        }
+
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.String:
+                builder.Append(element.GetString());
+                break;
+            case JsonValueKind.Array:
+                foreach (var item in element.EnumerateArray())
+                {
+                    AppendTextComponent(item, builder, depth + 1);
+                }
+                break;
+            case JsonValueKind.Object:
+                if (element.TryGetProperty("text", out var textProp) && textProp.ValueKind == JsonValueKind.String)
+                {
+                    builder.Append(textProp.GetString());
+                }
+                else if (element.TryGetProperty("translate", out var transProp) && transProp.ValueKind == JsonValueKind.String)
+                {
+                    builder.Append(transProp.GetString());
+                }
+
+                if (element.TryGetProperty("extra", out var extraProp) && extraProp.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var extra in extraProp.EnumerateArray())
+                    {
+                        AppendTextComponent(extra, builder, depth + 1);
+                    }
+                }
+                break;
+        }
+    }
+
+    internal static string StripMinecraftFormatting(string input)
+    {
+        if (string.IsNullOrWhiteSpace(input))
+        {
+            return string.Empty;
+        }
+
+        var lines = input.Split(["\r\n", "\n", "\r"], StringSplitOptions.None);
+        var cleanedLines = new List<string>(lines.Length);
+        foreach (var rawLine in lines)
+        {
+            var cleanedLine = CleanSingleLine(rawLine);
+            if (cleanedLine.Length > 0)
+            {
+                cleanedLines.Add(cleanedLine);
+            }
+        }
+
+        return string.Join(" · ", cleanedLines);
+    }
+
+    private static string CleanSingleLine(string input)
+    {
+        var sb = new StringBuilder(input.Length);
+        var lastWasSpace = true;
+        for (var i = 0; i < input.Length; i++)
+        {
+            var ch = input[i];
+            if (ch == '§')
+            {
+                // Skip §x§r§g§b§r§g§b hex formatting or standard 2-char §<code>
+                if (i + 13 < input.Length && (input[i + 1] is 'x' or 'X') && input[i + 2] == '§')
+                {
+                    i += 13;
+                }
+                else if (i + 1 < input.Length)
+                {
+                    i++;
+                }
+
+                continue;
+            }
+
+            // Skip supplementary Private Use Area glyphs (U+F0000..U+10FFFF) used for custom Minecraft font icons.
+            if (char.IsHighSurrogate(ch) && i + 1 < input.Length && char.IsLowSurrogate(input[i + 1]))
+            {
+                var codePoint = char.ConvertToUtf32(ch, input[i + 1]);
+                if (codePoint >= 0xF0000)
+                {
+                    i++;
+                    continue;
+                }
+
+                sb.Append(ch);
+                sb.Append(input[++i]);
+                lastWasSpace = false;
+                continue;
+            }
+
+            // Skip BMP Private Use Area (U+E000..U+F8FF), block elements (U+2580..U+259F, e.g. █),
+            // decorative solid square icon placeholders (■ □ ▪ ▫ ◼ ◾), replacement char , and zero-width controls.
+            if (ch is (>= '\uE000' and <= '\uF8FF') or
+                (>= '\u2580' and <= '\u259F') or
+                '\u25A0' or '\u25A1' or '\u25AA' or '\u25AB' or '\u25FC' or '\u25FD' or '\u25FE' or '\u25FF' or
+                '\uFFFD' or '\uFE0E' or '\uFE0F' or '\uFEFF' or (>= '\u200B' and <= '\u200D'))
+            {
+                continue;
+            }
+
+            if (char.IsControl(ch) || ch == '\t')
+            {
+                if (!lastWasSpace)
+                {
+                    sb.Append(' ');
+                    lastWasSpace = true;
+                }
+
+                continue;
+            }
+
+            if (char.IsWhiteSpace(ch))
+            {
+                if (!lastWasSpace)
+                {
+                    sb.Append(' ');
+                    lastWasSpace = true;
+                }
+
+                continue;
+            }
+
+            lastWasSpace = false;
+            sb.Append(ch);
+        }
+
+        return sb.ToString().Trim();
     }
 
     private static HashSet<string> GetKnownNames(string directory)
@@ -343,6 +715,15 @@ public sealed class LocalMinecraftPackService(string dataDirectory) : ILocalPack
             {
                 names.Add(fileName[..^DisabledSuffix.Length]);
             }
+        }
+
+        foreach (var dirPath in Directory.EnumerateDirectories(directory, "*", SearchOption.TopDirectoryOnly))
+        {
+            var dirName = Path.GetFileName(dirPath);
+            if (string.IsNullOrWhiteSpace(dirName)) continue;
+            names.Add(dirName.EndsWith(DisabledSuffix, StringComparison.OrdinalIgnoreCase)
+                ? dirName[..^DisabledSuffix.Length]
+                : dirName);
         }
 
         return names;
@@ -403,16 +784,29 @@ public sealed class LocalMinecraftPackService(string dataDirectory) : ILocalPack
         _ => "内容包"
     };
 
-    private static string NormalizeFileName(string fileName) => TryNormalizeFileName(fileName, out var normalizedName)
-        ? normalizedName
-        : throw new InvalidDataException("The pack filename is invalid.");
+    private static void EnsureNotReparsePoint(string path)
+    {
+        if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+        {
+            throw new InvalidOperationException("Refusing to modify a symbolic link or junction in the pack directory.");
+        }
+    }
 
-    private static bool TryNormalizeFileName(string? fileName, out string normalizedName)
+    private static string NormalizeEntryName(string fileName) =>
+        TryNormalizeEntryName(fileName, requireZipExtension: false, out var normalizedName)
+            ? normalizedName
+            : throw new InvalidDataException("The pack filename is invalid.");
+
+    private static bool TryNormalizeFileName(string? fileName, out string normalizedName) =>
+        TryNormalizeEntryName(fileName, requireZipExtension: true, out normalizedName);
+
+    private static bool TryNormalizeEntryName(string? fileName, bool requireZipExtension, out string normalizedName)
     {
         normalizedName = string.Empty;
         if (string.IsNullOrWhiteSpace(fileName) || fileName is "." or ".." ||
             !string.Equals(Path.GetFileName(fileName), fileName, StringComparison.Ordinal) ||
-            !fileName.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) ||
+            (requireZipExtension && !fileName.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)) ||
+            fileName.EndsWith(DisabledSuffix, StringComparison.OrdinalIgnoreCase) ||
             fileName.Any(char.IsControl) || Path.GetInvalidFileNameChars().Any(fileName.Contains))
         {
             return false;

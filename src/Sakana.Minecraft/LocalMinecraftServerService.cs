@@ -107,6 +107,98 @@ public sealed class LocalMinecraftServerService(string dataDirectory) : ILocalMi
         await SaveAsync(path, items, cancellationToken);
     }
 
+    public async Task<IReadOnlyList<DiscoveredMinecraftServer>> DiscoverGameServersAsync(
+        string instanceDirectoryName,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var safeName = InstanceDirectoryName.Validate(instanceDirectoryName);
+        var serversDatPath = Path.Combine(dataDirectory, "instances", safeName, "game", "servers.dat");
+        var rawEntries = await Task.Run(() => MinecraftNbtReader.TryReadServersDat(serversDatPath), cancellationToken);
+        if (rawEntries.Count == 0)
+        {
+            return [];
+        }
+
+        var existingBookmarks = await ListAsync(instanceDirectoryName, cancellationToken);
+        var bookmarkedAddresses = existingBookmarks
+            .Select(item => item.Address)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var seenAddresses = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var results = new List<DiscoveredMinecraftServer>(rawEntries.Count);
+        foreach (var entry in rawEntries)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (entry.Hidden || !TryNormalizeAddress(entry.Address, out var normalizedAddress))
+            {
+                continue;
+            }
+
+            if (!seenAddresses.Add(normalizedAddress))
+            {
+                continue;
+            }
+
+            var cleanedName = new string(entry.Name.Where(c => !char.IsControl(c)).ToArray()).Trim();
+            if (cleanedName.Length == 0)
+            {
+                cleanedName = normalizedAddress;
+            }
+            else if (cleanedName.Length > 80)
+            {
+                cleanedName = cleanedName[..80];
+            }
+
+            results.Add(new DiscoveredMinecraftServer(
+                cleanedName,
+                normalizedAddress,
+                entry.IconBase64,
+                bookmarkedAddresses.Contains(normalizedAddress)));
+        }
+
+        return results;
+    }
+
+    public async Task<int> ImportServersAsync(
+        string instanceDirectoryName,
+        IReadOnlyCollection<(string Name, string Address)> servers,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(servers);
+        if (servers.Count == 0)
+        {
+            return 0;
+        }
+
+        var path = GetStorePath(instanceDirectoryName);
+        var items = (await ListAsync(instanceDirectoryName, cancellationToken)).ToList();
+        var existingAddresses = items
+            .Select(item => item.Address)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var imported = 0;
+        foreach (var (name, address) in servers)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var (normalizedName, normalizedAddress) = NormalizeBookmark(name, address);
+            if (!existingAddresses.Add(normalizedAddress))
+            {
+                continue;
+            }
+
+            items.Add(new MinecraftServerBookmark(Guid.NewGuid(), normalizedName, normalizedAddress));
+            imported++;
+        }
+
+        if (imported > 0)
+        {
+            await SaveAsync(path, items, cancellationToken);
+        }
+
+        return imported;
+    }
+
     private string GetStorePath(string instanceDirectoryName)
     {
         var safeName = InstanceDirectoryName.Validate(instanceDirectoryName);

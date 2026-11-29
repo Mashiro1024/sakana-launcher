@@ -11,4 +11,6 @@ public sealed record InstanceLaunchSettings(
     int WindowWidth,
     int WindowHeight,
     bool UseGlobalSettings = false,
-    string? MinecraftAccountUuid = null);
+    string? MinecraftAccountUuid = null,
+    string PreLaunchCommand = "",
+    string PostExitCommand = "");

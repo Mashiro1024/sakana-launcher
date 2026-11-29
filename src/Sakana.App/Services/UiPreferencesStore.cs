@@ -4,7 +4,13 @@ namespace Sakana.App.Services;
 
 public sealed record UiPreferences(
     bool LibraryGuideDismissed = false,
-    string LibraryViewMode = "grid");
+    string LibraryViewMode = "grid",
+    int? WindowWidth = null,
+    int? WindowHeight = null,
+    int? WindowX = null,
+    int? WindowY = null,
+    string AppFontId = "system",
+    string AppLanguageId = "system");
 
 public static class UiPreferencesStore
 {

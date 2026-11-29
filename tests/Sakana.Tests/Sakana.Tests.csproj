@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <Platforms>x64</Platforms>
+    <PlatformTarget>x64</PlatformTarget>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Sakana.Domain\Sakana.Domain.csproj" />
+    <ProjectReference Include="..\..\src\Sakana.Application\Sakana.Application.csproj" />
+    <ProjectReference Include="..\..\src\Sakana.Infrastructure\Sakana.Infrastructure.csproj" />
+    <ProjectReference Include="..\..\src\Sakana.Minecraft\Sakana.Minecraft.csproj" />
+    <Compile Include="..\..\src\Sakana.App\Services\MinecraftLogFormatter.cs" Link="MinecraftLogFormatter.cs" />
+    <Compile Include="..\..\src\Sakana.App\Services\UiPreferencesStore.cs" Link="UiPreferencesStore.cs" />
+    <Compile Include="..\..\src\Sakana.App\Services\AppLocalizationCatalog.cs" Link="AppLocalizationCatalog.cs" />
+    <Compile Include="..\..\src\Sakana.App\Services\AppLocalizationTables.cs" Link="AppLocalizationTables.cs" />
+  </ItemGroup>
+</Project>

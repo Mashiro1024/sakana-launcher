@@ -9,30 +9,96 @@ public interface ILauncherService
     event Action<InstallationProgress>? InstallationProgressChanged;
     event Action<MinecraftGameProcessStatus>? GameProcessStatusChanged;
     event Action<MinecraftGameProcessOutput>? GameOutputReceived;
+    event Action<LauncherDownloadTask>? DownloadTaskChanged;
 
     Task InitializeAsync(CancellationToken cancellationToken = default);
     Task<LauncherSettings> GetSettingsAsync(CancellationToken cancellationToken = default);
     Task SaveThemeAsync(ThemePreference theme, CancellationToken cancellationToken = default);
+    Task SaveAfterLaunchBehaviorAsync(AfterLaunchBehavior behavior, CancellationToken cancellationToken = default);
     Task SaveMaxConcurrentDownloadsAsync(int maxConcurrentDownloads, CancellationToken cancellationToken = default);
+    Task SaveNetworkSettingsAsync(DownloadSourcePreference downloadSource, string proxyAddress, CancellationToken cancellationToken = default);
+    Task SaveNetworkSettingsAsync(
+        DownloadSourcePreference downloadSource,
+        string proxyAddress,
+        string? proxyUsername,
+        string? proxyPassword,
+        bool clearProxyCredentials = false,
+        CancellationToken cancellationToken = default);
+    Task<ProxyCredentialStatus> GetProxyCredentialStatusAsync(CancellationToken cancellationToken = default);
     Task SaveGlobalLaunchSettingsAsync(GlobalLaunchSettings settings, CancellationToken cancellationToken = default);
     Task SaveLibraryViewPresetsAsync(IReadOnlyList<LibraryViewPreset> presets, CancellationToken cancellationToken = default);
+    IReadOnlyList<LauncherDownloadTask> GetDownloadTasks();
+    DownloadTelemetrySnapshot GetDownloadTelemetry();
+    void ClearCompletedDownloadTasks();
+    void CancelDownloadTask(Guid taskId);
+    Task<LocalStorageSummary> GetLocalStorageSummaryAsync(CancellationToken cancellationToken = default);
+    Task<LocalDataCleanupResult> CleanupLocalDataAsync(bool clearDownloadCache = true, bool clearOrphanPartFiles = true, bool clearOldLogs = true, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<JavaInstallation>> DetectJavaInstallationsAsync(CancellationToken cancellationToken = default);
     Task<JavaInstallation> InstallJavaRuntimeAsync(
         int majorVersion,
         IProgress<InstallationProgress>? progress = null,
+        CancellationToken cancellationToken = default);
+    Task<bool> UninstallManagedJavaRuntimeAsync(
+        string executablePath,
         CancellationToken cancellationToken = default);
     Task<IReadOnlyList<InstanceProfile>> ListProfilesAsync(CancellationToken cancellationToken = default);
     Task<InstanceProfile> DuplicateProfileAsync(
         Guid profileId,
         string name,
         IProgress<InstanceCopyProgress>? progress = null,
+        CancellationToken cancellationToken = default,
+        InstanceCopyOptions? options = null);
+    Task<InstanceBackupExportResult> ExportInstanceArchiveAsync(
+        Guid profileId,
+        string destinationPath,
+        InstanceCopyOptions? options = null,
+        CancellationToken cancellationToken = default);
+    Task<InstanceBackupDescription> InspectInstanceArchiveAsync(
+        string archivePath,
+        CancellationToken cancellationToken = default);
+    Task<InstanceProfile> ImportInstanceArchiveAsync(
+        string archivePath,
+        string instanceName,
+        CancellationToken cancellationToken = default);
+    Task<LocalArchiveFormat> DetectLocalArchiveFormatAsync(
+        string archivePath,
+        CancellationToken cancellationToken = default);
+    Task<GenericModpackArchiveDescription> InspectGenericModpackArchiveAsync(
+        string archivePath,
+        CancellationToken cancellationToken = default);
+    Task<InstanceProfile> ImportGenericModpackArchiveAsync(
+        string archivePath,
+        string instanceName,
+        string minecraftVersion,
+        MinecraftLoaderType loaderType,
+        string? loaderVersion,
+        CancellationToken cancellationToken = default);
+    Task<PrismArchiveDescription> InspectPrismArchiveAsync(
+        string archivePath,
+        CancellationToken cancellationToken = default);
+    Task<InstanceProfile> ImportPrismArchiveAsync(
+        string archivePath,
+        string instanceName,
+        CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<ExternalMinecraftVersionCandidate>> ScanExternalMinecraftDirectoryAsync(
+        string minecraftRootDirectory,
+        CancellationToken cancellationToken = default);
+    Task<InstanceProfile> ImportExternalMinecraftVersionAsync(
+        ExternalMinecraftVersionCandidate candidate,
+        string instanceName,
+        bool copyWorlds = true,
+        bool copyMods = true,
+        bool copyConfigAndPacks = true,
         CancellationToken cancellationToken = default);
     Task<InstanceProfile> RenameProfileAsync(Guid profileId, string name, CancellationToken cancellationToken = default);
     Task<InstanceProfile> SetInstanceOrganizationAsync(Guid profileId, string? groupName, IReadOnlyCollection<string> tags, CancellationToken cancellationToken = default);
     Task<InstanceProfile> SetProfileIconAsync(Guid profileId, string? iconSourcePath, CancellationToken cancellationToken = default);
+    Task<InstanceProfile> UpdateProfileVersionAndLoaderAsync(Guid profileId, string versionId, MinecraftLoaderType loaderType, string? loaderVersion, CancellationToken cancellationToken = default);
     Task<bool> DeleteProfileAsync(Guid profileId, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<MinecraftLaunchHistoryEntry>> GetLaunchHistoryAsync(int limit = 20, CancellationToken cancellationToken = default);
+    Task<IReadOnlyDictionary<Guid, InstancePlaytimeStats>> GetInstancePlaytimeStatsAsync(CancellationToken cancellationToken = default);
     Task<IReadOnlyList<MinecraftGameVersion>> GetReleaseVersionsAsync(CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<MinecraftGameVersion>> GetGameVersionsAsync(bool includeSnapshots = false, bool includeHistorical = false, CancellationToken cancellationToken = default);
     Task<bool> SupportsQuickPlayAsync(string minecraftVersionId, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<MinecraftLoaderVersion>> GetFabricLoaderVersionsAsync(string minecraftVersionId, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<MinecraftLoaderVersion>> GetQuiltLoaderVersionsAsync(string minecraftVersionId, CancellationToken cancellationToken = default);
@@ -71,12 +137,22 @@ public interface ILauncherService
     Task<ModrinthModInstallResult> InstallModrinthVersionAsync(Guid profileId, string versionId, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<ModrinthModUpdate>> CheckInstalledModUpdatesAsync(Guid profileId, CancellationToken cancellationToken = default);
     Task<ModrinthModInstallResult> UpdateInstalledModAsync(Guid profileId, string fileName, string versionId, CancellationToken cancellationToken = default);
+    Task<ModrinthModIdentificationResult> IdentifyLocalModsOnModrinthAsync(Guid profileId, CancellationToken cancellationToken = default);
+    Task<ModDependencyInstallResult> ResolveAndInstallMissingModDependenciesAsync(Guid profileId, IReadOnlyCollection<string> missingModIds, CancellationToken cancellationToken = default);
     Task<ModrinthProjectSearchPage> SearchModrinthContentAsync(Guid profileId, ModrinthContentKind kind, string query, string sortOrder, int offset, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<ModrinthModRelease>> GetCompatibleModrinthContentVersionsAsync(Guid profileId, ModrinthContentKind kind, string projectId, CancellationToken cancellationToken = default);
     Task<ModrinthContentInstallResult> InstallModrinthContentVersionAsync(Guid profileId, ModrinthContentKind kind, string versionId, string? worldName = null, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<string>> ListMinecraftWorldsAsync(Guid profileId, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<MinecraftWorldSummary>> ListMinecraftWorldDetailsAsync(Guid profileId, CancellationToken cancellationToken = default);
+    Task<string> RenameMinecraftWorldAsync(Guid profileId, string currentWorldName, string newWorldName, CancellationToken cancellationToken = default);
+    Task<string> DuplicateMinecraftWorldAsync(Guid profileId, string sourceWorldName, string targetWorldName, CancellationToken cancellationToken = default);
+    Task DeleteMinecraftWorldAsync(Guid profileId, string worldName, CancellationToken cancellationToken = default);
     Task ExportWorldBackupAsync(Guid profileId, string worldName, string destinationPath, CancellationToken cancellationToken = default);
     Task<string> ImportWorldBackupAsync(Guid profileId, string archivePath, string worldName, CancellationToken cancellationToken = default);
+    Task<MinecraftWorldBackupInfo> CreateManagedWorldBackupAsync(Guid profileId, string worldName, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<MinecraftWorldBackupInfo>> ListManagedWorldBackupsAsync(Guid profileId, string? worldName = null, CancellationToken cancellationToken = default);
+    Task<string> RestoreManagedWorldBackupAsync(Guid profileId, string backupFileName, string targetWorldName, bool backupCurrentFirst, CancellationToken cancellationToken = default);
+    Task DeleteManagedWorldBackupAsync(Guid profileId, string backupFileName, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<MinecraftLocalPack>> ListLocalPacksAsync(Guid profileId, MinecraftLocalPackKind kind, string? worldName = null, CancellationToken cancellationToken = default);
     Task<LocalPackImportResult> ImportLocalPacksAsync(Guid profileId, MinecraftLocalPackKind kind, IReadOnlyCollection<string> sourcePaths, string? worldName = null, CancellationToken cancellationToken = default);
     Task SetLocalPackEnabledAsync(Guid profileId, MinecraftLocalPackKind kind, string fileName, bool isEnabled, string? worldName = null, CancellationToken cancellationToken = default);
@@ -89,6 +165,8 @@ public interface ILauncherService
     Task<MinecraftServerBookmark> UpdateServerBookmarkAsync(Guid profileId, Guid bookmarkId, string name, string address, CancellationToken cancellationToken = default);
     Task SetServerBookmarkPinnedAsync(Guid profileId, Guid bookmarkId, bool isPinned, CancellationToken cancellationToken = default);
     Task RemoveServerBookmarkAsync(Guid profileId, Guid bookmarkId, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<DiscoveredMinecraftServer>> DiscoverInstanceServersAsync(Guid profileId, CancellationToken cancellationToken = default);
+    Task<int> ImportDiscoveredServersAsync(Guid profileId, IReadOnlyCollection<(string Name, string Address)> servers, CancellationToken cancellationToken = default);
     Task<InstanceProfile> CreateProfileAsync(
         string name,
         string versionId,
@@ -106,5 +184,14 @@ public interface ILauncherService
     IReadOnlyList<MinecraftGameProcessOutput> GetRecentGameOutput(int limit = 250);
     Task<IReadOnlyList<MinecraftGameProcessOutput>> ReadInstanceGameOutputLogAsync(Guid instanceId, int limit = 5000, CancellationToken cancellationToken = default);
     Task ClearInstanceGameOutputLogAsync(Guid instanceId, CancellationToken cancellationToken = default);
+    Task<ModrinthProjectDetails> GetModrinthProjectDetailsAsync(string projectId, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<ModrinthTrackedModInfo>> GetTrackedModrinthModsAsync(Guid profileId, CancellationToken cancellationToken = default);
+    Task<string> ReadInstanceNotesAsync(Guid profileId, CancellationToken cancellationToken = default);
+    Task SaveInstanceNotesAsync(Guid profileId, string notes, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<CrashReportSummary>> ListInstanceCrashReportsAsync(Guid profileId, CancellationToken cancellationToken = default);
+    Task<string> ReadInstanceCrashReportAsync(Guid profileId, string fileName, CancellationToken cancellationToken = default);
     void CancelInstall(Guid profileId);
+    Task CheckpointDatabaseAsync(CancellationToken cancellationToken = default);
+    Task RunDataDirectoryChangeAsync(Func<Task> change);
+    Task BackupDatabaseToAsync(string targetPath, CancellationToken cancellationToken = default);
 }

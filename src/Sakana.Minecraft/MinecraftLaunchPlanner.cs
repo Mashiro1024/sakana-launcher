@@ -118,17 +118,50 @@ public sealed class MinecraftLaunchPlanner : IMinecraftLaunchPlanner
                 clientJarPath = loaderClientJarPath;
             }
         }
-        var requiredJavaMajor = metadata.JavaVersion?.MajorVersion ?? 8;
+        var requiredJava = MojangJavaRuntimeManager.SelectRequiredJavaVersion(metadata.JavaVersion, loaderProfile?.JavaVersion);
+        var requiredJavaMajor = requiredJava?.MajorVersion ?? 8;
         string javaPath;
+        int resolvedJavaMajor = requiredJavaMajor;
         if (string.IsNullOrWhiteSpace(profile.JavaExecutablePath))
         {
-            var detectedJava = (await _javaRuntimeManager.DetectInstalledJavaAsync(cancellationToken))
+            var detectedJava = (await _javaRuntimeManager.GetCachedOrDetectInstalledJavaAsync(cancellationToken))
                 .FirstOrDefault(installation => installation.MajorVersion == requiredJavaMajor);
-            javaPath = detectedJava?.ExecutablePath ?? _javaRuntimeManager.GetInstalledRuntimeExecutablePath(metadata.JavaVersion);
+            javaPath = detectedJava?.ExecutablePath ?? _javaRuntimeManager.GetInstalledRuntimeExecutablePath(requiredJava);
+            if (detectedJava is not null)
+            {
+                resolvedJavaMajor = detectedJava.MajorVersion;
+            }
         }
         else
         {
-            javaPath = Path.GetFullPath(profile.JavaExecutablePath);
+            javaPath = JavaRuntimeInspector.NormalizeExecutablePath(profile.JavaExecutablePath);
+            var matched = await _javaRuntimeManager.ProbeJavaExecutableAsync(javaPath, cancellationToken);
+            if (profile.UseGlobalLaunchSettings &&
+                (matched is null || !MojangJavaRuntimeManager.IsCompatiblePreferredJava(matched.MajorVersion, requiredJavaMajor, useGlobalSettings: true)))
+            {
+                var fallbackDetected = (await _javaRuntimeManager.GetCachedOrDetectInstalledJavaAsync(cancellationToken))
+                    .FirstOrDefault(installation => installation.MajorVersion == requiredJavaMajor);
+                var managedFallback = _javaRuntimeManager.GetInstalledRuntimeExecutablePath(requiredJava);
+                var candidatePath = fallbackDetected?.ExecutablePath ?? (File.Exists(managedFallback) ? managedFallback : null);
+                if (candidatePath is not null)
+                {
+                    javaPath = candidatePath;
+                    resolvedJavaMajor = requiredJavaMajor;
+                }
+                else if (matched is not null)
+                {
+                    resolvedJavaMajor = matched.MajorVersion;
+                }
+            }
+            else if (matched is not null)
+            {
+                resolvedJavaMajor = matched.MajorVersion;
+            }
+        }
+
+        if (resolvedJavaMajor < requiredJavaMajor)
+        {
+            throw new InvalidOperationException($"Minecraft {profile.VersionId} requires Java {requiredJavaMajor} or newer. The selected Java executable uses Java {resolvedJavaMajor}.");
         }
 
         if (!File.Exists(javaPath))
@@ -194,8 +227,9 @@ public sealed class MinecraftLaunchPlanner : IMinecraftLaunchPlanner
         if (loaderProfile is not null)
         {
             jvmArguments.AddRange(ReadArgumentList(loaderProfile.Arguments?.Jvm ?? default, placeholders, features));
+            EnsureClientJarIgnoredForBootstrapLauncher(jvmArguments, clientJarPath);
         }
-        if (jvmArguments.Count == 0)
+        if (!jvmArguments.Any(argument => argument.StartsWith("-Djava.library.path=", StringComparison.Ordinal)))
         {
             jvmArguments.Add($"-Djava.library.path={nativesDirectory}");
         }
@@ -215,25 +249,17 @@ public sealed class MinecraftLaunchPlanner : IMinecraftLaunchPlanner
 
         var maxMemoryMb = profile.UseAutomaticMemory ? GetAutomaticMemoryLimitMb() : profile.MaxMemoryMb;
         var minMemoryMb = profile.UseAutomaticMemory ? Math.Min(512, maxMemoryMb) : profile.MinMemoryMb;
-        jvmArguments.RemoveAll(argument =>
-            argument.StartsWith("-Xms", StringComparison.OrdinalIgnoreCase) ||
-            argument.StartsWith("-Xmx", StringComparison.OrdinalIgnoreCase));
         if (!string.IsNullOrWhiteSpace(profile.CustomJavaArguments))
         {
             jvmArguments.AddRange(SplitCommandLine(profile.CustomJavaArguments, "Custom Java arguments"));
         }
 
-        jvmArguments.RemoveAll(argument =>
-            argument.StartsWith("-Xms", StringComparison.OrdinalIgnoreCase) ||
-            argument.StartsWith("-Xmx", StringComparison.OrdinalIgnoreCase));
+        EnsureUtf8ConsoleArguments(jvmArguments);
+        jvmArguments = JvmPresetCatalog.NormalizeJvmArguments(jvmArguments, resolvedJavaMajor);
         jvmArguments.Add($"-Xms{minMemoryMb}m");
         jvmArguments.Add($"-Xmx{maxMemoryMb}m");
 
         var gameArguments = ReadArgumentList(metadata.Arguments?.Game ?? default, placeholders, features);
-        if (loaderProfile is not null)
-        {
-            gameArguments.AddRange(ReadArgumentList(loaderProfile.Arguments?.Game ?? default, placeholders, features));
-        }
         var legacyArguments = !string.IsNullOrWhiteSpace(loaderProfile?.MinecraftArguments)
             ? loaderProfile.MinecraftArguments
             : metadata.MinecraftArguments;
@@ -242,6 +268,11 @@ public sealed class MinecraftLaunchPlanner : IMinecraftLaunchPlanner
             gameArguments = SplitCommandLine(legacyArguments)
                 .Select(argument => ExpandPlaceholders(argument, placeholders))
                 .ToList();
+        }
+
+        if (loaderProfile is not null)
+        {
+            gameArguments.AddRange(ReadArgumentList(loaderProfile.Arguments?.Game ?? default, placeholders, features));
         }
 
         if (gameArguments.Count == 0)
@@ -283,8 +314,36 @@ public sealed class MinecraftLaunchPlanner : IMinecraftLaunchPlanner
         launchArguments.Add(mainClass);
         launchArguments.AddRange(gameArguments);
 
-        var customEnvironmentVariables = JsonSerializer.Deserialize<Dictionary<string, string>>(profile.CustomEnvironmentVariablesJson)
-            ?? new Dictionary<string, string>();
+        var customEnvironmentVariables = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (!string.IsNullOrWhiteSpace(profile.CustomEnvironmentVariablesJson))
+        {
+            try
+            {
+                var parsedEnv = JsonSerializer.Deserialize<Dictionary<string, string>>(profile.CustomEnvironmentVariablesJson);
+                if (parsedEnv is not null)
+                {
+                    foreach (var pair in parsedEnv)
+                    {
+                        if (!string.IsNullOrWhiteSpace(pair.Key))
+                        {
+                            customEnvironmentVariables[pair.Key.Trim()] = pair.Value ?? string.Empty;
+                        }
+                    }
+                }
+            }
+            catch (JsonException)
+            {
+                // Keep launch resilient if stored env-var JSON is malformed.
+            }
+        }
+        var sensitiveValues = new List<string>(4) { session.AccessToken };
+        if (!string.IsNullOrWhiteSpace(session.LegacySessionId))
+        {
+            sensitiveValues.Add(session.LegacySessionId);
+        }
+
+        CollectExtraSensitiveValues(jvmArguments, customEnvironmentVariables, sensitiveValues);
+
         return new MinecraftLaunchPlan(
             profile.Id,
             profile.VersionId,
@@ -292,7 +351,7 @@ public sealed class MinecraftLaunchPlanner : IMinecraftLaunchPlanner
             gameDirectory,
             launchArguments,
             customEnvironmentVariables,
-            [session.AccessToken]);
+            sensitiveValues);
     }
 
     private Dictionary<string, string> BuildPlaceholders(
@@ -334,7 +393,7 @@ public sealed class MinecraftLaunchPlanner : IMinecraftLaunchPlanner
             ["classpath"] = classPath,
             ["classpath_separator"] = Path.PathSeparator.ToString(),
             ["launcher_name"] = "Sakana",
-            ["launcher_version"] = "0.1",
+            ["launcher_version"] = SakanaNetworkHandler.UserAgentVersion,
             ["client_jar"] = clientJarPath,
             ["java_executable"] = javaPath,
             ["resolution_width"] = windowWidth.ToString(System.Globalization.CultureInfo.InvariantCulture),
@@ -349,10 +408,9 @@ public sealed class MinecraftLaunchPlanner : IMinecraftLaunchPlanner
             values["path"] = logConfigPath;
         }
 
-        if (!string.IsNullOrWhiteSpace(session.LegacySessionId))
-        {
-            values["auth_session"] = session.LegacySessionId;
-        }
+        values["auth_session"] = !string.IsNullOrWhiteSpace(session.LegacySessionId)
+            ? session.LegacySessionId
+            : $"token:{session.AccessToken}:{NormalizeUuid(session.PlayerUuid)}";
 
         return values;
     }
@@ -408,9 +466,11 @@ public sealed class MinecraftLaunchPlanner : IMinecraftLaunchPlanner
             ["is_quick_play_realms"] = false
         };
         var paths = new List<string>();
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seenCoordinates = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        foreach (var library in metadata.Libraries.Concat(loaderLibraries ?? []))
+        // Loader libraries take precedence over vanilla libraries on the same Maven artifact coordinate.
+        foreach (var library in (loaderLibraries ?? []).Concat(metadata.Libraries))
         {
             if (!MinecraftInstaller.IsAllowedOnWindows(library.Rules, features))
             {
@@ -429,6 +489,12 @@ public sealed class MinecraftLaunchPlanner : IMinecraftLaunchPlanner
                 continue;
             }
 
+            var coordinateKey = GetMavenArtifactKey(library.Name);
+            if (coordinateKey is not null && !seenCoordinates.Add(coordinateKey))
+            {
+                continue;
+            }
+
             var path = ResolveSafePath(libraryDirectory, relativePath);
             if (!File.Exists(path))
             {
@@ -441,7 +507,7 @@ public sealed class MinecraftLaunchPlanner : IMinecraftLaunchPlanner
                 path = legacyPath;
             }
 
-            if (seen.Add(path))
+            if (seenPaths.Add(path))
             {
                 paths.Add(path);
             }
@@ -454,6 +520,51 @@ public sealed class MinecraftLaunchPlanner : IMinecraftLaunchPlanner
 
         paths.Add(clientJarPath);
         return paths;
+    }
+
+    internal static void EnsureClientJarIgnoredForBootstrapLauncher(List<string> jvmArguments, string clientJarPath)
+    {
+        var clientJarFileName = Path.GetFileName(clientJarPath);
+        if (string.IsNullOrWhiteSpace(clientJarFileName))
+        {
+            return;
+        }
+
+        const string prefix = "-DignoreList=";
+        for (var i = 0; i < jvmArguments.Count; i++)
+        {
+            if (!jvmArguments[i].StartsWith(prefix, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var currentValue = jvmArguments[i][prefix.Length..];
+            var entries = currentValue.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (!entries.Any(entry => string.Equals(entry, clientJarFileName, StringComparison.OrdinalIgnoreCase)))
+            {
+                jvmArguments[i] = string.IsNullOrEmpty(currentValue)
+                    ? $"{prefix}{clientJarFileName}"
+                    : $"{jvmArguments[i]},{clientJarFileName}";
+            }
+        }
+    }
+
+    internal static string? GetMavenArtifactKey(string? mavenName)
+    {
+        if (string.IsNullOrWhiteSpace(mavenName))
+        {
+            return null;
+        }
+
+        var withoutExtension = mavenName.Split('@', 2)[0];
+        var parts = withoutExtension.Split(':');
+        if (parts.Length < 3 || string.IsNullOrWhiteSpace(parts[0]) || string.IsNullOrWhiteSpace(parts[1]))
+        {
+            return null;
+        }
+
+        var classifier = parts.Length >= 4 ? parts[3] : string.Empty;
+        return $"{parts[0]}:{parts[1]}:{classifier}";
     }
 
     private static async Task MigrateLegacyRuntimeFilesAsync(
@@ -588,10 +699,13 @@ public sealed class MinecraftLaunchPlanner : IMinecraftLaunchPlanner
         var partialPath = targetFile + $".{Guid.NewGuid():N}.part";
         try
         {
-            await using var source = new FileStream(sourceFile, FileMode.Open, FileAccess.Read, FileShare.Read, 128 * 1024, useAsync: true);
-            await using var target = new FileStream(partialPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 128 * 1024, useAsync: true);
-            await source.CopyToAsync(target, cancellationToken);
-            await target.FlushAsync(cancellationToken);
+            await using (var source = new FileStream(sourceFile, FileMode.Open, FileAccess.Read, FileShare.Read, 128 * 1024, useAsync: true))
+            await using (var target = new FileStream(partialPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 128 * 1024, useAsync: true))
+            {
+                await source.CopyToAsync(target, cancellationToken);
+                await target.FlushAsync(cancellationToken);
+            }
+
             File.Move(partialPath, targetFile);
         }
         catch (IOException) when (File.Exists(targetFile))
@@ -694,6 +808,29 @@ public sealed class MinecraftLaunchPlanner : IMinecraftLaunchPlanner
         return result;
     }
 
+    private static void EnsureUtf8ConsoleArguments(List<string> jvmArguments)
+    {
+        // Java 18+ defaults file.encoding to UTF-8, while sun.stdout.encoding / stdout.encoding on Windows pipes
+        // still default to the active ANSI code page (e.g. GBK/CP936), causing Log4j2 console output to emit GBK.
+        // Force UTF-8 across Java 8–25 unless the user explicitly specified a custom override.
+        ReadOnlySpan<string> requiredProperties =
+        [
+            "-Dfile.encoding=",
+            "-Dsun.stdout.encoding=",
+            "-Dsun.stderr.encoding=",
+            "-Dstdout.encoding=",
+            "-Dstderr.encoding="
+        ];
+
+        foreach (var prefix in requiredProperties)
+        {
+            if (!jvmArguments.Any(arg => arg.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)))
+            {
+                jvmArguments.Add($"{prefix}UTF-8");
+            }
+        }
+    }
+
     private static void AddLoggingArgument(
         ICollection<string> jvmArguments,
         MojangVersionMetadata metadata,
@@ -705,9 +842,19 @@ public sealed class MinecraftLaunchPlanner : IMinecraftLaunchPlanner
             return;
         }
 
+        const string log4jConfigPrefix = "-Dlog4j.configurationFile=";
         foreach (var loggingArgument in SplitCommandLine(argument))
         {
             var expanded = ExpandPlaceholders(loggingArgument, placeholders);
+            if (expanded.StartsWith(log4jConfigPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                var rawTarget = expanded[log4jConfigPrefix.Length..];
+                if (Path.IsPathRooted(rawTarget) && Uri.TryCreate(Path.GetFullPath(rawTarget), UriKind.Absolute, out var fileUri))
+                {
+                    expanded = $"{log4jConfigPrefix}{fileUri.AbsoluteUri}";
+                }
+            }
+
             if (!jvmArguments.Contains(expanded, StringComparer.Ordinal))
             {
                 jvmArguments.Add(expanded);
@@ -724,45 +871,73 @@ public sealed class MinecraftLaunchPlanner : IMinecraftLaunchPlanner
                 : throw new InvalidDataException($"Sakana does not support the Minecraft launch placeholder '{name}'.");
         });
 
-    private static List<string> SplitCommandLine(string commandLine, string source = "Minecraft legacy launch arguments")
+    public static List<string> SplitCommandLine(string commandLine, string source = "Minecraft legacy launch arguments")
     {
+        // Windows CommandLineToArgvW-compatible splitting:
+        // Backslashes are literal UNLESS directly preceding a double quote (2k backslashes + " -> k backslashes + toggle quote;
+        // 2k+1 backslashes + " -> k backslashes + literal "). This preserves Windows paths like -javaagent:C:\Users\foo\bar.jar.
         var result = new List<string>();
         var current = new StringBuilder();
         var inQuotes = false;
-        var escaping = false;
+        var hasToken = false;
+        var i = 0;
 
-        foreach (var character in commandLine)
+        while (i < commandLine.Length)
         {
-            if (escaping)
+            var character = commandLine[i];
+            if (character == '\\')
             {
-                current.Append(character);
-                escaping = false;
-            }
-            else if (character == '\\')
-            {
-                escaping = true;
+                var backslashCount = 0;
+                while (i < commandLine.Length && commandLine[i] == '\\')
+                {
+                    backslashCount++;
+                    i++;
+                }
+
+                if (i < commandLine.Length && commandLine[i] == '"')
+                {
+                    current.Append('\\', backslashCount / 2);
+                    hasToken = true;
+                    if (backslashCount % 2 == 1)
+                    {
+                        current.Append('"');
+                    }
+                    else
+                    {
+                        inQuotes = !inQuotes;
+                    }
+
+                    i++;
+                }
+                else
+                {
+                    current.Append('\\', backslashCount);
+                    hasToken = true;
+                }
             }
             else if (character == '"')
             {
                 inQuotes = !inQuotes;
+                hasToken = true;
+                i++;
             }
             else if (char.IsWhiteSpace(character) && !inQuotes)
             {
-                if (current.Length > 0)
+                if (hasToken)
                 {
                     result.Add(current.ToString());
                     current.Clear();
+                    hasToken = false;
                 }
+
+                i++;
             }
             else
             {
                 current.Append(character);
+                hasToken = true;
+                i++;
             }
-        }
-
-        if (escaping)
-        {
-            current.Append('\\');
         }
 
         if (inQuotes)
@@ -770,7 +945,7 @@ public sealed class MinecraftLaunchPlanner : IMinecraftLaunchPlanner
             throw new InvalidDataException($"{source} contain an unmatched quote.");
         }
 
-        if (current.Length > 0)
+        if (hasToken)
         {
             result.Add(current.ToString());
         }
@@ -830,11 +1005,22 @@ public sealed class MinecraftLaunchPlanner : IMinecraftLaunchPlanner
     private static async Task SetFullscreenOptionAsync(string gameDirectory, bool fullscreen, CancellationToken cancellationToken)
     {
         var optionsPath = Path.Combine(gameDirectory, "options.txt");
+        if (!File.Exists(optionsPath) && !fullscreen)
+        {
+            // Avoid creating a bare options.txt on fresh instances when fullscreen is off.
+            return;
+        }
+
         var lines = File.Exists(optionsPath)
             ? (await File.ReadAllLinesAsync(optionsPath, cancellationToken)).ToList()
             : [];
         var lineIndex = lines.FindIndex(line => line.StartsWith("fullscreen:", StringComparison.OrdinalIgnoreCase));
         var value = $"fullscreen:{fullscreen.ToString().ToLowerInvariant()}";
+        if (lineIndex >= 0 && string.Equals(lines[lineIndex], value, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
         if (lineIndex < 0)
         {
             lines.Add(value);
@@ -844,7 +1030,19 @@ public sealed class MinecraftLaunchPlanner : IMinecraftLaunchPlanner
             lines[lineIndex] = value;
         }
 
-        await File.WriteAllLinesAsync(optionsPath, lines, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false), cancellationToken);
+        var tempPath = $"{optionsPath}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            await File.WriteAllLinesAsync(tempPath, lines, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false), cancellationToken);
+            File.Move(tempPath, optionsPath, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(tempPath))
+            {
+                try { File.Delete(tempPath); } catch { }
+            }
+        }
     }
 
     private static string NormalizeUuid(string value)
@@ -856,6 +1054,43 @@ public sealed class MinecraftLaunchPlanner : IMinecraftLaunchPlanner
         }
 
         return normalized.ToLowerInvariant();
+    }
+
+    private static void CollectExtraSensitiveValues(
+        IReadOnlyList<string> jvmArguments,
+        IReadOnlyDictionary<string, string> environmentVariables,
+        List<string> sensitiveValues)
+    {
+        foreach (var arg in jvmArguments)
+        {
+            if (string.IsNullOrWhiteSpace(arg)) continue;
+            var eq = arg.IndexOf('=');
+            if (eq > 0 && eq + 1 < arg.Length &&
+                (arg.StartsWith("-Dhttp.proxyPassword=", StringComparison.OrdinalIgnoreCase) ||
+                 arg.StartsWith("-Dhttps.proxyPassword=", StringComparison.OrdinalIgnoreCase) ||
+                 arg.StartsWith("-DsocksProxyPassword=", StringComparison.OrdinalIgnoreCase) ||
+                 arg.StartsWith("-Djava.net.socks.password=", StringComparison.OrdinalIgnoreCase)))
+            {
+                var secret = arg[(eq + 1)..].Trim('"');
+                if (secret.Length > 0)
+                {
+                    sensitiveValues.Add(secret);
+                }
+            }
+        }
+
+        foreach (var (key, value) in environmentVariables)
+        {
+            if (string.IsNullOrWhiteSpace(value) || value.Length < 6) continue;
+            if (key.Contains("PASSWORD", StringComparison.OrdinalIgnoreCase) ||
+                key.Contains("SECRET", StringComparison.OrdinalIgnoreCase) ||
+                key.Contains("TOKEN", StringComparison.OrdinalIgnoreCase) ||
+                key.Contains("API_KEY", StringComparison.OrdinalIgnoreCase) ||
+                key.Contains("APIKEY", StringComparison.OrdinalIgnoreCase))
+            {
+                sensitiveValues.Add(value);
+            }
+        }
     }
 
     private static void ValidateSession(MinecraftAccountSession session)
