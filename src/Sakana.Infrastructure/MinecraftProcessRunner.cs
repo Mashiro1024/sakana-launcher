@@ -17,8 +17,8 @@ public sealed class MinecraftProcessRunner : IMinecraftProcessRunner
 
     /// <summary>
     /// Decodes a raw stdout/stderr line emitted by a Minecraft JVM or its native libraries (e.g. OpenAL32.dll).
-    /// Valid UTF-8 lines decode directly as UTF-8; non-UTF-8 lines fall back to the active Windows ANSI code page
-    /// (e.g. GBK/CP936 on zh-CN Windows) and GB18030 so mixed UTF-8/GBK game logs never garble.
+    /// Valid UTF-8 takes priority. On Windows, legacy lines use the native ANSI code page
+    /// and GB18030 as fallbacks.
     /// </summary>
     public static string DecodeConsoleLineBytes(ReadOnlySpan<byte> bytes)
     {
@@ -32,31 +32,64 @@ public sealed class MinecraftProcessRunner : IMinecraftProcessRunner
             return Encoding.UTF8.GetString(bytes);
         }
 
-        if (OperatingSystem.IsWindows())
+        return OperatingSystem.IsWindows()
+            ? DecodeWindowsConsoleLine(bytes, GetACP())
+            : Encoding.UTF8.GetString(bytes);
+    }
+
+    internal static string DecodeWindowsConsoleLine(ReadOnlySpan<byte> bytes, uint ansiCodePage)
+    {
+        const uint cpWestern = 1252;
+        const uint cpUtf8 = 65001;
+        const uint cpGb18030 = 54936;
+        const uint mbErrInvalidChars = 0x00000008;
+
+        // CP1252 decodes nearly any byte sequence. Prefer GB18030 only when the bytes
+        // contain a long non-ASCII run and the strict result contains a sequence of Han characters.
+        if (ansiCodePage == cpWestern && HasHighByteRun(bytes) &&
+            TryMultiByteToWideChar(cpGb18030, mbErrInvalidChars, bytes, out var chineseText) &&
+            HasHanRun(chineseText))
         {
-            const uint cpAcp = 0;
-            const uint cpUtf8 = 65001;
-            const uint cpGb18030 = 54936;
-            const uint mbErrInvalidChars = 0x00000008;
-
-            var acp = GetACP();
-            if (acp != cpUtf8 && TryMultiByteToWideChar(acp, mbErrInvalidChars, bytes, out var acpText))
-            {
-                return acpText;
-            }
-
-            if (acp != cpGb18030 && TryMultiByteToWideChar(cpGb18030, mbErrInvalidChars, bytes, out var gbText))
-            {
-                return gbText;
-            }
-
-            if (acp != cpUtf8 && TryMultiByteToWideChar(cpAcp, 0, bytes, out var fallbackAcpText))
-            {
-                return fallbackAcpText;
-            }
+            return chineseText;
         }
 
-        return Encoding.UTF8.GetString(bytes);
+        if (ansiCodePage != cpUtf8 && TryMultiByteToWideChar(ansiCodePage, mbErrInvalidChars, bytes, out var ansiText))
+        {
+            return ansiText;
+        }
+
+        if (ansiCodePage != cpGb18030 && TryMultiByteToWideChar(cpGb18030, mbErrInvalidChars, bytes, out var gbText))
+        {
+            return gbText;
+        }
+
+        return ansiCodePage != cpUtf8 && TryMultiByteToWideChar(ansiCodePage, 0, bytes, out var fallbackText)
+            ? fallbackText
+            : Encoding.UTF8.GetString(bytes);
+    }
+
+    private static bool HasHighByteRun(ReadOnlySpan<byte> bytes)
+    {
+        var runLength = 0;
+        foreach (var value in bytes)
+        {
+            runLength = value is >= 0x81 and <= 0xfe ? runLength + 1 : 0;
+            if (runLength >= 6) return true;
+        }
+
+        return false;
+    }
+
+    private static bool HasHanRun(string text)
+    {
+        var runLength = 0;
+        foreach (var character in text)
+        {
+            runLength = character is >= '\u3400' and <= '\u4dbf' or >= '\u4e00' and <= '\u9fff' ? runLength + 1 : 0;
+            if (runLength >= 3) return true;
+        }
+
+        return false;
     }
 
     private static bool TryMultiByteToWideChar(uint codePage, uint flags, ReadOnlySpan<byte> bytes, out string text)

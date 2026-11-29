@@ -13,6 +13,8 @@ namespace Sakana.Tests;
 
 internal static class CoreLauncherTests
 {
+    private delegate string WindowsConsoleDecoder(ReadOnlySpan<byte> bytes, uint codePage);
+
     public static async Task RunAllAsync(TestRunner runner)
     {
         await runner.CheckAsync("Game log summary localizes counters and exit state while preserving the instance name", () =>
@@ -1464,7 +1466,7 @@ internal static class CoreLauncherTests
             });
 
             // 40. MinecraftProcessRunner mixed UTF-8 + Windows GBK/CP936 console output decoder
-            await runner.CheckAsync("MinecraftProcessRunner.DecodeConsoleLineBytes decodes UTF-8 and Windows GBK/CP936 lines losslessly", () =>
+            await runner.CheckAsync("Minecraft console decoding handles UTF-8, Windows GBK and Western ANSI output", () =>
             {
                 var utf8Bytes = System.Text.Encoding.UTF8.GetBytes("ModLauncher: 我的世界1");
                 TestRunner.Assert(MinecraftProcessRunner.DecodeConsoleLineBytes(utf8Bytes) == "ModLauncher: 我的世界1",
@@ -1480,6 +1482,16 @@ internal static class CoreLauncherTests
                 var decodedSpeaker = MinecraftProcessRunner.DecodeConsoleLineBytes(gbkSpeaker);
                 TestRunner.Assert(decodedSpeaker == "OpenAL Soft on 扬声器",
                     $"Native OpenAL GBK device name should decode cleanly, got: '{decodedSpeaker}'");
+
+                var decodeWindows = typeof(MinecraftProcessRunner)
+                    .GetMethod("DecodeWindowsConsoleLine", BindingFlags.Static | BindingFlags.NonPublic)!
+                    .CreateDelegate<WindowsConsoleDecoder>();
+                TestRunner.Assert(decodeWindows(gbkWorld, 1252) == "ServerLevel[新的世界]" &&
+                                  decodeWindows(gbkSpeaker, 1252) == "OpenAL Soft on 扬声器",
+                    "GBK log lines should stay readable on Western Windows");
+                byte[] western = [(byte)'C', (byte)'a', (byte)'f', 0xe9, (byte)' ', (byte)'d', 0xe9, (byte)'j', 0xe0, (byte)' ', (byte)'v', (byte)'u'];
+                TestRunner.Assert(decodeWindows(western, 1252) == "Café déjà vu", "Western ANSI accents should stay readable");
+                TestRunner.Assert(decodeWindows([0x93, 0xfa, 0x96, 0x7b], 932) == "日本", "The native Japanese code page should be preserved");
                 return Task.CompletedTask;
             });
 
