@@ -9,6 +9,7 @@ tmp/
 .vs/
 .idea/
 **/AGENTS.md
+!/AGENTS.md
 *.user
 *.suo
 
