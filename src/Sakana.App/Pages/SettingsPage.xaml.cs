@@ -1385,18 +1385,18 @@ public sealed partial class SettingsPage : Page
         var clearLogs = CleanOldLogsCheckBox.IsChecked == true;
         if (!clearDownloads && !clearParts && !clearLogs)
         {
-            CleanupSummaryText.Text = "请至少勾选一项清理内容。";
+            CleanupSummaryText.Text = AppLanguageService.T("请至少勾选一项清理内容。");
             return;
         }
 
         try
         {
             CleanupLocalDataButton.IsEnabled = false;
-            CleanupSummaryText.Text = "正在清理…";
+            CleanupSummaryText.Text = AppLanguageService.T("正在清理…");
             var result = await ViewModel.CleanupLocalDataAsync(clearDownloads, clearParts, clearLogs);
             CleanupSummaryText.Text = result.DeletedFiles == 0
-                ? "没有发现需要清理的文件。"
-                : $"已清理 {result.DeletedFiles:N0} 个文件，释放 {FormatSize(result.ReclaimedBytes)}。";
+                ? AppLanguageService.T("没有发现需要清理的文件。")
+                : AppLanguageService.Format("已清理 {0:N0} 个文件，释放 {1}。", result.DeletedFiles, FormatSize(result.ReclaimedBytes));
             SavedInfoBar.Severity = InfoBarSeverity.Success;
             SavedInfoBar.Message = CleanupSummaryText.Text;
             SavedInfoBar.IsOpen = true;

@@ -50,6 +50,9 @@ public static class AppLanguageService
     private static readonly DependencyProperty LastAppliedToolTipProperty =
         DependencyProperty.RegisterAttached("LastAppliedToolTip", typeof(string), typeof(AppLanguageService), new PropertyMetadata(null));
 
+    private static readonly DependencyProperty InfoBarTextHookedProperty =
+        DependencyProperty.RegisterAttached("InfoBarTextHooked", typeof(bool), typeof(AppLanguageService), new PropertyMetadata(false));
+
     private static readonly ConditionalWeakTable<ItemsRepeater, object> HookedRepeaters = new();
     private static readonly ConditionalWeakTable<ListViewBase, object> HookedLists = new();
 
@@ -493,8 +496,15 @@ public static class AppLanguageService
                 break;
 
             case InfoBar ib:
-                anyChanged |= TranslateProp(obj, ib.Title, v => ib.Title = v, OriginalPrimaryProperty, LastAppliedPrimaryProperty, lang);
-                anyChanged |= TranslateProp(obj, ib.Message, v => ib.Message = v, OriginalSecondaryProperty, LastAppliedSecondaryProperty, lang);
+                if (ib.GetValue(InfoBarTextHookedProperty) is not true)
+                {
+                    ib.SetValue(InfoBarTextHookedProperty, true);
+                    ib.RegisterPropertyChangedCallback(InfoBar.TitleProperty, OnInfoBarTextChanged);
+                    ib.RegisterPropertyChangedCallback(InfoBar.MessageProperty, OnInfoBarTextChanged);
+                }
+
+                anyChanged |= TranslateInfoBarText(ib, InfoBar.TitleProperty, lang);
+                anyChanged |= TranslateInfoBarText(ib, InfoBar.MessageProperty, lang);
                 break;
 
             case ContentControl cc:
@@ -506,6 +516,26 @@ public static class AppLanguageService
         }
 
         return anyChanged;
+    }
+
+    private static void OnInfoBarTextChanged(DependencyObject sender, DependencyProperty property)
+    {
+        if (!IsApplyingLanguage && sender is InfoBar infoBar && !ShouldPreserveLanguage(infoBar))
+        {
+            TranslateInfoBarText(infoBar, property, CurrentLanguageId);
+        }
+    }
+
+    private static bool TranslateInfoBarText(InfoBar infoBar, DependencyProperty property, string lang)
+    {
+        var isTitle = property == InfoBar.TitleProperty;
+        return TranslateProp(
+            infoBar,
+            infoBar.GetValue(property) as string,
+            value => infoBar.SetValue(property, value),
+            isTitle ? OriginalPrimaryProperty : OriginalSecondaryProperty,
+            isTitle ? LastAppliedPrimaryProperty : LastAppliedSecondaryProperty,
+            lang);
     }
 
     private static bool TranslateProp(

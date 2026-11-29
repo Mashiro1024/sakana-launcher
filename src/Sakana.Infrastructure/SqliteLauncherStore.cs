@@ -105,7 +105,6 @@ public sealed class SqliteLauncherStore : ILauncherStore
                     CreatedAtUtc TEXT NOT NULL,
                     LastError TEXT NULL
                 );
-                INSERT OR IGNORE INTO AppSettings (Key, Value) VALUES ('Theme', 'Dark');
                 PRAGMA user_version = 2;
                 """;
                 await command.ExecuteNonQueryAsync(cancellationToken);
@@ -369,7 +368,7 @@ public sealed class SqliteLauncherStore : ILauncherStore
             }
         }
 
-        var theme = Enum.TryParse<ThemePreference>(themeValue, ignoreCase: true, out var parsedTheme)
+        var theme = Enum.TryParse<ThemePreference>(themeValue, ignoreCase: true, out var parsedTheme) && Enum.IsDefined(parsedTheme)
             ? parsedTheme
             : LauncherSettings.Default.Theme;
         return new LauncherSettings(theme, globalLaunchSettings ?? GlobalLaunchSettings.Default)

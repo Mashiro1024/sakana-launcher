@@ -136,7 +136,7 @@ public sealed partial class AccountsPage : Page
                     DispatcherQueue.TryEnqueue(() =>
                     {
                         if (!_isPkceWaiting) return;
-                        var reopenBtn = new Button { Content = "重新打开授权页" };
+                        var reopenBtn = new Button { Content = AppLanguageService.T("重新打开授权页") };
                         reopenBtn.Click += (_, _) =>
                         {
                             if (_activePkceAuthorizeUri is { } targetUri)

@@ -15,6 +15,23 @@ internal static class CoreLauncherTests
 {
     public static async Task RunAllAsync(TestRunner runner)
     {
+        await runner.CheckAsync("Game log summary localizes counters and exit state while preserving the instance name", () =>
+        {
+            const string instanceName = "竹林群岛 · 上次正常退出";
+            var english = MinecraftLogFormatter.FormatStatus(instanceName, 608, 9, 1, false, 0, "en-US");
+            TestRunner.Assert(english == $"{instanceName} · Log lines: 608 · Warnings: 9 · Errors: 1 · Last exited cleanly",
+                $"Unexpected English log summary: {english}");
+
+            var running = MinecraftLogFormatter.FormatStatus(instanceName, 1234, 0, 0, true, 7, "en-US");
+            TestRunner.Assert(running == $"{instanceName} · Log lines: {1234:N0} · Running",
+                $"Running log summary should omit zero counters and past exit status: {running}");
+
+            var failed = MinecraftLogFormatter.FormatStatus(instanceName, 0, 0, 1, false, 7, "uk-UA");
+            TestRunner.Assert(failed == $"{instanceName} · Рядків журналу: 0 · Помилок: 1 · Останній код виходу: 7",
+                $"Unexpected Ukrainian log summary: {failed}");
+            return Task.CompletedTask;
+        });
+
         // 1. Log4j2 XML parsing & crash diagnosis
         await runner.CheckAsync("Log4j2 multi-line XML parsing & crash diagnosis", () =>
         {
@@ -1632,7 +1649,7 @@ internal static class CoreLauncherTests
                                       !string.IsNullOrWhiteSpace(entry.Ko) &&
                                       !string.IsNullOrWhiteSpace(entry.Uk),
                         $"Empty translation for key '{entry.ZhCn}'");
-                    if (entry.ZhCn.Contains("{0}", StringComparison.Ordinal))
+                    if (entry.ZhCn.Contains("{0}", StringComparison.Ordinal) || entry.ZhCn.Contains("{0:", StringComparison.Ordinal))
                     {
                         var arity = System.Text.CompositeFormat.Parse(entry.ZhCn).MinimumArgumentCount;
                         var values = Enumerable.Range(0, arity).Select(index => $"__ARG{index}__").Cast<object>().ToArray();

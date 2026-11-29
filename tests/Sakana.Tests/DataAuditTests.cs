@@ -71,6 +71,8 @@ internal static class DataAuditTests
             {
                 var store = new SqliteLauncherStore();
                 await store.InitializeAsync();
+                TestRunner.Assert((await store.GetSettingsAsync()).Theme == ThemePreference.System,
+                    "New data directories should follow the Windows theme by default");
                 await Task.WhenAll(
                     Task.Run(() => store.UpdateSettingsAsync(s => s with { Theme = ThemePreference.Light })),
                     Task.Run(() => store.UpdateSettingsAsync(s => s with { MaxConcurrentDownloads = 11 })));

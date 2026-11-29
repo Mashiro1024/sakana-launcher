@@ -508,7 +508,7 @@ public sealed partial class LibraryPage : Page
         var name = nameInput.Text.Trim();
         if (name.Length == 0)
         {
-            ShowError("需要视图名称", "请输入一个名称后再保存。", "实例视图名称不能为空。");
+            ShowError("需要视图名称", "请输入一个名称后再保存。", AppLanguageService.T("实例视图名称不能为空。"));
             return;
         }
 
@@ -553,7 +553,7 @@ public sealed partial class LibraryPage : Page
 
         var dialog = new ContentDialog
         {
-            Title = $"删除视图“{preset.Name}”？",
+            Title = AppLanguageService.Format("删除视图“{0}”？", preset.Name),
             Content = "只会删除这组已保存的筛选条件，不会删除任何实例。",
             PrimaryButtonText = "删除视图",
             CloseButtonText = "取消",
@@ -645,7 +645,7 @@ public sealed partial class LibraryPage : Page
                 Title = "此 Minecraft 版本不支持快速启动",
                 Content = new TextBlock
                 {
-                    Text = $"Minecraft {exception.VersionId} 没有提供官方 Quick Play 参数。可以普通启动游戏，再从 Minecraft 菜单中选择世界或连接服务器。",
+                    Text = AppLanguageService.Format("Minecraft {0} 没有提供官方 Quick Play 参数。可以普通启动游戏，再从 Minecraft 菜单中选择世界或连接服务器。", exception.VersionId),
                     TextWrapping = TextWrapping.Wrap
                 },
                 PrimaryButtonText = "普通启动",
@@ -754,7 +754,7 @@ public sealed partial class LibraryPage : Page
 
         var dialog = new ContentDialog
         {
-            Title = $"复制“{profile.Name}”",
+            Title = AppLanguageService.Format("复制“{0}”", profile.Name),
             Content = details,
             PrimaryButtonText = "创建副本",
             CloseButtonText = "取消",
@@ -863,7 +863,7 @@ public sealed partial class LibraryPage : Page
         }
         catch (ArgumentException exception)
         {
-            ShowError("实例名称无效", exception.Message, string.Empty);
+            ShowError("实例名称无效", string.Empty, exception.Message);
             nameInput.Focus(FocusState.Programmatic);
         }
         catch (Exception exception)
@@ -916,7 +916,7 @@ public sealed partial class LibraryPage : Page
 
             var selectionDialog = new ContentDialog
             {
-                Title = $"检查“{profile.Name}”的 Modrinth 更新",
+                Title = AppLanguageService.Format("检查“{0}”的 Modrinth 更新", profile.Name),
                 Content = new StackPanel
                 {
                     Spacing = 10,
@@ -924,7 +924,7 @@ public sealed partial class LibraryPage : Page
                     {
                         new TextBlock
                         {
-                            Text = $"当前来源版本：{profile.ModrinthPackVersionNumber ?? "未知"}。选择一个新版本后，Sakana 会比较整合包文件和本地修改。",
+                            Text = AppLanguageService.Format("当前来源版本：{0}。选择一个新版本后，Sakana 会比较整合包文件和本地修改。", profile.ModrinthPackVersionNumber ?? AppLanguageService.T("未知")),
                             TextWrapping = TextWrapping.Wrap
                         },
                         versionPicker
@@ -1092,7 +1092,7 @@ public sealed partial class LibraryPage : Page
                         var confirmation = new ContentDialog
                         {
                             Title = "确认覆盖本地文件",
-                            Content = $"你选择覆盖 {selectedConflicts.Length} 个本地修改文件。Sakana 会先备份这些文件；如果更新失败会尝试自动恢复。未勾选的冲突和整合包移除的文件会保留。",
+                            Content = AppLanguageService.Format("你选择覆盖 {0} 个本地修改文件。Sakana 会先备份这些文件；如果更新失败会尝试自动恢复。未勾选的冲突和整合包移除的文件会保留。", selectedConflicts.Length),
                             PrimaryButtonText = "覆盖所选文件并更新",
                             CloseButtonText = "返回",
                             DefaultButton = ContentDialogButton.Close
@@ -1229,7 +1229,7 @@ public sealed partial class LibraryPage : Page
         catch (Exception exception)
         {
             await App.CurrentApp.Logger.ErrorAsync("profile.rename_failed", "The Minecraft instance could not be renamed.", exception);
-            ShowError("无法重命名实例", exception.Message, string.Empty);
+            ShowError("无法重命名实例", string.Empty, exception.Message);
         }
     }
 
@@ -1271,12 +1271,12 @@ public sealed partial class LibraryPage : Page
         var details = new StackPanel { Spacing = 8 };
         details.Children.Add(new TextBlock
         {
-            Text = $"确定删除“{profile.Name}”及其实例文件吗？这会删除该实例的游戏文件、模组、配置、世界存档、资源包、光影包和存档内的数据包。",
+            Text = AppLanguageService.Format("确定删除“{0}”及其实例文件吗？这会删除该实例的游戏文件、模组、配置、世界存档、资源包、光影包和存档内的数据包。", profile.Name),
             TextWrapping = TextWrapping.Wrap
         });
         details.Children.Add(new TextBlock
         {
-            Text = $"内容目录：{directory}\nSakana 的共享下载缓存会保留；导入时复制到 Sakana 的整合包文件会删除，原始文件不会改动。",
+            Text = AppLanguageService.Format("内容目录：{0}\nSakana 的共享下载缓存会保留；导入时复制到 Sakana 的整合包文件会删除，原始文件不会改动。", directory),
             TextWrapping = TextWrapping.Wrap,
             FontSize = 12
         });
@@ -1369,7 +1369,7 @@ public sealed partial class LibraryPage : Page
             var panel = new StackPanel { Spacing = 10, Width = 460 };
             panel.Children.Add(new TextBlock
             {
-                Text = $"检测到 Prism / MultiMC 实例：Minecraft {desc.MinecraftVersion} · {loaderLabel}",
+                Text = AppLanguageService.Format("检测到 Prism / MultiMC 实例：Minecraft {0} · {1}", desc.MinecraftVersion, AppLanguageService.T(loaderLabel)),
                 FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
                 TextWrapping = TextWrapping.Wrap
             });
@@ -1512,7 +1512,7 @@ public sealed partial class LibraryPage : Page
                     var found = await App.CurrentApp.LauncherService.ScanExternalMinecraftDirectoryAsync(dir);
                     if (found.Count == 0)
                     {
-                        statusText.Text = "该目录下未发现可导入的 Minecraft 版本（未找到 versions/<版本>/<版本>.json）。";
+                        statusText.Text = AppLanguageService.T("该目录下未发现可导入的 Minecraft 版本（未找到 versions/<版本>/<版本>.json）。");
                         return;
                     }
 
@@ -1528,11 +1528,11 @@ public sealed partial class LibraryPage : Page
                     }
 
                     versionCombo.SelectedIndex = 0;
-                    statusText.Text = $"共扫描到 {found.Count} 个版本。原目录文件只会被安全复制，不会被修改或删除。";
+                    statusText.Text = AppLanguageService.Format("共扫描到 {0} 个版本。原目录文件只会被安全复制，不会被修改或删除。", found.Count);
                 }
                 catch (Exception ex)
                 {
-                    statusText.Text = $"扫描失败：{ex.Message}";
+                    statusText.Text = AppLanguageService.Format("扫描失败：{0}", ex.Message);
                 }
             }
 
@@ -2341,7 +2341,7 @@ public sealed partial class LibraryPage : Page
             : null;
         if (requiresLoaderVersion && string.IsNullOrWhiteSpace(loaderVersion))
         {
-            ShowError($"没有可用的 {loaderType} Loader", "请检查网络连接和 Minecraft 版本后重试。", string.Empty);
+            ShowError(AppLanguageService.Format("没有可用的 {0} Loader", loaderType), "请检查网络连接和 Minecraft 版本后重试。", string.Empty);
             return;
         }
 
@@ -2365,7 +2365,7 @@ public sealed partial class LibraryPage : Page
         }
         catch (ArgumentException exception)
         {
-            ShowError("配置资料有误", exception.Message, string.Empty);
+            ShowError("配置资料有误", string.Empty, exception.Message);
             nameInput.Focus(FocusState.Programmatic);
         }
         catch (Exception exception)
@@ -2712,7 +2712,11 @@ public sealed partial class LibraryPage : Page
     private void ShowError(string title, string message, string details)
     {
         ErrorInfoBar.Title = title;
-        ErrorInfoBar.Message = string.IsNullOrWhiteSpace(details) ? message : $"{message} {details}";
+        ErrorInfoBar.Message = string.IsNullOrWhiteSpace(details)
+            ? message
+            : string.IsNullOrWhiteSpace(message)
+                ? details
+                : $"{AppLanguageService.T(message)} {details}";
         ErrorInfoBar.IsOpen = true;
     }
 
@@ -2735,14 +2739,14 @@ public sealed partial class LibraryPage : Page
         }
 
         var javaRuntime = string.IsNullOrWhiteSpace(profile.EffectiveJavaExecutablePath)
-            ? "按 Minecraft 版本自动匹配；缺少兼容版本时会按需下载"
+            ? AppLanguageService.T("按 Minecraft 版本自动匹配；缺少兼容版本时会按需下载")
             : profile.EffectiveJavaExecutablePath;
         var dialog = new ContentDialog
         {
             Title = "此实例的内存上限偏高",
             Content = new TextBlock
             {
-                Text = $"系统物理内存：{FormatMemory(totalMb)}；当前可用：{FormatMemory(availableMb)}。按当前可用内存估算，建议 Java 最大堆不超过 {FormatMemory(recommendedMaxMb)}；此实例设置为 {FormatMemory(profile.MaxMemoryMb)}。Java 堆之外还需要给 Windows、显卡和其他程序留出内存。\n\nJava 运行时：{javaRuntime}\n\n继续启动可能造成系统变慢或游戏启动失败。",
+                Text = AppLanguageService.Format("系统物理内存：{0}；当前可用：{1}。按当前可用内存估算，建议 Java 最大堆不超过 {2}；此实例设置为 {3}。Java 堆之外还需要给 Windows、显卡和其他程序留出内存。\n\nJava 运行时：{4}\n\n继续启动可能造成系统变慢或游戏启动失败。", FormatMemory(totalMb), FormatMemory(availableMb), FormatMemory(recommendedMaxMb), FormatMemory(profile.MaxMemoryMb), javaRuntime),
                 TextWrapping = TextWrapping.Wrap
             },
             PrimaryButtonText = "仍然启动",

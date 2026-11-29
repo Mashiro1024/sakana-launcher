@@ -7,7 +7,7 @@ public sealed class SettingsViewModel(ILauncherService launcherService) : ViewMo
 {
     public string DataDirectory => launcherService.DataDirectory;
 
-    public ThemePreference Theme { get; private set; } = ThemePreference.Dark;
+    public ThemePreference Theme { get; private set; } = LauncherSettings.Default.Theme;
 
     public AfterLaunchBehavior AfterLaunchBehavior { get; private set; } = AfterLaunchBehavior.KeepOpen;
 

@@ -363,7 +363,7 @@ public sealed partial class ScreenshotsPage : Page
             }
             catch (Exception exception)
             {
-                feedbackText.Text = $"无法预览此图片：{exception.Message}";
+                feedbackText.Text = AppLanguageService.Format("无法预览此图片：{0}", exception.Message);
             }
         }
 
@@ -377,14 +377,14 @@ public sealed partial class ScreenshotsPage : Page
             try
             {
                 await _launcherService.SetProfileIconAsync(item.ProfileId, item.Path);
-                feedbackText.Text = $"已将此截图设为实例「{item.InstanceName}」的图标。";
+                feedbackText.Text = AppLanguageService.Format("已将此截图设为实例「{0}」的图标。", item.InstanceName);
                 ActionInfoBar.Severity = InfoBarSeverity.Success;
                 ActionInfoBar.Message = AppLanguageService.Format("已将 {0} 设为实例「{1}」的图标。", item.FileName, item.InstanceName);
                 ActionInfoBar.IsOpen = true;
             }
             catch (Exception exception)
             {
-                feedbackText.Text = $"设置图标失败：{exception.Message}";
+                feedbackText.Text = AppLanguageService.Format("设置图标失败：{0}", exception.Message);
             }
         };
 
@@ -401,11 +401,11 @@ public sealed partial class ScreenshotsPage : Page
                 var package = new DataPackage();
                 package.SetBitmap(RandomAccessStreamReference.CreateFromStream(stream));
                 Clipboard.SetContent(package);
-                feedbackText.Text = "已将截图复制到剪贴板。";
+                feedbackText.Text = AppLanguageService.T("已将截图复制到剪贴板。");
             }
             catch (Exception exception)
             {
-                feedbackText.Text = $"复制失败：{exception.Message}";
+                feedbackText.Text = AppLanguageService.Format("复制失败：{0}", exception.Message);
             }
         };
 
@@ -433,7 +433,7 @@ public sealed partial class ScreenshotsPage : Page
             var newStem = renameBox.Text.Trim();
             if (string.IsNullOrWhiteSpace(newStem) || newStem.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
             {
-                feedbackText.Text = "文件名包含非法字符或为空，请重新输入。";
+                feedbackText.Text = AppLanguageService.T("文件名包含非法字符或为空，请重新输入。");
                 return;
             }
 
@@ -448,7 +448,7 @@ public sealed partial class ScreenshotsPage : Page
 
             if (File.Exists(newPath) && !string.Equals(newPath, item.Path, StringComparison.OrdinalIgnoreCase))
             {
-                feedbackText.Text = "同目录下已存在同名截图文件。";
+                feedbackText.Text = AppLanguageService.T("同目录下已存在同名截图文件。");
                 return;
             }
 
@@ -468,14 +468,14 @@ public sealed partial class ScreenshotsPage : Page
                 item.UpdateRenamedPath(newPath);
                 dialog.Title = item.FileName;
                 renamePanel.Visibility = Visibility.Collapsed;
-                feedbackText.Text = $"已重命名为：{item.FileName}";
+                feedbackText.Text = AppLanguageService.Format("截图已重命名为 {0}。", item.FileName);
                 ActionInfoBar.Severity = InfoBarSeverity.Success;
                 ActionInfoBar.Message = AppLanguageService.Format("截图已重命名为 {0}。", item.FileName);
                 ActionInfoBar.IsOpen = true;
             }
             catch (Exception exception)
             {
-                feedbackText.Text = $"重命名失败：{exception.Message}";
+                feedbackText.Text = AppLanguageService.Format("重命名失败：{0}", exception.Message);
             }
         };
 
@@ -516,7 +516,7 @@ public sealed partial class ScreenshotsPage : Page
             }
             catch (Exception exception)
             {
-                feedbackText.Text = $"删除失败：{exception.Message}";
+                feedbackText.Text = AppLanguageService.Format("删除失败：{0}", exception.Message);
             }
         };
 

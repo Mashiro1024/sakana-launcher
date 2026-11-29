@@ -79,6 +79,45 @@ public static partial class MinecraftLogFormatter
         @"Invalid session|Failed to verify username|401 Unauthorized|Authentication servers are down",
         RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
+    internal static string FormatStatus(
+        string instanceName,
+        int lineCount,
+        int warningCount,
+        int errorCount,
+        bool isRunning,
+        int? lastExitCode,
+        string? languageId)
+    {
+        var parts = new List<string>
+        {
+            instanceName,
+            AppLocalizationCatalog.Format("日志 {0:N0} 条", languageId, lineCount)
+        };
+
+        if (warningCount > 0)
+        {
+            parts.Add(AppLocalizationCatalog.Format("警告 {0:N0} 条", languageId, warningCount));
+        }
+
+        if (errorCount > 0)
+        {
+            parts.Add(AppLocalizationCatalog.Format("错误 {0:N0} 条", languageId, errorCount));
+        }
+
+        if (isRunning)
+        {
+            parts.Add(AppLocalizationCatalog.Translate("正在运行", languageId));
+        }
+        else if (lastExitCode is int exitCode)
+        {
+            parts.Add(exitCode == 0
+                ? AppLocalizationCatalog.Translate("上次正常退出", languageId)
+                : AppLocalizationCatalog.Format("上次退出代码 {0}", languageId, exitCode));
+        }
+
+        return string.Join(" · ", parts);
+    }
+
     public static IReadOnlyList<FormattedLogLine> FormatEntries(
         IReadOnlyList<MinecraftGameProcessOutput> entries,
         string instanceName,

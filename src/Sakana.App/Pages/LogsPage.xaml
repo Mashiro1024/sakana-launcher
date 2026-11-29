@@ -119,6 +119,7 @@
                         </Grid.ColumnDefinitions>
                         <TextBlock
                             x:Name="LogStatusText"
+                            Tag="LangPreserve"
                             FontSize="12"
                             VerticalAlignment="Center"
                             Foreground="{ThemeResource SakanaMutedBrush}"
@@ -163,6 +164,7 @@
                                     <DataTemplate x:DataType="vm:GameOutputLineViewModel">
                                         <TextBlock
                                             Text="{x:Bind Text}"
+                                            Tag="LangPreserve"
                                             FontFamily="Consolas"
                                             FontSize="12"
                                             TextWrapping="Wrap"

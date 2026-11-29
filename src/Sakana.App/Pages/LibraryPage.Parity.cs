@@ -310,7 +310,7 @@ public sealed partial class LibraryPage
             {
                 if (!token.IsCancellationRequested)
                 {
-                    loaderVersionStatus.Text = $"获取 {loaderType} 版本列表失败（可手动输入版本号）：{ex.Message}";
+                    loaderVersionStatus.Text = AppLanguageService.Format("获取 {0} 版本列表失败（可手动输入版本号）：{1}", loaderType, ex.Message);
                 }
             }
         }
@@ -359,7 +359,7 @@ public sealed partial class LibraryPage
             {
                 if (!loadingToken.IsCancellationRequested)
                 {
-                    versionHintText.Text = $"无法在线拉取版本列表（可直接输入版本号，例如 1.20.1）：{ex.Message}";
+                    versionHintText.Text = AppLanguageService.Format("无法在线拉取版本列表（可直接输入版本号，例如 1.20.1）：{0}", ex.Message);
                 }
             }
         }
@@ -447,7 +447,7 @@ public sealed partial class LibraryPage
             }
             else if (chosenLoader != MinecraftLoaderType.Vanilla && string.IsNullOrWhiteSpace(chosenLoaderVer))
             {
-                errorMessage = $"请等待 {chosenLoader} 加载器版本加载完成，或手动输入加载器版本号。";
+                errorMessage = AppLanguageService.Format("请等待 {0} 加载器版本加载完成，或手动输入加载器版本号。", chosenLoader);
             }
 
             if (errorMessage is not null)
@@ -596,7 +596,7 @@ public sealed partial class LibraryPage
         var content = new StackPanel { Spacing = 10, Width = 440 };
         content.Children.Add(new TextBlock
         {
-            Text = $"将导入 {jarPaths.Count} 个本地模组文件到所选实例的 mods 目录：",
+            Text = AppLanguageService.Format("将导入 {0} 个本地模组文件到所选实例的 mods 目录：", jarPaths.Count),
             TextWrapping = TextWrapping.Wrap
         });
         content.Children.Add(new Border
@@ -766,7 +766,7 @@ public sealed partial class LibraryPage
         var nameInput = new TextBox { Header = "新的视图名称", Text = preset.Name, MaxLength = 50 };
         var dialog = new ContentDialog
         {
-            Title = $"重命名视图「{preset.Name}」",
+            Title = AppLanguageService.Format("重命名视图「{0}」", preset.Name),
             Content = nameInput,
             PrimaryButtonText = "保存",
             CloseButtonText = "取消",

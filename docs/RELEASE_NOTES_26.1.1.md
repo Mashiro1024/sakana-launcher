@@ -10,9 +10,10 @@
 | 文件名 | 适用场景 | 运行环境依赖 |
 | --- | --- | --- |
 | **`Sakana_Launcher_26.1.1_x64_Setup.exe`** | **单文件安装版（推荐）**：基于 Velopack，双击快速安装、自动创建桌面与开始菜单快捷方式，支持后续版本启动器内一键增量更新 | **零外部依赖**（已自包含 .NET 10 + Windows App SDK 2.7，不向系统安装全局运行库，不依赖 WebView2 / VC++） |
-| **`Sakana_Launcher_26.1.1_win-x64.zip`** | **绿色免安装便携版**：解压后直接双击运行，所有运行时文件收纳在 `current/` 子目录中，删除即彻底清理 | **零外部依赖**（同上，同样支持便携版原地检测/更新） |
+| **`Sakana_Launcher_26.1.1_win-x64.zip`** | **绿色免安装便携版**：解压后直接运行，运行时文件位于 `current/`。启动器数据默认存放在 `%LOCALAPPDATA%\Sakana` | **零外部依赖**（同上，同样支持便携版原地检测/更新） |
+| **`Sakana_Launcher_26.1.1_arm64_Setup.exe`** / **`Sakana_Launcher_26.1.1_win-arm64.zip`** | Windows 11 ARM64 的安装版和便携版 | 已自包含运行时，真机验收覆盖 x64 |
 
-> 若需校验文件完整性，可核对同页附带的 `SHA256SUMS-win-x64.txt` 与 GitHub Release Attestation（`.sigstore.json`）。
+> 若需校验文件完整性，可核对对应架构的 `SHA256SUMS` 文件和 GitHub 构建来源证明。
 > *提示：首次运行未商业签名的 `.exe` 时，Windows SmartScreen 可能会提示“未知发布者”，核对校验值后点击“更多信息 → 仍要运行”即可。*
 
 ---
@@ -42,6 +43,9 @@
 - 世界 NBT 信息读取、原子化 ZIP 备份与安全还原、`servers.dat` 导入及 Quick Play 直达。
 - 实时日志同时无损解码 UTF-8 与 Windows GBK 输出，内置 Log4j2 XML 解析与崩溃自动诊断。
 - **即时无重启多语言切换**：支持 **跟随系统语言** 及 **简体中文（中国大陆）**、**繁體中文（中國台灣）**、**English**、**日本語**、**한국어**、**Українська**。
+- 游戏日志计数、退出状态和应用内通知随界面语言显示。实例名和游戏输出保留原文。
+- 左侧导航展开和收起时，导航图标与账户头像位置对齐。
+- 首次启动默认跟随 Windows 的深浅色设置，也可在「外观与行为」手动选择。
 - **内置开源多语言字体（SIL OFL 1.1）**：默认跟随 Windows 11 系统字体，可选切换 Google Noto Sans/Serif CJK、Inter、IBM Plex Sans。
 
 ---
@@ -64,4 +68,5 @@
 - **Advanced Mod Management**: Virtualized mod list, duplicate `ModId` conflict detection, filter/sort, inspector, SHA-512 tracking, missing dependency auto-install, selective batch updates, and modlist export.
 - **3D Skin, Cape & Elytra Studio**: Sharp nearest-neighbor 360° preview, local wardrobe, and official Mojang upload.
 - **Multilingual & Open-Source Fonts**: Follow System + 6 languages (`简体中文（中国大陆）`, `繁體中文（中國台灣）`, `English`, `日本語`, `한국어`, `Українська`) and selectable SIL OFL 1.1 Google Noto CJK / Inter / IBM Plex Sans fonts.
+- **Release checks**: The x64 portable package was tested with Microsoft sign-in and a Forge install and launch. ARM64 installer and portable builds are also available.
 - **License**: `GPL-3.0-or-later`. Requires a legitimate Microsoft account owning Minecraft: Java Edition.

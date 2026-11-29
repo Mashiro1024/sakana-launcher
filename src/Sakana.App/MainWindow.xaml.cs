@@ -905,7 +905,7 @@ public sealed partial class MainWindow : Window
     private static ElementTheme ToElementTheme(ThemePreference theme) => theme switch
     {
         ThemePreference.Light => ElementTheme.Light,
-        ThemePreference.System => ElementTheme.Default,
-        _ => ElementTheme.Dark
+        ThemePreference.Dark => ElementTheme.Dark,
+        _ => ElementTheme.Default
     };
 }

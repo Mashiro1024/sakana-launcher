@@ -76,7 +76,7 @@ public sealed partial class LogsPage : Page
         catch (Exception exception)
         {
             await App.CurrentApp.Logger.ErrorAsync("logs.load_failed", "Could not load instance game logs.", exception);
-            LogStatusText.Text = $"无法加载日志：{exception.Message}";
+            LogStatusText.Text = AppLanguageService.Format("无法加载日志：{0}", exception.Message);
         }
         finally
         {
@@ -120,13 +120,13 @@ public sealed partial class LogsPage : Page
             _formattedLines = [];
             ApplyFiltersAndRender();
             UpdateCrashDiagnosis();
-            LogStatusText.Text = "实例库中还没有实例。";
+            LogStatusText.Text = AppLanguageService.T("实例库中还没有实例。");
             ClearLogButtonState();
             return;
         }
 
         var generation = Interlocked.Increment(ref _loadGeneration);
-        LogStatusText.Text = "正在读取日志…";
+        LogStatusText.Text = AppLanguageService.T("正在读取日志…");
         try
         {
             var entries = await _launcherService.ReadInstanceGameOutputLogAsync(profile.Id, MaxVisibleLines);
@@ -154,7 +154,7 @@ public sealed partial class LogsPage : Page
         catch (Exception exception)
         {
             await App.CurrentApp.Logger.ErrorAsync("logs.read_failed", "Could not read the selected instance console log.", exception);
-            LogStatusText.Text = $"读取日志失败：{exception.Message}";
+            LogStatusText.Text = AppLanguageService.Format("读取日志失败：{0}", exception.Message);
         }
     }
 
@@ -340,9 +340,9 @@ public sealed partial class LogsPage : Page
         if (EmptyLogText is not null)
         {
             EmptyLogText.Visibility = VisibleLogLines.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-            EmptyLogText.Text = _loadedEntries.Count == 0
+            AppLanguageService.SetText(EmptyLogText, _loadedEntries.Count == 0
                 ? "这个实例还没有保存过游戏日志。启动 Minecraft 后，格式化后的控制台输出会显示在这里。"
-                : "当前筛选条件下没有匹配的日志行。";
+                : "当前筛选条件下没有匹配的日志行。");
         }
     }
 
@@ -372,24 +372,8 @@ public sealed partial class LogsPage : Page
         var active = _launcherService.GetActiveGameProcesses().Any(item => item.InstanceId == profile.Id);
         var warnCount = _formattedLines.Count(line => line.Level == MinecraftLogLevel.Warn);
         var errorCount = _formattedLines.Count(line => line.Level == MinecraftLogLevel.Error);
-        var statusParts = new List<string>
-        {
-            profile.Name,
-            $"{_formattedLines.Count:N0} 条日志"
-        };
-
-        if (warnCount > 0) statusParts.Add($"{warnCount} 警告");
-        if (errorCount > 0) statusParts.Add($"{errorCount} 错误");
-        if (active)
-        {
-            statusParts.Add("正在运行");
-        }
-        else if (_lastExitCode is int exitCode)
-        {
-            statusParts.Add(exitCode == 0 ? "上次正常退出" : $"上次退出代码 {exitCode}");
-        }
-
-        LogStatusText.Text = string.Join(" · ", statusParts);
+        LogStatusText.Text = MinecraftLogFormatter.FormatStatus(
+            profile.Name, _formattedLines.Count, warnCount, errorCount, active, _lastExitCode, AppLanguageService.CurrentLanguageId);
     }
 
     private void CopyLog_Click(object sender, RoutedEventArgs e)
@@ -403,7 +387,7 @@ public sealed partial class LogsPage : Page
         var rawText = string.Join(Environment.NewLine, VisibleLogLines.Select(line => line.Text));
         package.SetText(SensitiveDataRedactor.Redact(rawText));
         Clipboard.SetContent(package);
-        LogStatusText.Text = $"已复制 {VisibleLogLines.Count:N0} 条脱敏日志到剪贴板。";
+        LogStatusText.Text = AppLanguageService.Format("已复制 {0:N0} 条脱敏日志到剪贴板。", VisibleLogLines.Count);
     }
 
     private async void ClearLog_Click(object sender, RoutedEventArgs e)
@@ -415,7 +399,7 @@ public sealed partial class LogsPage : Page
 
         if (_launcherService.GetActiveGameProcesses().Any(item => item.InstanceId == profile.Id))
         {
-            LogStatusText.Text = "请先停止游戏，再清空日志。";
+            LogStatusText.Text = AppLanguageService.T("请先停止游戏，再清空日志。");
             return;
         }
 
@@ -424,7 +408,7 @@ public sealed partial class LogsPage : Page
             var dialog = new ContentDialog
             {
                 Title = "清空游戏日志？",
-                Content = $"将删除“{profile.Name}”保存的 Sakana 控制台日志。此操作无法撤销。",
+                Content = AppLanguageService.Format("将删除“{0}”保存的 Sakana 控制台日志。此操作无法撤销。", profile.Name),
                 PrimaryButtonText = "清空日志",
                 CloseButtonText = "取消",
                 DefaultButton = ContentDialogButton.Close
@@ -440,11 +424,11 @@ public sealed partial class LogsPage : Page
             _lastExitCode = null;
             ApplyFiltersAndRender();
             UpdateCrashDiagnosis();
-            LogStatusText.Text = "已清空此实例的日志。";
+            LogStatusText.Text = AppLanguageService.T("已清空此实例的日志。");
         }
         catch (Exception exception)
         {
-            LogStatusText.Text = $"清空失败：{exception.Message}";
+            LogStatusText.Text = AppLanguageService.Format("清空失败：{0}", exception.Message);
         }
     }
 
