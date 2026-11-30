@@ -272,6 +272,177 @@ internal static class CoreLauncherTests
 
             await launcher.InitializeAsync();
 
+            await runner.CheckAsync("Automatic memory is the unsaved default, adapts to mod count and available RAM, and respects manual preference", async () =>
+            {
+                TestRunner.Assert((await store.GetSettingsAsync()).GlobalLaunchSettings.UseAutomaticMemory, "Fresh settings did not enable automatic memory");
+                var calculate = typeof(MinecraftLaunchPlanner).GetMethod("CalculateAutomaticMemoryLimitMb", BindingFlags.NonPublic | BindingFlags.Static)!;
+                int Heap(long availableMb, bool modded, int mods, bool is32Bit = false) => (int)calculate.Invoke(null, [availableMb, modded, mods, is32Bit])!;
+                TestRunner.Assert(Heap(24 * 1024, false, 0) == 4096 && Heap(24 * 1024, true, 10) == 6144,
+                    "Vanilla and light packs did not get their target heaps");
+                TestRunner.Assert(Heap(16 * 1024, true, 200) == 10240 && Heap(8 * 1024, true, 200) == 6144,
+                    "Medium packs did not scale down with available memory");
+                TestRunner.Assert(Heap(24 * 1024, true, 350) == 12288 && Heap(32 * 1024, true, 530) == 16384,
+                    "Large packs did not receive their intended heap tiers");
+                TestRunner.Assert(Heap(24 * 1024, true, 530, is32Bit: true) == 1024 && Heap(1536, true, 200) == 1024,
+                    "Low available memory or a 32-bit JVM exceeded the intended fallback heap");
+                await launcher.SaveGlobalLaunchSettingsAsync(GlobalLaunchSettings.Default with { UseAutomaticMemory = false, MaxMemoryMb = 8192 });
+                var persisted = (await new SqliteLauncherStore().GetSettingsAsync()).GlobalLaunchSettings;
+                TestRunner.Assert(!persisted.UseAutomaticMemory && persisted.MaxMemoryMb == 8192, "A saved manual memory setting was changed");
+                await launcher.SaveGlobalLaunchSettingsAsync(GlobalLaunchSettings.Default);
+            });
+
+            if (OperatingSystem.IsWindows())
+            {
+                await runner.CheckAsync("Closing the Windows loader installer job stops its child process", async () =>
+                {
+                    var jobType = typeof(MinecraftInstaller).Assembly.GetType("Sakana.Minecraft.WindowsInstallerJob", throwOnError: true)!;
+                    using var job = (Microsoft.Win32.SafeHandles.SafeFileHandle)jobType.GetMethod("Create")!.Invoke(null, null)!;
+                    using var child = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("powershell.exe")
+                    {
+                        UseShellExecute = false, CreateNoWindow = true,
+                        ArgumentList = { "-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Seconds 60" }
+                    }) ?? throw new InvalidOperationException("Could not start the test child process");
+                    try
+                    {
+                        TestRunner.Assert(jobType.GetMethod("AssignProcessToJobObject")!.Invoke(null, [job, child.SafeHandle]) is true,
+                            "Could not attach the installer test process to its job");
+                        job.Dispose();
+                        await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+                    }
+                    finally
+                    {
+                        if (!child.HasExited) child.Kill(entireProcessTree: true);
+                    }
+                });
+            }
+
+            LauncherService OpenLauncher(SqliteLauncherStore database, IMinecraftInstaller testInstaller) => new(
+                database, metadata, fabric, quilt, forge, mrPack, cfPack, mrCatalog,
+                localMods, localPacks, localWorlds, localServers, serverStatus, java,
+                testInstaller, planner, new MinecraftProcessRunner(), logger, concurrency, networkOptions);
+
+            await runner.CheckAsync("An interrupted 84-file Modrinth install resumes after reopening without downloading completed files", async () =>
+            {
+                const int fileCount = 84;
+                const int completedBeforeInterruption = 42;
+                byte[] payload = [21, 48, 72, 15];
+                using var cut = new CancellationTokenSource();
+                var transport = new InstallResumeTransport(payload, cut, completedBeforeInterruption);
+                using var http = new HttpClient(transport);
+                var packService = new ModrinthModpackService(http, new DownloadConcurrencyOptions { MaxConcurrentDownloads = 1 });
+                var testInstaller = new TestInstallation(async (profile, token, _) =>
+                {
+                    await packService.InstallAsync(profile, store.DataDirectory, cancellationToken: token);
+                    return [];
+                });
+                var profile = new InstanceProfile(Guid.NewGuid(), "Resume 84 mods", "1.21.4", InstanceProfileState.ProfileOnly,
+                    DateTimeOffset.UtcNow, ModrinthPackPath: "imports/resume.mrpack");
+                TestRunner.Assert(await store.TryCreateProfileAsync(profile), "Fixture profile already exists");
+                var sha1 = Convert.ToHexString(SHA1.HashData(payload)).ToLowerInvariant();
+                var sha512 = Convert.ToHexString(SHA512.HashData(payload)).ToLowerInvariant();
+                var manifest = new
+                {
+                    formatVersion = 1, game = "minecraft", name = "Resume pack", versionId = "1",
+                    dependencies = new Dictionary<string, string> { ["minecraft"] = profile.VersionId },
+                    files = Enumerable.Range(1, fileCount).Select(index => new
+                    {
+                        path = $"mods/mod-{index}.jar", hashes = new { sha1, sha512 }, fileSize = payload.Length,
+                        downloads = new[] { $"https://cdn.modrinth.com/data/fixture/versions/v1/mod-{index}.jar" }
+                    })
+                };
+                var importsDirectory = Path.Combine(store.DataDirectory, "imports");
+                Directory.CreateDirectory(importsDirectory);
+                TestRunner.CreateZip(Path.Combine(importsDirectory, "resume.mrpack"), new()
+                {
+                    ["modrinth.index.json"] = System.Text.Json.JsonSerializer.Serialize(manifest)
+                });
+
+                var interrupted = OpenLauncher(store, testInstaller);
+                try
+                {
+                    await interrupted.InstallProfileAsync(profile.Id, cut.Token);
+                    throw new InvalidOperationException("Expected the first installation to be interrupted");
+                }
+                catch (OperationCanceledException) when (cut.IsCancellationRequested) { }
+
+                var modsDir = Path.Combine(store.DataDirectory, "instances", profile.Name, "game", "mods");
+                var completed = Directory.EnumerateFiles(modsDir, "*.jar").Select(Path.GetFileName).ToHashSet();
+                TestRunner.Assert(completed.Count == completedBeforeInterruption, $"Expected {completedBeforeInterruption} verified files, got {completed.Count}");
+                transport.Resume();
+                var reopened = OpenLauncher(new SqliteLauncherStore(), testInstaller);
+                await reopened.InitializeAsync();
+                reopened.ClearCompletedDownloadTasks();
+                TestRunner.Assert(reopened.GetDownloadTasks().Single(t => t.ProfileId == profile.Id).State == LauncherDownloadTaskState.Resumable,
+                    "Restart did not restore the resumable task");
+                await reopened.InstallProfileAsync(profile.Id);
+                TestRunner.Assert(transport.Requests.Count == fileCount - completedBeforeInterruption && !transport.Requests.Any(completed.Contains),
+                    "Resumed download requested a file that was already verified or skipped a missing file");
+                TestRunner.Assert(Directory.EnumerateFiles(modsDir, "*.jar").Count() == fileCount &&
+                    (await store.GetProfileAsync(profile.Id))?.State == InstanceProfileState.Installed, "Instance did not finish installation");
+                TestRunner.Assert((await store.GetInstallationRecoveryAsync(profile.Id)).Checkpoint is null, "Completed installation retained its checkpoint");
+            });
+
+            await runner.CheckAsync("Interrupted repair retains its kind, skips installations with an active lease, and honors explicit cancel", async () =>
+            {
+                var profile = await launcher.CreateProfileAsync("Recover repair", "1.21.4", MinecraftLoaderType.Vanilla, null);
+                var checkpoint = new InstanceInstallCheckpoint(Guid.NewGuid(), true, DateTimeOffset.UtcNow);
+                await store.SaveInstallationRecoveryAsync(profile.Id, InstanceProfileState.Installing, null, new(checkpoint, null));
+                var restartedStore = new SqliteLauncherStore();
+                using (InstanceInstallationLease.TryAcquire(store.DataDirectory, profile.Id) ?? throw new InvalidOperationException("Cannot acquire test lease"))
+                {
+                    await restartedStore.RecoverInterruptedInstallationsAsync();
+                    TestRunner.Assert((await store.GetProfileAsync(profile.Id))?.State == InstanceProfileState.Installing,
+                        "A concurrent launcher recovered an installation that was still running");
+                }
+
+                var started = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                var restarted = OpenLauncher(restartedStore, new TestInstallation(async (_, token, forceRevalidation) =>
+                {
+                    started.SetResult(forceRevalidation);
+                    await Task.Delay(Timeout.InfiniteTimeSpan, token);
+                    return [];
+                }));
+                await restarted.InitializeAsync();
+                var recovery = restarted.GetDownloadTasks().Single(task => task.ProfileId == profile.Id);
+                TestRunner.Assert(recovery is { Kind: LauncherDownloadTaskKind.InstanceRepair, State: LauncherDownloadTaskState.Resumable } &&
+                    (await store.GetProfileAsync(profile.Id))?.State == InstanceProfileState.Installed, "Restart did not restore repair and installed state");
+                var repair = restarted.RepairProfileAsync(profile.Id);
+                TestRunner.Assert(await started.Task.WaitAsync(TimeSpan.FromSeconds(5)), "Continuing a repair dropped forced revalidation");
+                restarted.CancelDownloadTask(restarted.GetDownloadTasks().Single(task => task.ProfileId == profile.Id).TaskId);
+                try { await repair; }
+                catch (OperationCanceledException) { }
+                TestRunner.Assert(restarted.GetDownloadTasks().Single(task => task.ProfileId == profile.Id).State == LauncherDownloadTaskState.Cancelled &&
+                    (await store.GetInstallationRecoveryAsync(profile.Id)).Checkpoint is null, "Explicit cancel left behind a resume checkpoint");
+            });
+
+            await runner.CheckAsync("CurseForge manual files survive restart, record matching imports, and remain cleared after repair", async () =>
+            {
+                CurseForgeManualDownload[] required = [new(394468, 6382651), new(511319, 6091021)];
+                var testInstaller = new TestInstallation((_, _, _) => Task.FromResult<IReadOnlyList<CurseForgeManualDownload>>(required));
+                var profile = await launcher.CreateProfileAsync("Recover CurseForge", "1.20.1", MinecraftLoaderType.Forge, "47.3.22");
+                await OpenLauncher(store, testInstaller).InstallProfileAsync(profile.Id);
+                var restarted = OpenLauncher(new SqliteLauncherStore(), testInstaller);
+                await restarted.InitializeAsync();
+                restarted.ClearCompletedDownloadTasks();
+                TestRunner.Assert(restarted.GetDownloadTasks().Single(t => t.ProfileId == profile.Id).PendingManualDownloadCount == required.Length,
+                    "Restart lost the manual checklist");
+
+                var first = Path.Combine(tempRoot, "resume-first.jar");
+                var last = Path.Combine(tempRoot, "resume-last.jar");
+                TestRunner.CreateZip(first, new() { ["META-INF/mods.toml"] = "first" });
+                TestRunner.CreateZip(last, new() { ["META-INF/mods.toml"] = "last" });
+                await localMods.ImportAsync(profile.Name, [first]); // Simulate exiting after copying, before recording the item.
+                await restarted.ImportCurseForgeManualDownloadAsync(profile.Id, required[0], first);
+                var afterPartial = OpenLauncher(new SqliteLauncherStore(), testInstaller);
+                await afterPartial.InitializeAsync();
+                TestRunner.Assert((await afterPartial.GetPendingCurseForgeDownloadsAsync(profile.Id)).SequenceEqual([required[1]]),
+                    "The checklist failed to resume after importing one file");
+                await afterPartial.ImportCurseForgeManualDownloadAsync(profile.Id, required[1], last);
+                TestRunner.Assert(afterPartial.GetDownloadTasks().Single(t => t.ProfileId == profile.Id).State == LauncherDownloadTaskState.Completed,
+                    "The task should complete after the last JAR is imported");
+                TestRunner.Assert((await afterPartial.RepairProfileAsync(profile.Id)).Count == 0, "Repair asked for already imported JARs again");
+            });
+
             // 6. SQLite v15 + Network Settings + Lifecycle Hooks + MinimizeToTray persistence
             await runner.CheckAsync("SQLite v15 migration, network settings, hooks & MinimizeToTray persistence", async () =>
             {
@@ -1978,6 +2149,36 @@ internal static class CoreLauncherTests
         {
             Environment.SetEnvironmentVariable("LOCALAPPDATA", prevLocalAppData);
             try { Directory.Delete(tempRoot, recursive: true); } catch { }
+        }
+    }
+
+    private sealed class TestInstallation(Func<InstanceProfile, CancellationToken, bool, Task<IReadOnlyList<CurseForgeManualDownload>>> install) : IMinecraftInstaller
+    {
+        public Task<IReadOnlyList<CurseForgeManualDownload>> InstallAsync(InstanceProfile profile, IProgress<InstallationProgress>? progress = null,
+            CancellationToken cancellationToken = default, bool forceRevalidation = false) => install(profile, cancellationToken, forceRevalidation);
+    }
+
+    private sealed class InstallResumeTransport(byte[] payload, CancellationTokenSource cut, int successfulRequests) : HttpMessageHandler
+    {
+        private bool _interruptedPass = true;
+        public List<string> Requests { get; } = [];
+
+        public void Resume()
+        {
+            _interruptedPass = false;
+            Requests.Clear();
+        }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Requests.Add(Path.GetFileName(request.RequestUri!.AbsolutePath));
+            if (_interruptedPass && Requests.Count > successfulRequests)
+            {
+                cut.Cancel();
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(payload), RequestMessage = request });
         }
     }
 

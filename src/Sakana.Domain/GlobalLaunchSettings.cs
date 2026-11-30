@@ -1,7 +1,7 @@
 namespace Sakana.Domain;
 
 public sealed record GlobalLaunchSettings(
-    bool UseAutomaticMemory = false,
+    bool UseAutomaticMemory = true,
     int MinMemoryMb = 512,
     int MaxMemoryMb = 4096,
     string? JavaExecutablePath = null,

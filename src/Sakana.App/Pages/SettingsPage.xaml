@@ -271,7 +271,7 @@
                                     </Grid.ColumnDefinitions>
                                     <StackPanel Spacing="2">
                                         <TextBlock Text="内存分配" FontSize="16" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
-                                        <TextBlock Text="自动模式按可用物理内存动态计算堆上限（1–16 GB）；手动模式可自选或点击快捷预设。" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource SakanaMutedBrush}" />
+                                        <TextBlock Text="自动模式按启用的模组数量和启动时的可用内存分配，最多 16 GB。" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource SakanaMutedBrush}" />
                                     </StackPanel>
                                     <Border Grid.Column="1" Padding="10,4" CornerRadius="10" Background="{ThemeResource SakanaSurfaceRaisedBrush}" VerticalAlignment="Center">
                                         <TextBlock x:Name="SystemMemoryBadgeText" Text="本机内存检测中" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource SakanaMutedBrush}" />
@@ -742,7 +742,7 @@
                                 <StackPanel HorizontalAlignment="Center" Spacing="10">
                                     <Image Source="ms-appx:///Assets/AppLogo.png" Width="76" Height="76" HorizontalAlignment="Center" />
                                     <TextBlock Text="Sakana Launcher" FontSize="24" FontWeight="SemiBold" HorizontalAlignment="Center" Foreground="{ThemeResource SakanaTextBrush}" />
-                                    <TextBlock x:Name="AppVersionText" Text="Sakana 26.1.2" FontSize="13" HorizontalAlignment="Center" Foreground="{ThemeResource SakanaMutedBrush}" />
+                                    <TextBlock x:Name="AppVersionText" Text="Sakana" FontSize="13" HorizontalAlignment="Center" Foreground="{ThemeResource SakanaMutedBrush}" />
                                     <Button x:Name="CheckForUpdatesButton" Content="检查更新" Click="CheckForUpdates_Click" Style="{ThemeResource AccentButtonStyle}" HorizontalAlignment="Center" Margin="0,4,0,0" />
                                 </StackPanel>
                                 <InfoBar x:Name="UpdateCheckInfoBar" IsOpen="False" Visibility="{x:Bind UpdateCheckInfoBar.IsOpen, Mode=OneWay}" IsClosable="True" Severity="Informational" />

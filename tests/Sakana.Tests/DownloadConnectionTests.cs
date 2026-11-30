@@ -22,6 +22,53 @@ internal static class DownloadConnectionTests
         Directory.CreateDirectory(root);
         try
         {
+            await runner.CheckAsync("Download sources follow live official and mirror requests through fallback and cancellation", async () =>
+            {
+                byte[] payload = [7, 25, 88, 34];
+                var hash = Convert.ToHexString(SHA1.HashData(payload));
+                var options = new DownloadConcurrencyOptions { MaxConcurrentDownloads = 2 };
+                using var transport = new SourceSwitchTransport(payload);
+                using var client = new HttpClient(new SakanaNetworkHandler(new NetworkRuntimeOptions { DownloadSource = DownloadSourcePreference.Auto }, transport));
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                using var stopParallel = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
+                var switching = DownloadAsync(client, options, root, payload.Length, hash, timeout.Token, "source-switch.jar");
+                Task? parallel = null;
+                try
+                {
+                    await transport.OfficialAttempt.WaitAsync(timeout.Token);
+                    TestRunner.Assert(options.GetTelemetrySnapshot() is { ActiveConnections: 1, OfficialConnections: 1, MirrorConnections: 0 },
+                        "The default route should report the official source while connecting.");
+                    transport.FailOfficialAttempt();
+                    await transport.MirrorAttempt.WaitAsync(timeout.Token);
+                    TestRunner.Assert(options.GetTelemetrySnapshot() is { ActiveConnections: 1, OfficialConnections: 0, MirrorConnections: 1 },
+                        "Fallback should replace the official count for the same connection with a mirror count.");
+
+                    parallel = DownloadAsync(client, options, root, payload.Length, hash, stopParallel.Token, "source-parallel.jar");
+                    await transport.ParallelAttempt.WaitAsync(timeout.Token);
+                    TestRunner.Assert(options.GetTelemetrySnapshot() is { ActiveConnections: 2, OfficialConnections: 1, MirrorConnections: 1 },
+                        "Parallel requests should report both active sources together.");
+
+                    stopParallel.Cancel();
+                    try { await parallel; }
+                    catch (OperationCanceledException) when (stopParallel.IsCancellationRequested) { }
+                    TestRunner.Assert(options.GetTelemetrySnapshot() is { ActiveConnections: 1, OfficialConnections: 0, MirrorConnections: 1 },
+                        "Canceling a request should clear only its current source.");
+                }
+                finally
+                {
+                    transport.ReleaseBodies();
+                    await switching;
+                    if (parallel is not null)
+                    {
+                        try { await parallel; }
+                        catch (OperationCanceledException) when (stopParallel.IsCancellationRequested) { }
+                    }
+                }
+
+                TestRunner.Assert(options.GetTelemetrySnapshot() is { ActiveConnections: 0, OfficialConnections: 0, MirrorConnections: 0 },
+                    "Idle telemetry should have no active source after the transfer ends.");
+            });
+
             await runner.CheckAsync("Per-file connection setting controls concurrent ranges and clamps to 1–8", async () =>
             {
                 var options = new DownloadConcurrencyOptions { MaxConcurrentDownloads = 16 };
@@ -124,6 +171,50 @@ internal static class DownloadConnectionTests
 
         return (Task)DownloaderType.GetMethod("DownloadAllAsync")!.Invoke(
             downloader, [Guid.NewGuid(), root, artifacts, null, cancellationToken, false])!;
+    }
+
+    private sealed class SourceSwitchTransport(byte[] body) : HttpMessageHandler
+    {
+        private readonly TaskCompletionSource _officialAttempt = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _failOfficial = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _mirrorAttempt = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _parallelAttempt = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _releaseBodies = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task OfficialAttempt => _officialAttempt.Task;
+        public Task MirrorAttempt => _mirrorAttempt.Task;
+        public Task ParallelAttempt => _parallelAttempt.Task;
+        public void FailOfficialAttempt() => _failOfficial.TrySetResult();
+        public void ReleaseBodies()
+        {
+            FailOfficialAttempt();
+            _releaseBodies.TrySetResult();
+        }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            switch (request.RequestUri)
+            {
+                case { IdnHost: "libraries.minecraft.net", AbsolutePath: "/source-switch.jar" }:
+                    _officialAttempt.TrySetResult();
+                    await _failOfficial.Task.WaitAsync(cancellationToken);
+                    return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable) { RequestMessage = request };
+                case { IdnHost: "bmclapi2.bangbang93.com", AbsolutePath: "/maven/source-switch.jar" }:
+                    _mirrorAttempt.TrySetResult();
+                    break;
+                case { IdnHost: "libraries.minecraft.net", AbsolutePath: "/source-parallel.jar" }:
+                    _parallelAttempt.TrySetResult();
+                    break;
+                default:
+                    throw new InvalidOperationException($"Unexpected test request {request.RequestUri}");
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                RequestMessage = request,
+                Content = new StreamContent(new HeldBodyStream(body, 0, body.Length, _releaseBodies.Task, static () => { }))
+            };
+        }
     }
 
     private sealed class HeldResponseTransport(byte[] body) : HttpMessageHandler

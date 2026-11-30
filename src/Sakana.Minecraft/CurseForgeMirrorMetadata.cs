@@ -1,3 +1,4 @@
+using System.Net;
 using System.Text.Json;
 
 namespace Sakana.Minecraft;
@@ -5,7 +6,7 @@ namespace Sakana.Minecraft;
 internal static class CurseForgeMirrorMetadata
 {
     internal static async Task<JsonElement?> TryGetAsync(
-        HttpClient http, long projectId, long? fileId, CancellationToken cancellationToken)
+        HttpClient http, long projectId, long? fileId, CancellationToken cancellationToken, bool reportNetworkFailures = false)
     {
         var path = FormattableString.Invariant($"/curseforge/v1/mods/{projectId}");
         if (fileId is long id)
@@ -24,6 +25,12 @@ internal static class CurseForgeMirrorMetadata
             using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
             if (!response.IsSuccessStatusCode)
             {
+                if (reportNetworkFailures && (response.StatusCode is HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests ||
+                    (int)response.StatusCode >= 500))
+                {
+                    response.EnsureSuccessStatusCode();
+                }
+
                 return null;
             }
 
@@ -40,6 +47,11 @@ internal static class CurseForgeMirrorMetadata
         catch (Exception exception) when (!cancellationToken.IsCancellationRequested &&
             exception is HttpRequestException or IOException or JsonException or OperationCanceledException)
         {
+            if (reportNetworkFailures && exception is not JsonException)
+            {
+                throw new HttpRequestException("暂时无法从 MCIM 查询 CurseForge 文件。", exception);
+            }
+
             return null;
         }
     }

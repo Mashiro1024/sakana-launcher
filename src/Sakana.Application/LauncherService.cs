@@ -64,6 +64,7 @@ public sealed partial class LauncherService(
         await store.RecoverInterruptedInstallationsAsync(cancellationToken);
         await MigrateAndLoadProxyCredentialsAsync(cancellationToken);
         var profiles = await store.ListProfilesAsync(cancellationToken);
+        var recoveries = await store.ListInstallationRecoveryAsync(cancellationToken);
         var duplicateDirectoryNames = profiles
             .GroupBy(profile => profile.Name, StringComparer.OrdinalIgnoreCase)
             .FirstOrDefault(group => group.Count() > 1);
@@ -87,6 +88,10 @@ public sealed partial class LauncherService(
 
             _instanceDirectoryNames[profile.Id] = directoryName;
             WriteInstanceMetadataSidecar(profile, directoryName);
+            if (recoveries.TryGetValue(profile.Id, out var recovery))
+            {
+                RestoreDownloadTask(profile, recovery);
+            }
         }
 
         SchedulePendingInstanceCleanup();
@@ -506,6 +511,8 @@ public sealed partial class LauncherService(
 
         try
         {
+            using var installationLease = InstanceInstallationLease.TryAcquire(store.DataDirectory, profileId)
+                ?? throw new InvalidOperationException("请等待当前实例操作结束后再重命名。");
             var profile = await store.GetProfileAsync(profileId, cancellationToken)
                 ?? throw new KeyNotFoundException("The selected instance profile no longer exists.");
             await EnsureUniqueProfileNameAsync(normalizedName, profileId, cancellationToken);
@@ -744,6 +751,8 @@ public sealed partial class LauncherService(
         var instanceDirectory = string.Empty;
         try
         {
+            using var installationLease = InstanceInstallationLease.TryAcquire(store.DataDirectory, profileId)
+                ?? throw new InvalidOperationException("Cancel the installation or stop Minecraft, then wait for the instance operation to finish before deleting it.");
             var profile = await store.GetProfileAsync(profileId, cancellationToken)
                 ?? throw new KeyNotFoundException("The selected instance profile no longer exists.");
             instanceDirectory = Path.GetFullPath(Path.Combine(
@@ -798,6 +807,7 @@ public sealed partial class LauncherService(
             try
             {
                 await store.DeleteProfileAsync(profileId, cancellationToken);
+                _downloadTaskRegistry.RemoveRecoveryTasksForProfile(profileId);
             }
             catch
             {
@@ -1392,7 +1402,9 @@ public sealed partial class LauncherService(
             EnsureNotReparsePoint(importsDirectory);
             Directory.CreateDirectory(importsDirectory);
             await CopyFileAtomicallyAsync(sourcePath, storedPath, cancellationToken);
-            return await modrinthModpackService.ApplyUpdateAsync(
+            using var installationLease = InstanceInstallationLease.TryAcquire(store.DataDirectory, profileId)
+                ?? throw new InvalidOperationException("Stop Minecraft and finish other instance changes before updating this pack.");
+            var result = await modrinthModpackService.ApplyUpdateAsync(
                 profile,
                 DataDirectory,
                 storedPath,
@@ -1405,6 +1417,8 @@ public sealed partial class LauncherService(
                     JsonSerializer.Serialize(selectedOptionalFiles),
                     token),
                 cancellationToken);
+            _downloadTaskRegistry.RemoveRecoveryTasksForProfile(profileId);
+            return result;
         }
         catch
         {

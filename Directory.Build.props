@@ -6,12 +6,12 @@
         26.1.2 = 2026, 1st release cycle, patch/bugfix release
         26.2.0 = 2026, 2nd release cycle
         27.1.0 = 2027, 1st release cycle
-    Update here to bump all Sakana assemblies in lockstep (also keep Package.appxmanifest in sync).
+    Update here to bump all Sakana assemblies in lockstep and sync both Windows manifests.
   -->
   <PropertyGroup>
-    <Version>26.1.2</Version>
-    <AssemblyVersion>26.1.2.0</AssemblyVersion>
-    <FileVersion>26.1.2.0</FileVersion>
+    <Version>26.1.3</Version>
+    <AssemblyVersion>26.1.3.0</AssemblyVersion>
+    <FileVersion>26.1.3.0</FileVersion>
     <PackageLicenseExpression>GPL-3.0-or-later</PackageLicenseExpression>
   </PropertyGroup>
 </Project>

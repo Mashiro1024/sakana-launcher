@@ -22,6 +22,10 @@ public interface ILauncherStore
     Task DeleteProfileAsync(Guid profileId, CancellationToken cancellationToken = default);
     Task SetInstanceLaunchSettingsAsync(Guid profileId, InstanceLaunchSettings settings, CancellationToken cancellationToken = default);
     Task SetProfileStateAsync(Guid profileId, InstanceProfileState state, string? error, CancellationToken cancellationToken = default);
+    Task<InstanceInstallationRecovery> GetInstallationRecoveryAsync(Guid profileId, CancellationToken cancellationToken = default);
+    Task<IReadOnlyDictionary<Guid, InstanceInstallationRecovery>> ListInstallationRecoveryAsync(CancellationToken cancellationToken = default);
+    Task SaveInstallationRecoveryAsync(Guid profileId, InstanceProfileState state, string? error,
+        InstanceInstallationRecovery recovery, CancellationToken cancellationToken = default);
     Task AddLaunchHistoryAsync(MinecraftLaunchHistoryEntry entry, CancellationToken cancellationToken = default);
     Task CompleteLaunchHistoryAsync(Guid launchId, DateTimeOffset endedAtUtc, int? exitCode, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<MinecraftLaunchHistoryEntry>> ListLaunchHistoryAsync(int limit = 20, CancellationToken cancellationToken = default);

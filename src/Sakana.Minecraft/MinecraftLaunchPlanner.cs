@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Runtime.InteropServices;
+using System.Reflection.PortableExecutable;
 using Sakana.Application;
 using Sakana.Domain;
 
@@ -247,7 +248,9 @@ public sealed class MinecraftLaunchPlanner : IMinecraftLaunchPlanner
             throw new InvalidDataException("The instance memory settings are invalid. Set a minimum and maximum between 256 MB and 65536 MB, with minimum not greater than maximum.");
         }
 
-        var maxMemoryMb = profile.UseAutomaticMemory ? GetAutomaticMemoryLimitMb() : profile.MaxMemoryMb;
+        var maxMemoryMb = profile.UseAutomaticMemory
+            ? GetAutomaticMemoryLimitMb(profile.LoaderType, gameDirectory, javaPath)
+            : profile.MaxMemoryMb;
         var minMemoryMb = profile.UseAutomaticMemory ? Math.Min(512, maxMemoryMb) : profile.MinMemoryMb;
         if (!string.IsNullOrWhiteSpace(profile.CustomJavaArguments))
         {
@@ -953,14 +956,66 @@ public sealed class MinecraftLaunchPlanner : IMinecraftLaunchPlanner
         return result;
     }
 
-    private static int GetAutomaticMemoryLimitMb()
+    private static int GetAutomaticMemoryLimitMb(MinecraftLoaderType loaderType, string gameDirectory, string javaPath)
     {
         var availableBytes = TryGetWindowsAvailablePhysicalMemoryBytes(out var windowsAvailableBytes)
             ? checked((long)windowsAvailableBytes)
             : GC.GetGCMemoryInfo().TotalAvailableMemoryBytes;
-        var availableMb = availableBytes / (1024L * 1024L);
-        var halfAvailable = availableMb / 2;
-        return (int)Math.Clamp(halfAvailable, 1024, 16384);
+        var isModded = loaderType != MinecraftLoaderType.Vanilla;
+        var enabledMods = 0;
+        var modsDirectory = Path.Combine(gameDirectory, "mods");
+        if (isModded && Directory.Exists(modsDirectory))
+        {
+            try
+            {
+                enabledMods = Directory.EnumerateFiles(modsDirectory, "*", SearchOption.TopDirectoryOnly)
+                    .Where(path => path.EndsWith(".jar", StringComparison.OrdinalIgnoreCase)).Take(500).Count();
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                // Use the loader baseline if files cannot be listed.
+            }
+        }
+
+        return CalculateAutomaticMemoryLimitMb(availableBytes / (1024L * 1024L), isModded, enabledMods, Is32BitJava(javaPath));
+    }
+
+    internal static int CalculateAutomaticMemoryLimitMb(long availableMb, bool isModded, int enabledMods, bool is32BitJava)
+    {
+        const int gib = 1024;
+        if (is32BitJava) return gib;
+
+        var targetMb = (isModded ? enabledMods switch
+        {
+            >= 500 => 16,
+            >= 300 => 12,
+            >= 150 => 10,
+            >= 64 => 8,
+            _ => 6
+        } : 4) * gib;
+
+        if (availableMb <= 0) availableMb = 4 * gib;
+        // Leave room for the OS, the graphics driver, and Java allocations outside the heap.
+        var reserveMb = Math.Min(availableMb / 2, Math.Clamp(availableMb / 4, gib, 4 * gib));
+        var usableMb = (availableMb - reserveMb) / 256 * 256;
+        return (int)Math.Clamp(usableMb, gib, targetMb);
+    }
+
+    private static bool Is32BitJava(string executable)
+    {
+        if (!Environment.Is64BitOperatingSystem) return true;
+        if (!OperatingSystem.IsWindows()) return false;
+
+        try
+        {
+            using var stream = File.OpenRead(executable);
+            using var reader = new PEReader(stream);
+            return reader.PEHeaders.PEHeader?.Magic == PEMagic.PE32;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or BadImageFormatException)
+        {
+            return false;
+        }
     }
 
     private static bool TryGetWindowsAvailablePhysicalMemoryBytes(out ulong availableBytes)

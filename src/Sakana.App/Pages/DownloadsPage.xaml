@@ -136,11 +136,17 @@
 
                                         <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                                             <Button
-                                                Content="重试"
+                                                Content="{x:Bind RetryLabel, Mode=OneWay}"
                                                 Tag="{x:Bind}"
                                                 Click="RetryTask_Click"
                                                 Style="{ThemeResource AccentButtonStyle}"
                                                 Visibility="{x:Bind RetryVisibility, Mode=OneWay}" />
+                                            <Button
+                                                Content="{x:Bind ManualDownloadsLabel}"
+                                                Tag="{x:Bind}"
+                                                Click="ManualDownloads_Click"
+                                                Style="{ThemeResource AccentButtonStyle}"
+                                                Visibility="{x:Bind ManualDownloadsVisibility, Mode=OneWay}" />
                                             <Button
                                                 Content="取消"
                                                 Tag="{x:Bind TaskId}"

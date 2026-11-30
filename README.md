@@ -60,7 +60,7 @@ dotnet run
 .\scripts\package-release.ps1 -Runtime win-x64
 ```
 
-Outputs `Sakana_Launcher_26.1.2_x64_Setup.exe`, `Sakana_Launcher_26.1.2_win-x64.zip`, Velopack update feed (`releases.win.json` / `.nupkg`), and `SHA256SUMS-win-x64.txt` under `artifacts\releases\win-x64\`.
+Outputs `Sakana_Launcher_<version>_x64_Setup.exe`, `Sakana_Launcher_<version>_win-x64.zip`, the Velopack update feed (`releases.win.json` / `.nupkg`), and `SHA256SUMS-win-x64.txt` under `artifacts\releases\win-x64\`.
 
 Sakana stores launcher data under `%LOCALAPPDATA%\Sakana`.
 

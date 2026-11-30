@@ -1,3 +1,4 @@
+using System.Net;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Sakana.Domain;
@@ -77,14 +78,14 @@ public sealed partial class CurseForgeModpackService
     private static async Task<MirroredMod?> ResolveMirroredModAsync(
         HttpClient httpClient, CurseForgeManualDownload requested, CancellationToken cancellationToken)
     {
-        if (await CurseForgeMirrorMetadata.TryGetAsync(httpClient, requested.ProjectId, fileId: null, cancellationToken) is not { } project ||
+        if (await CurseForgeMirrorMetadata.TryGetAsync(httpClient, requested.ProjectId, fileId: null, cancellationToken, reportNetworkFailures: true) is not { } project ||
             !SakanaNetworkHandler.HasFreshMcimTimestamp(project) ||
             !CurseForgeMirrorMetadata.ReadTrue(project, "allowModDistribution"))
         {
             return null;
         }
 
-        if (await CurseForgeMirrorMetadata.TryGetAsync(httpClient, requested.ProjectId, requested.FileId, cancellationToken) is not { } file ||
+        if (await CurseForgeMirrorMetadata.TryGetAsync(httpClient, requested.ProjectId, requested.FileId, cancellationToken, reportNetworkFailures: true) is not { } file ||
             CurseForgeMirrorMetadata.ReadInteger(file, "modId") != requested.ProjectId ||
             !CurseForgeMirrorMetadata.ReadTrue(file, "isAvailable") ||
             CurseForgeMirrorMetadata.ReadInteger(file, "fileLength") is not long size ||
@@ -164,8 +165,8 @@ public sealed partial class CurseForgeModpackService
                 return await MatchesExistingAsync(destination, mod, cancellationToken);
             }
         }
-        catch (Exception exception) when (!cancellationToken.IsCancellationRequested &&
-            exception is HttpRequestException or IOException or InvalidDataException or UnauthorizedAccessException)
+        catch (IOException exception) when (exception.InnerException is HttpRequestException
+            { StatusCode: HttpStatusCode.Forbidden or HttpStatusCode.NotFound or HttpStatusCode.Gone })
         {
             return false;
         }

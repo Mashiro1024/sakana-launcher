@@ -100,7 +100,7 @@ public sealed partial class SakanaNetworkHandler(NetworkRuntimeOptions options, 
     private static readonly Uri McimProbeUri = new($"https://{McimHost}/modrinth/v2/project/sodium");
 
     public static string UserAgentVersion =>
-        typeof(SakanaNetworkHandler).Assembly.GetName().Version?.ToString(3) ?? "26.1.2";
+        typeof(SakanaNetworkHandler).Assembly.GetName().Version?.ToString(3) ?? "26.1.3";
 
     public static void ApplyStandardUserAgent(HttpClient client) => ApplyStandardUserAgent(client.DefaultRequestHeaders);
 
@@ -211,6 +211,7 @@ public sealed partial class SakanaNetworkHandler(NetworkRuntimeOptions options, 
     internal static readonly HttpRequestOptionsKey<bool> MirrorOnlyOptionKey = new("Sakana.MirrorOnly");
     internal static readonly HttpRequestOptionsKey<bool> TrackMirrorTransferOptionKey = new("Sakana.TrackMirrorTransfer");
     internal static readonly HttpRequestOptionsKey<Action<bool?>> FinishMirrorTransferOptionKey = new("Sakana.FinishMirrorTransfer");
+    internal static readonly HttpRequestOptionsKey<DownloadTelemetryTracker.ConnectionScope> DownloadConnectionOptionKey = new("Sakana.DownloadConnection");
     private static readonly HttpRequestOptionsKey<ValidatedRedirect> ValidatedRedirectOptionKey = new("Sakana.ValidatedRedirect");
 
     private sealed record ValidatedRedirect(string Host, int Port, IPAddress[] Addresses);
@@ -518,10 +519,28 @@ public sealed partial class SakanaNetworkHandler(NetworkRuntimeOptions options, 
     private async Task<HttpResponseMessage> SendWithRedirectsAsync(HttpRequestMessage original, CancellationToken cancellationToken)
     {
         var request = original;
+        original.Options.TryGetValue(DownloadConnectionOptionKey, out var connection);
+        var source = DownloadConnectionSource.Official;
         try
         {
             for (var redirects = 0; ; redirects++)
             {
+                if (connection is not null && request.RequestUri is { } uri)
+                {
+                    var host = uri.IdnHost;
+                    if (host is BmclApiHost or McimHost or CernetMirrorHost || host.EndsWith("." + CernetMirrorHost, StringComparison.OrdinalIgnoreCase))
+                    {
+                        source = DownloadConnectionSource.Mirror;
+                    }
+                    else if (IsOfficialDownloadHost(host) || host is "edge.forgecdn.net" or "mediafilez.forgecdn.net" or "cdn.modrinth.com")
+                    {
+                        source = DownloadConnectionSource.Official;
+                    }
+
+                    // CDN hops inherit the selected source unless they return to a known upstream host.
+                    connection.SetSource(source);
+                }
+
                 var response = await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
                 if (request.Method != HttpMethod.Get && request.Method != HttpMethod.Head ||
                     (int)response.StatusCode is not (301 or 302 or 303 or 307 or 308) ||

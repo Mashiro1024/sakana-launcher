@@ -18,19 +18,21 @@ public sealed partial class LauncherService
         bool requireInstalled,
         CancellationToken cancellationToken)
     {
-        using var installCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        if (!TryReserveStorageActivity(() => _activeInstalls.TryAdd(profileId, installCancellation)))
+        using var userCancellation = new CancellationTokenSource();
+        using var installCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, userCancellation.Token);
+        if (!TryReserveStorageActivity(() => _activeInstalls.TryAdd(profileId, userCancellation)))
         {
             throw new InvalidOperationException("This instance is already being installed or repaired.");
         }
 
-        var stateChangedToInstalling = false;
         var downloadTaskId = Guid.NewGuid();
         var downloadStartedAt = DateTimeOffset.UtcNow;
         var taskKind = requireInstalled ? LauncherDownloadTaskKind.InstanceRepair : LauncherDownloadTaskKind.InstanceInstall;
-        var taskTitle = "实例安装";
-        var taskSubtitle = string.Empty;
-        var downloadTaskCreated = false;
+        var checkpoint = new InstanceInstallCheckpoint(downloadTaskId, requireInstalled, downloadStartedAt);
+        InstanceInstallationRecovery? recovery = null;
+        LauncherDownloadTask? runningTask = null;
+        var taskFinished = 0;
+        FileStream? installationLease = null;
         try
         {
             if (_deletingProfiles.ContainsKey(profileId))
@@ -44,6 +46,8 @@ public sealed partial class LauncherService
                 throw new InvalidOperationException("Stop the running Minecraft game before installing or repairing this instance.");
             }
 
+            installationLease = InstanceInstallationLease.TryAcquire(store.DataDirectory, profileId)
+                ?? throw new InvalidOperationException("This instance is already being installed or repaired.");
             var profile = await store.GetProfileAsync(profileId, installCancellation.Token)
                 ?? throw new KeyNotFoundException("The selected instance profile no longer exists.");
 
@@ -54,7 +58,7 @@ public sealed partial class LauncherService
 
             if (!requireInstalled && profile.State == InstanceProfileState.Installed)
             {
-                return Array.Empty<CurseForgeManualDownload>();
+                return await GetPendingCurseForgeDownloadsAsync(profileId, installCancellation.Token);
             }
 
             if (_contentReservations.ContainsKey(profileId) || _launchReservations.ContainsKey(profileId) ||
@@ -63,29 +67,34 @@ public sealed partial class LauncherService
                 throw new InvalidOperationException("Stop the running Minecraft game before installing or repairing this instance.");
             }
 
-            taskTitle = requireInstalled ? $"校验 / 修复 · {profile.Name}" : profile.Name;
-            taskSubtitle = profile.LoaderType == MinecraftLoaderType.Vanilla
-                ? $"Minecraft {profile.VersionId}"
-                : $"Minecraft {profile.VersionId} · {profile.LoaderType} {profile.LoaderVersion}";
-            _downloadTaskRegistry.RegisterCancellation(downloadTaskId, installCancellation);
-            downloadTaskCreated = true;
-            _downloadTaskRegistry.RemoveRetryableTasksForProfile(profileId, taskKind);
+            var launchSettings = await store.GetSettingsAsync(installCancellation.Token);
+            var effectiveProfile = profile.UseGlobalLaunchSettings
+                ? InstanceLaunchSettingsValidator.ApplyGlobalSettings(profile, launchSettings.GlobalLaunchSettings)
+                : profile;
+            var previous = await store.GetInstallationRecoveryAsync(profileId, installCancellation.Token);
+            var installing = previous with { Checkpoint = checkpoint };
+            await store.SaveInstallationRecoveryAsync(profileId, InstanceProfileState.Installing, null, installing, installCancellation.Token);
+            recovery = installing;
 
-            UpsertDownloadTask(new LauncherDownloadTask(
+            _downloadTaskRegistry.RegisterCancellation(downloadTaskId, userCancellation);
+            _downloadTaskRegistry.RemoveRetryableTasksForProfile(profileId, taskKind);
+            _downloadTaskRegistry.RemoveRecoveryTasksForProfile(profileId);
+
+            runningTask = new LauncherDownloadTask(
                 downloadTaskId,
                 profileId,
                 taskKind,
-                taskTitle,
-                taskSubtitle,
+                profile.Name,
+                FormatInstallationSubtitle(profile),
                 LauncherDownloadTaskState.Running,
                 0,
                 "正在解析清单…",
                 null,
                 null,
                 downloadStartedAt,
-                CanCancel: true));
+                CanCancel: true);
+            UpsertDownloadTask(runningTask);
 
-            var taskFinished = 0;
             var lastProgressEmitTicks = 0L;
             var lastProgressStage = (InstallationStage)(-1);
             var progress = new SynchronousProgress<InstallationProgress>(update =>
@@ -125,107 +134,93 @@ public sealed partial class LauncherService
                 int? etaSec = isDownloading && liveBps > 512 && update.TotalBytes > update.BytesDownloaded
                     ? (int)Math.Clamp((update.TotalBytes - update.BytesDownloaded) / liveBps, 1, 86400)
                     : null;
-                UpsertDownloadTask(new LauncherDownloadTask(
-                    downloadTaskId,
-                    profileId,
-                    taskKind,
-                    taskTitle,
-                    taskSubtitle,
-                    LauncherDownloadTaskState.Running,
-                    update.PercentComplete,
-                    stageLabel,
-                    update.CurrentFile,
-                    null,
-                    downloadStartedAt,
-                    CanCancel: true,
-                    BytesDownloaded: isDownloading ? update.BytesDownloaded : 0,
-                    TotalBytes: isDownloading ? update.TotalBytes : 0,
-                    BytesPerSecond: liveBps,
-                    EstimatedRemainingSeconds: etaSec));
+                UpsertDownloadTask(runningTask with
+                {
+                    PercentComplete = update.PercentComplete,
+                    StageText = stageLabel,
+                    CurrentFile = update.CurrentFile,
+                    BytesDownloaded = isDownloading ? update.BytesDownloaded : 0,
+                    TotalBytes = isDownloading ? update.TotalBytes : 0,
+                    BytesPerSecond = liveBps,
+                    EstimatedRemainingSeconds = etaSec
+                });
             });
 
-            var launchSettings = await store.GetSettingsAsync(installCancellation.Token);
-            var effectiveProfile = profile.UseGlobalLaunchSettings
-                ? InstanceLaunchSettingsValidator.ApplyGlobalSettings(profile, launchSettings.GlobalLaunchSettings)
-                : profile;
-            await store.SetProfileStateAsync(profileId, InstanceProfileState.Installing, error: null, cancellationToken: installCancellation.Token);
-            stateChangedToInstalling = true;
             var manualDownloads = await installer.InstallAsync(effectiveProfile, progress, installCancellation.Token, forceRevalidation: requireInstalled);
             Interlocked.Exchange(ref taskFinished, 1);
-            await store.SetProfileStateAsync(profileId, InstanceProfileState.Installed, error: null, cancellationToken: installCancellation.Token);
-            UpsertDownloadTask(new LauncherDownloadTask(
-                downloadTaskId,
-                profileId,
-                taskKind,
-                taskTitle,
-                taskSubtitle,
-                LauncherDownloadTaskState.Completed,
-                100,
-                requireInstalled ? "校验与修复完成" : "游戏文件与 Java 已就绪",
-                null,
-                null,
-                downloadStartedAt,
-                DateTimeOffset.UtcNow));
-            return manualDownloads;
+            var imported = previous.ManualDownloads?.Imported ?? [];
+            var importedFiles = imported.Select(item => item.File).ToHashSet();
+            var pending = manualDownloads.Distinct().Where(file => !importedFiles.Contains(file)).ToArray();
+            var checklist = pending.Length > 0 || imported.Count > 0
+                ? new CurseForgeDownloadChecklist(downloadTaskId, requireInstalled, downloadStartedAt, pending, imported)
+                : null;
+            await store.SaveInstallationRecoveryAsync(profileId, InstanceProfileState.Installed, null,
+                new InstanceInstallationRecovery(null, checklist), CancellationToken.None);
+            UpsertDownloadTask(runningTask with
+            {
+                State = pending.Length > 0 ? LauncherDownloadTaskState.AwaitingManualDownloads : LauncherDownloadTaskState.Completed,
+                PercentComplete = 100,
+                StageText = requireInstalled ? "校验与修复完成" : "游戏文件与 Java 已就绪",
+                CompletedAtUtc = DateTimeOffset.UtcNow,
+                CanCancel = false,
+                PendingManualDownloadCount = pending.Length
+            });
+            return pending;
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (userCancellation.IsCancellationRequested)
         {
-            if (stateChangedToInstalling)
+            Interlocked.Exchange(ref taskFinished, 1);
+            if (recovery is not null && runningTask is not null)
             {
                 var restoredState = requireInstalled ? InstanceProfileState.Installed : InstanceProfileState.Cancelled;
-                await store.SetProfileStateAsync(profileId, restoredState, error: null, cancellationToken: CancellationToken.None);
-            }
-
-            if (downloadTaskCreated)
-            {
-                UpsertDownloadTask(new LauncherDownloadTask(
-                    downloadTaskId,
-                    profileId,
-                    taskKind,
-                    taskTitle,
-                    taskSubtitle,
-                    LauncherDownloadTaskState.Cancelled,
-                    0,
-                    requireInstalled ? "校验修复已取消" : "安装已取消",
-                    null,
-                    null,
-                    downloadStartedAt,
-                    DateTimeOffset.UtcNow,
-                    CanRetry: true));
+                await store.SaveInstallationRecoveryAsync(profileId, restoredState, null, recovery with { Checkpoint = null });
+                UpsertDownloadTask(runningTask with
+                {
+                    State = LauncherDownloadTaskState.Cancelled,
+                    StageText = requireInstalled ? "校验修复已取消" : "安装已取消",
+                    CompletedAtUtc = DateTimeOffset.UtcNow,
+                    CanCancel = false,
+                    CanRetry = true
+                });
+                if (recovery.ManualDownloads is { Pending.Count: > 0 } checklist)
+                {
+                    UpsertDownloadTask(CreateManualDownloadsTask(runningTask, checklist));
+                }
             }
 
             throw;
         }
         catch (Exception exception)
         {
-            if (stateChangedToInstalling)
+            Interlocked.Exchange(ref taskFinished, 1);
+            if (recovery is not null && runningTask is not null)
             {
                 var restoredState = requireInstalled ? InstanceProfileState.Installed : InstanceProfileState.Failed;
-                await store.SetProfileStateAsync(profileId, restoredState, requireInstalled ? null : exception.Message, CancellationToken.None);
-            }
-
-            if (downloadTaskCreated)
-            {
-                UpsertDownloadTask(new LauncherDownloadTask(
-                    downloadTaskId,
-                    profileId,
-                    taskKind,
-                    taskTitle,
-                    taskSubtitle,
-                    LauncherDownloadTaskState.Failed,
-                    0,
-                    "安装失败",
-                    null,
-                    exception.Message,
-                    downloadStartedAt,
-                    DateTimeOffset.UtcNow,
-                    CanRetry: true));
+                var error = exception is OperationCanceledException && cancellationToken.IsCancellationRequested
+                    ? null
+                    : SensitiveDataRedactor.Redact(exception.Message);
+                await store.SaveInstallationRecoveryAsync(profileId, restoredState, requireInstalled ? null : error,
+                    recovery with { Checkpoint = checkpoint with { Error = error } });
+                UpsertDownloadTask(runningTask with
+                {
+                    State = LauncherDownloadTaskState.Resumable,
+                    StageText = error is null ? "安装已中断" : "安装失败",
+                    ErrorMessage = error,
+                    CompletedAtUtc = DateTimeOffset.UtcNow,
+                    CanCancel = false,
+                    CanRetry = true
+                });
+                if (recovery.ManualDownloads is { Pending.Count: > 0 } checklist)
+                {
+                    UpsertDownloadTask(CreateManualDownloadsTask(runningTask, checklist));
+                }
             }
 
             throw;
         }
         finally
         {
+            installationLease?.Dispose();
             _downloadTaskRegistry.UnregisterCancellation(downloadTaskId);
             _activeInstalls.TryRemove(profileId, out _);
         }

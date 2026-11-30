@@ -9,17 +9,38 @@ namespace Sakana.App.Pages;
 
 public sealed partial class DownloadsPage : Page
 {
+    private readonly ILauncherService _launcherService;
+
     public DownloadsPage() : this(App.CurrentApp.LauncherService)
     {
     }
 
     public DownloadsPage(ILauncherService launcherService)
     {
+        _launcherService = launcherService;
         ViewModel = new DownloadsViewModel(launcherService, DispatcherQueue.GetForCurrentThread());
         InitializeComponent();
         ViewModel.Items.CollectionChanged += OnItemsChanged;
         Loaded += Page_Loaded;
         Unloaded += Page_Unloaded;
+    }
+
+    private async void ManualDownloads_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: DownloadTaskItemViewModel { ProfileId: Guid profileId } }) return;
+
+        try
+        {
+            await Services.CurseForgeManualDownloadsDialog.ShowAsync(_launcherService, profileId, XamlRoot);
+        }
+        catch (Exception exception)
+        {
+            await App.CurrentApp.Logger.ErrorAsync("downloads.manual_list_failed", "Could not load the CurseForge download checklist.", exception);
+            LoadErrorInfoBar.Severity = InfoBarSeverity.Error;
+            LoadErrorInfoBar.Title = Services.AppLanguageService.T("无法读取下载状态");
+            LoadErrorInfoBar.Message = Services.AppLanguageService.T(exception.Message);
+            LoadErrorInfoBar.IsOpen = true;
+        }
     }
 
     public DownloadsViewModel ViewModel { get; }

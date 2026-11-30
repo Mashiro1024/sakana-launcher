@@ -16,7 +16,7 @@ public sealed partial class LauncherService
 
     public DownloadTelemetrySnapshot GetDownloadTelemetry() =>
         downloadConcurrencyOptions?.GetTelemetrySnapshot()
-        ?? new DownloadTelemetrySnapshot(0, 0, 8, 0);
+        ?? new DownloadTelemetrySnapshot(0, 0, LauncherSettings.Default.MaxConcurrentDownloads, 0);
 
     public void ClearCompletedDownloadTasks() => _downloadTaskRegistry.ClearCompleted();
 
@@ -185,6 +185,8 @@ public sealed partial class LauncherService
         string? loaderVersion,
         CancellationToken cancellationToken = default)
     {
+        using var installationLease = InstanceInstallationLease.TryAcquire(store.DataDirectory, profileId)
+            ?? throw new InvalidOperationException("请先停止游戏并等待其他操作完成后再更改游戏版本或加载器。");
         var existing = await store.GetProfileAsync(profileId, cancellationToken)
             ?? throw new KeyNotFoundException("找不到所选的实例配置。");
         if (_activeLaunches.ContainsKey(profileId) || _activeInstalls.ContainsKey(profileId) || _contentReservations.ContainsKey(profileId))
@@ -222,6 +224,7 @@ public sealed partial class LauncherService
             loaderType,
             normalizedLoaderVersion,
             cancellationToken);
+        _downloadTaskRegistry.RemoveRecoveryTasksForProfile(profileId);
 
         var updated = await store.GetProfileAsync(profileId, cancellationToken)
             ?? existing with

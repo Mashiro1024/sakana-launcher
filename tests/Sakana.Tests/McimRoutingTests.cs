@@ -203,8 +203,10 @@ internal static class McimRoutingTests
                     var body = Encoding.UTF8.GetBytes("fixture JAR bytes");
                     var sha = Convert.ToHexString(SHA1.HashData(body));
                     var fresh = DateTimeOffset.UtcNow.ToString("O");
+                    var unavailable = false;
                     var transport = new RecordingTransport(request => (request.RequestUri!.Host, request.RequestUri.AbsolutePath) switch
                     {
+                        (MirrorHost, "/curseforge/v1/mods/394468") when unavailable => Json(HttpStatusCode.ServiceUnavailable, "{}"),
                         (MirrorHost, "/curseforge/v1/mods/394468") =>
                             Json(HttpStatusCode.OK, $$"""{"data":{"id":394468,"allowModDistribution":true,"checked_at":"{{fresh}}"} }"""),
                         (MirrorHost, "/curseforge/v1/mods/1733601") =>
@@ -251,6 +253,17 @@ internal static class McimRoutingTests
                         "All MCIM requests should use its registered user agent.");
                     TestRunner.Assert(!transport.Requests.Any(sent => sent.Uri.AbsolutePath.EndsWith("/files/9099256", StringComparison.Ordinal)),
                         "A project that opts out must not issue a file lookup or request any bytes.");
+
+                    unavailable = true;
+                    try
+                    {
+                        await pack.InstallAsync(profile, sourceRoot);
+                        throw new InvalidOperationException("A temporary MCIM failure was turned into a manual download");
+                    }
+                    catch (HttpRequestException exception) when (exception.InnerException is HttpRequestException { StatusCode: HttpStatusCode.ServiceUnavailable })
+                    {
+                        TestRunner.Assert(File.ReadAllBytes(installedJar).SequenceEqual(body), "The network failure removed a verified mod");
+                    }
                 }
             }
             finally

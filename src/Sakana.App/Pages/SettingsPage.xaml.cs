@@ -4,6 +4,7 @@ using Sakana.App.Services;
 using Sakana.App.ViewModels;
 using Sakana.Domain;
 using Sakana.Infrastructure;
+using Sakana.Minecraft;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Hosting;
@@ -246,7 +247,7 @@ public sealed partial class SettingsPage : Page
                 .FirstOrDefault(item => string.Equals(item.Tag?.ToString(), ViewModel.DownloadSource.ToString(), StringComparison.OrdinalIgnoreCase))
                 ?? DownloadSourceCombo.Items[0];
             ApplyProxyUiState();
-            AppVersionText.Text = $"Sakana {typeof(App).Assembly.GetName().Version?.ToString(3) ?? "26.1.2"}";
+            AppVersionText.Text = $"Sakana {typeof(App).Assembly.GetName().Version?.ToString(3) ?? SakanaNetworkHandler.UserAgentVersion}";
             ThemeCombo.SelectedItem = ThemeCombo.Items
                 .OfType<ComboBoxItem>()
                 .FirstOrDefault(item => string.Equals(item.Tag?.ToString(), ViewModel.Theme.ToString(), StringComparison.Ordinal));
@@ -1394,7 +1395,7 @@ public sealed partial class SettingsPage : Page
             UpdateCheckInfoBar.ActionButton = null;
             UpdateCheckInfoBar.IsOpen = false;
 
-            var currentVersion = typeof(App).Assembly.GetName().Version ?? new Version(26, 1, 1);
+            var currentVersion = typeof(App).Assembly.GetName().Version ?? Version.Parse(SakanaNetworkHandler.UserAgentVersion);
 
             // Prefer Velopack delta/in-place updates when installed via Velopack Setup.exe or Portable bundle.
             var velopackCheck = await Services.AppUpdateService.TryCheckForUpdatesAsync();

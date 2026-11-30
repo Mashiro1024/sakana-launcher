@@ -17,6 +17,8 @@ public interface ILocalModService
         IReadOnlyCollection<string> sourcePaths,
         CancellationToken cancellationToken = default);
 
+    Task ImportManualDownloadAsync(string instanceDirectoryName, string sourcePath, CancellationToken cancellationToken = default);
+
     Task SetEnabledAsync(
         string instanceDirectoryName,
         string fileName,

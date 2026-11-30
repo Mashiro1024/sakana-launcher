@@ -388,14 +388,23 @@ public sealed partial class CurseForgeModpackService : ICurseForgeModpackService
                         Directory.CreateDirectory(destParent);
                     }
 
-                    // Staging resides inside the same instance folder on NTFS; File.Move is O(1) without re-copying bytes.
+                    // Both paths are under Sakana's data root, so this normally renames the staged file.
                     try
                     {
                         File.Move(file, destination, overwrite: false);
                     }
                     catch (IOException) when (!File.Exists(destination))
                     {
-                        File.Copy(file, destination, overwrite: false);
+                        var temporaryPath = Path.Combine(destParent, $".sakana-override-{Guid.NewGuid():N}.part");
+                        try
+                        {
+                            File.Copy(file, temporaryPath, overwrite: false);
+                            File.Move(temporaryPath, destination, overwrite: false);
+                        }
+                        finally
+                        {
+                            if (File.Exists(temporaryPath)) File.Delete(temporaryPath);
+                        }
                     }
                 }
             }

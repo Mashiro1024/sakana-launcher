@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Text;
 using Sakana.Domain;
 
@@ -19,10 +20,22 @@ internal static class ForgeFamilyInstallerProcess
         ProcessStartInfo startInfo, Action<string>? reportLine, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        using var job = OperatingSystem.IsWindows() ? WindowsInstallerJob.Create() : null;
         using var process = new Process { StartInfo = startInfo };
         if (!process.Start())
         {
             throw new InvalidOperationException("Could not start the loader installer.");
+        }
+
+        if (job is not null && !WindowsInstallerJob.AssignProcessToJobObject(job, process.SafeHandle))
+        {
+            var error = Marshal.GetLastWin32Error();
+            if (!process.HasExited)
+            {
+                try { process.Kill(entireProcessTree: true); }
+                catch (InvalidOperationException) when (process.HasExited) { }
+                throw new Win32Exception(error, "Could not track the loader installer process for recovery.");
+            }
         }
 
         try

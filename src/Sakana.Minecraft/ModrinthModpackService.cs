@@ -1608,15 +1608,16 @@ public sealed class ModrinthModpackService(HttpClient httpClient, DownloadConcur
 
                 if (!File.Exists(destination))
                 {
-                    var writeSucceeded = false;
+                    var temporaryPath = Path.Combine(destDir, $".sakana-override-{Guid.NewGuid():N}.part");
                     try
                     {
                         using (var source = entry.Open())
-                        using (var output = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None, 64 * 1024, FileOptions.SequentialScan))
+                        using (var output = new FileStream(temporaryPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 64 * 1024, FileOptions.SequentialScan))
                         {
                             long entryBytes = 0;
                             while (true)
                             {
+                                cancellationToken.ThrowIfCancellationRequested();
                                 var read = source.Read(buffer, 0, buffer.Length);
                                 if (read == 0)
                                 {
@@ -1639,13 +1640,13 @@ public sealed class ModrinthModpackService(HttpClient httpClient, DownloadConcur
                             }
                         }
 
-                        writeSucceeded = true;
+                        File.Move(temporaryPath, destination, overwrite: false);
                     }
                     finally
                     {
-                        if (!writeSucceeded && File.Exists(destination))
+                        if (File.Exists(temporaryPath))
                         {
-                            try { File.Delete(destination); } catch { }
+                            try { File.Delete(temporaryPath); } catch (IOException) { }
                         }
                     }
                 }

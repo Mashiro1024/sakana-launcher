@@ -6,6 +6,7 @@ namespace Sakana.Domain;
 /// </summary>
 public sealed class DownloadConcurrencyOptions
 {
+    public const int DefaultMaxConcurrentDownloads = 32;
     public const int DefaultConnectionsPerFile = 4;
     public const int MaximumConnectionsPerFile = 8;
 
@@ -15,7 +16,7 @@ public sealed class DownloadConcurrencyOptions
     private int _maxConnectionsPerFile = DefaultConnectionsPerFile;
     private int _activeDownloads;
 
-    public DownloadConcurrencyOptions(int maxConcurrentDownloads = 8)
+    public DownloadConcurrencyOptions(int maxConcurrentDownloads = DefaultMaxConcurrentDownloads)
     {
         Validate(maxConcurrentDownloads);
         _maxConcurrentDownloads = maxConcurrentDownloads;

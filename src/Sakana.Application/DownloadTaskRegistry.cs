@@ -39,11 +39,20 @@ internal sealed class DownloadTaskRegistry
         }
     }
 
+    public void RemoveRecoveryTasksForProfile(Guid profileId)
+    {
+        foreach (var task in _tasks.Values.Where(task => task.ProfileId == profileId &&
+                     task.State is LauncherDownloadTaskState.Resumable or LauncherDownloadTaskState.AwaitingManualDownloads))
+        {
+            _tasks.TryRemove(task.TaskId, out _);
+        }
+    }
+
     public void ClearCompleted()
     {
         foreach (var pair in _tasks.ToArray())
         {
-            if (pair.Value.State != LauncherDownloadTaskState.Running)
+            if (pair.Value.State.IsClearable())
             {
                 _tasks.TryRemove(pair.Key, out _);
             }
@@ -65,7 +74,7 @@ internal sealed class DownloadTaskRegistry
             return true;
         }
 
-        if (_tasks.TryGetValue(taskId, out var task) && task.ProfileId is Guid profileId)
+        if (_tasks.TryGetValue(taskId, out var task) && task is { State: LauncherDownloadTaskState.Running, CanCancel: true, ProfileId: Guid profileId })
         {
             fallbackCancelProfileInstall(profileId);
             return true;
@@ -76,15 +85,13 @@ internal sealed class DownloadTaskRegistry
 
     public void Upsert(LauncherDownloadTask task)
     {
-        // Never allow a late asynchronous Running progress event to overwrite a terminal (Completed/Failed/Cancelled) task.
-        if (task.State == LauncherDownloadTaskState.Running &&
-            _tasks.TryGetValue(task.TaskId, out var current) &&
-            current.State != LauncherDownloadTaskState.Running)
+        var stored = _tasks.AddOrUpdate(task.TaskId, task, (_, current) =>
+            task.State == LauncherDownloadTaskState.Running && current.State != LauncherDownloadTaskState.Running ? current : task);
+        if (!ReferenceEquals(stored, task))
         {
             return;
         }
 
-        _tasks[task.TaskId] = task;
         if (TaskChanged is not { } handlers)
         {
             return;

@@ -14,7 +14,15 @@ public enum LauncherDownloadTaskState
     Running,
     Completed,
     Failed,
-    Cancelled
+    Cancelled,
+    Resumable,
+    AwaitingManualDownloads
+}
+
+public static class LauncherDownloadTaskStates
+{
+    public static bool IsClearable(this LauncherDownloadTaskState state) =>
+        state is LauncherDownloadTaskState.Completed or LauncherDownloadTaskState.Failed or LauncherDownloadTaskState.Cancelled;
 }
 
 public sealed record LauncherDownloadTask(
@@ -35,4 +43,5 @@ public sealed record LauncherDownloadTask(
     long BytesDownloaded = 0,
     long TotalBytes = 0,
     double BytesPerSecond = 0,
-    int? EstimatedRemainingSeconds = null);
+    int? EstimatedRemainingSeconds = null,
+    int PendingManualDownloadCount = 0);

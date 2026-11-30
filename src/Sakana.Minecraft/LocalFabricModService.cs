@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.IO.Compression;
+using System.Security.Cryptography;
 using System.Text.Json;
 using Sakana.Application;
 using Sakana.Domain;
@@ -204,6 +205,42 @@ public sealed class LocalFabricModService(string dataDirectory) : ILocalModServi
         }
 
         return new LocalModImportResult(importedCount, skippedCount);
+    }
+
+    public async Task ImportManualDownloadAsync(string instanceDirectoryName, string sourcePath, CancellationToken cancellationToken = default)
+    {
+        var source = Path.GetFullPath(sourcePath);
+        var fileName = NormalizeFileName(Path.GetFileName(source));
+        await using var input = File.OpenRead(source);
+        using (var jar = new ZipArchive(input, ZipArchiveMode.Read, leaveOpen: true))
+        {
+            if (jar.Entries.Count == 0)
+            {
+                throw new InvalidDataException("请选择已下载的 Minecraft 模组 JAR 文件。");
+            }
+        }
+
+        var result = await ImportAsync(instanceDirectoryName, [source], cancellationToken);
+        if (result.ImportedCount == 1)
+        {
+            return;
+        }
+
+        // A retry can find the JAR already copied if Sakana closed before saving the checklist.
+        var installed = Path.Combine(GetModsDirectory(instanceDirectoryName), fileName);
+        if (File.Exists(installed) && (File.GetAttributes(installed) & FileAttributes.ReparsePoint) == 0)
+        {
+            input.Position = 0;
+            await using var current = File.OpenRead(installed);
+            if (input.Length == current.Length)
+            {
+                var expected = await SHA256.HashDataAsync(input, cancellationToken);
+                var actual = await SHA256.HashDataAsync(current, cancellationToken);
+                if (expected.AsSpan().SequenceEqual(actual)) return;
+            }
+        }
+
+        throw new InvalidDataException("实例中已有同名模组，无法确认与所选 JAR 一致。");
     }
 
     public Task SetEnabledAsync(

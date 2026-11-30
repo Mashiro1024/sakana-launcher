@@ -1,10 +1,18 @@
 namespace Sakana.Domain;
 
+public enum DownloadConnectionSource
+{
+    Official,
+    Mirror
+}
+
 public sealed record DownloadTelemetrySnapshot(
     double BytesPerSecond,
     int ActiveConnections,
     int MaxConcurrency,
-    long TotalBytesTransferred);
+    long TotalBytesTransferred,
+    int OfficialConnections = 0,
+    int MirrorConnections = 0);
 
 /// <summary>
 /// Thread-safe sliding-window throughput and active-connection tracker shared across all download workers.
@@ -18,14 +26,20 @@ public sealed class DownloadTelemetryTracker
     private readonly long[] _bucketIds = new long[BucketCount];
     private readonly long[] _bucketBytes = new long[BucketCount];
     private int _activeConnections;
+    private int _officialConnections;
+    private int _mirrorConnections;
     private long _totalBytesTransferred;
 
     public int ActiveConnections => Volatile.Read(ref _activeConnections);
     public long TotalBytesTransferred => Interlocked.Read(ref _totalBytesTransferred);
 
-    public IDisposable TrackConnection()
+    public ConnectionScope TrackConnection()
     {
-        Interlocked.Increment(ref _activeConnections);
+        lock (_sync)
+        {
+            _activeConnections++;
+        }
+
         return new ConnectionScope(this);
     }
 
@@ -86,18 +100,52 @@ public sealed class DownloadTelemetryTracker
         return sumBytes / seconds;
     }
 
-    public DownloadTelemetrySnapshot GetSnapshot(int maxConcurrency) =>
-        new(
-            GetCurrentBytesPerSecond(),
-            ActiveConnections,
-            maxConcurrency,
-            TotalBytesTransferred);
-
-    private void ReleaseConnection() => Interlocked.Decrement(ref _activeConnections);
-
-    private sealed class ConnectionScope(DownloadTelemetryTracker tracker) : IDisposable
+    public DownloadTelemetrySnapshot GetSnapshot(int maxConcurrency)
     {
-        private DownloadTelemetryTracker? _tracker = tracker;
-        public void Dispose() => Interlocked.Exchange(ref _tracker, null)?.ReleaseConnection();
+        var speed = GetCurrentBytesPerSecond();
+        lock (_sync)
+        {
+            return new DownloadTelemetrySnapshot(speed, _activeConnections, maxConcurrency, TotalBytesTransferred,
+                _officialConnections, _mirrorConnections);
+        }
+    }
+
+    private void AdjustSourceCount(DownloadConnectionSource? source, int change)
+    {
+        if (source == DownloadConnectionSource.Official) _officialConnections += change;
+        if (source == DownloadConnectionSource.Mirror) _mirrorConnections += change;
+    }
+
+    public sealed class ConnectionScope : IDisposable
+    {
+        private readonly DownloadTelemetryTracker _tracker;
+        private DownloadConnectionSource? _source;
+        private bool _disposed;
+
+        internal ConnectionScope(DownloadTelemetryTracker tracker) => _tracker = tracker;
+
+        public void SetSource(DownloadConnectionSource source)
+        {
+            lock (_tracker._sync)
+            {
+                if (_disposed || _source == source) return;
+
+                _tracker.AdjustSourceCount(_source, -1);
+                _source = source;
+                _tracker.AdjustSourceCount(source, 1);
+            }
+        }
+
+        public void Dispose()
+        {
+            lock (_tracker._sync)
+            {
+                if (_disposed) return;
+
+                _disposed = true;
+                _tracker._activeConnections--;
+                _tracker.AdjustSourceCount(_source, -1);
+            }
+        }
     }
 }

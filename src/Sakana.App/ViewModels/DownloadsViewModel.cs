@@ -23,7 +23,9 @@ public sealed class DownloadTaskItemViewModel : ViewModelBase
     public string Subtitle => _task.Subtitle;
     public double PercentComplete => _task.PercentComplete;
     public bool IsIndeterminate => _task.State == LauncherDownloadTaskState.Running && _task.PercentComplete <= 0.1;
-    public string StageText => Services.AppLanguageService.T(_task.StageText);
+    public string StageText => _task.State == LauncherDownloadTaskState.AwaitingManualDownloads
+        ? Services.AppLanguageService.Format("还需手动导入 {0} 个文件", _task.PendingManualDownloadCount)
+        : Services.AppLanguageService.T(_task.StageText);
     public string? CurrentFile => _task.CurrentFile;
     public string? ErrorMessage => _task.ErrorMessage is { } message ? Services.AppLanguageService.T(message) : null;
     public DateTimeOffset StartedAtUtc => _task.StartedAtUtc;
@@ -46,12 +48,15 @@ public sealed class DownloadTaskItemViewModel : ViewModelBase
         LauncherDownloadTaskState.Running => "进行中",
         LauncherDownloadTaskState.Completed => "已完成",
         LauncherDownloadTaskState.Cancelled => "已取消",
+        LauncherDownloadTaskState.Resumable => "可继续",
+        LauncherDownloadTaskState.AwaitingManualDownloads => "等待手动下载",
         _ => "失败"
     });
 
     public Visibility RunningBadgeVisibility => _task.State == LauncherDownloadTaskState.Running ? Visibility.Visible : Visibility.Collapsed;
     public Visibility CompletedBadgeVisibility => _task.State == LauncherDownloadTaskState.Completed ? Visibility.Visible : Visibility.Collapsed;
-    public Visibility WarningBadgeVisibility => _task.State == LauncherDownloadTaskState.Cancelled ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility WarningBadgeVisibility => _task.State is LauncherDownloadTaskState.Cancelled or LauncherDownloadTaskState.Resumable or
+        LauncherDownloadTaskState.AwaitingManualDownloads ? Visibility.Visible : Visibility.Collapsed;
     public Visibility ErrorBadgeVisibility => _task.State == LauncherDownloadTaskState.Failed ? Visibility.Visible : Visibility.Collapsed;
     public Visibility ProgressVisibility => _task.State == LauncherDownloadTaskState.Running ? Visibility.Visible : Visibility.Collapsed;
     public Visibility CurrentFileVisibility => _task.State == LauncherDownloadTaskState.Running && !string.IsNullOrWhiteSpace(_task.CurrentFile)
@@ -59,7 +64,13 @@ public sealed class DownloadTaskItemViewModel : ViewModelBase
         : Visibility.Collapsed;
     public Visibility ErrorVisibility => !string.IsNullOrWhiteSpace(_task.ErrorMessage) ? Visibility.Visible : Visibility.Collapsed;
     public Visibility CancelVisibility => _task.State == LauncherDownloadTaskState.Running && _task.CanCancel ? Visibility.Visible : Visibility.Collapsed;
-    public Visibility RetryVisibility => _task.State is LauncherDownloadTaskState.Failed or LauncherDownloadTaskState.Cancelled && _task.CanRetry && _task.ProfileId is not null
+    public Visibility RetryVisibility => _task.CanRetry && _task.ProfileId is not null
+        ? Visibility.Visible
+        : Visibility.Collapsed;
+    public string RetryLabel => Services.AppLanguageService.T(_task.State != LauncherDownloadTaskState.Resumable ? "重试"
+        : _task.Kind == LauncherDownloadTaskKind.InstanceRepair ? "继续修复" : "继续安装");
+    public string ManualDownloadsLabel => Services.AppLanguageService.T("查看待下载文件");
+    public Visibility ManualDownloadsVisibility => _task.State == LauncherDownloadTaskState.AwaitingManualDownloads
         ? Visibility.Visible
         : Visibility.Collapsed;
 
@@ -150,6 +161,8 @@ public sealed class DownloadTaskItemViewModel : ViewModelBase
             OnPropertyChanged(nameof(ProgressVisibility));
             OnPropertyChanged(nameof(CancelVisibility));
             OnPropertyChanged(nameof(RetryVisibility));
+            OnPropertyChanged(nameof(RetryLabel));
+            OnPropertyChanged(nameof(ManualDownloadsVisibility));
             OnPropertyChanged(nameof(CurrentFileVisibility));
             OnPropertyChanged(nameof(TimeLabel));
             OnPropertyChanged(nameof(TransferMetricsText));
@@ -166,7 +179,10 @@ public sealed class DownloadTaskItemViewModel : ViewModelBase
             if (prevIndet != nextIndet || stateChanged) OnPropertyChanged(nameof(IsIndeterminate));
         }
 
-        if (previous.StageText != task.StageText) OnPropertyChanged(nameof(StageText));
+        if (stateChanged || previous.StageText != task.StageText || previous.PendingManualDownloadCount != task.PendingManualDownloadCount)
+        {
+            OnPropertyChanged(nameof(StageText));
+        }
         if (previous.CurrentFile != task.CurrentFile)
         {
             OnPropertyChanged(nameof(CurrentFile));
@@ -288,15 +304,23 @@ public sealed class DownloadsViewModel : ViewModelBase, IDisposable
 
     public async Task RefreshAsync(CancellationToken cancellationToken = default)
     {
+        var profiles = await _launcherService.ListProfilesAsync(cancellationToken);
+        if (_disposed) return;
         Items.Clear();
-
         var sessionTasks = _launcherService.GetDownloadTasks();
+        var profilesById = profiles.ToDictionary(profile => profile.Id);
         var trackedProfileIds = new HashSet<Guid>();
         foreach (var task in sessionTasks)
         {
             if (task.ProfileId is Guid pid)
             {
+                if (!profilesById.TryGetValue(pid, out var profile)) continue;
                 trackedProfileIds.Add(pid);
+                if (task.State is LauncherDownloadTaskState.Resumable or LauncherDownloadTaskState.AwaitingManualDownloads)
+                {
+                    Items.Add(new DownloadTaskItemViewModel(task with { Title = profile.Name }));
+                    continue;
+                }
             }
 
             Items.Add(new DownloadTaskItemViewModel(task));
@@ -304,8 +328,6 @@ public sealed class DownloadsViewModel : ViewModelBase, IDisposable
 
         // Also surface failed/cancelled/interrupted instances from previous sessions so users can retry directly here,
         // without cluttering the task panel with already-installed historical instances.
-        var profiles = await _launcherService.ListProfilesAsync(cancellationToken);
-        if (_disposed) return;
         foreach (var profile in profiles.Where(p =>
                      p.State is InstanceProfileState.Installing or InstanceProfileState.Failed or InstanceProfileState.Cancelled &&
                      !trackedProfileIds.Contains(p.Id)))
@@ -317,6 +339,7 @@ public sealed class DownloadsViewModel : ViewModelBase, IDisposable
             {
                 InstanceProfileState.Installing => LauncherDownloadTaskState.Running,
                 InstanceProfileState.Cancelled => LauncherDownloadTaskState.Cancelled,
+                _ when profile.LastError == "Installation was interrupted when Sakana closed." => LauncherDownloadTaskState.Resumable,
                 _ => LauncherDownloadTaskState.Failed
             };
             Items.Add(new DownloadTaskItemViewModel(new LauncherDownloadTask(
@@ -329,9 +352,8 @@ public sealed class DownloadsViewModel : ViewModelBase, IDisposable
                 0,
                 state == LauncherDownloadTaskState.Cancelled ? "上次安装已取消" : "上次安装未完成",
                 null,
-                profile.LastError,
+                state == LauncherDownloadTaskState.Resumable ? null : profile.LastError,
                 profile.CreatedAtUtc,
-                CanCancel: state == LauncherDownloadTaskState.Running,
                 CanRetry: state != LauncherDownloadTaskState.Running)));
         }
 
@@ -361,19 +383,28 @@ public sealed class DownloadsViewModel : ViewModelBase, IDisposable
         var net = App.CurrentApp.NetworkRuntimeOptions;
         if (net is not null)
         {
-            var sourceLabel = Services.AppLanguageService.T(net.DownloadSource switch
+            var sourcePreference = Services.AppLanguageService.T(net.DownloadSource switch
             {
                 DownloadSourcePreference.Official => "仅使用官方源",
                 DownloadSourcePreference.BmclApi => "使用镜像源",
                 _ => "官方优先，镜像备用"
             });
+            var activeSource = (snap.OfficialConnections > 0, snap.MirrorConnections > 0) switch
+            {
+                (true, true) => "官方源 + 镜像源",
+                (true, false) => "官方源",
+                (false, true) => "镜像源",
+                _ => null
+            };
             var showsBmclCooldown = net.DownloadSource is not DownloadSourcePreference.Official && net.IsMirrorCircuitOpen;
-            DownloadSourceStatusText = showsBmclCooldown
-                ? Services.AppLanguageService.Format("{0} · BMCLAPI 冷却中", sourceLabel)
-                : sourceLabel;
+            DownloadSourceStatusText = activeSource is not null
+                ? Services.AppLanguageService.T(activeSource)
+                : showsBmclCooldown
+                    ? Services.AppLanguageService.Format("{0} · BMCLAPI 冷却中", sourcePreference)
+                    : sourcePreference;
             DownloadSourceToolTip = showsBmclCooldown
-                ? Services.AppLanguageService.T("BMCLAPI 连续异常，正在冷却。")
-                : sourceLabel;
+                ? $"{sourcePreference}\n{Services.AppLanguageService.T("BMCLAPI 连续异常，正在冷却。")}"
+                : sourcePreference;
         }
     }
 
@@ -396,7 +427,7 @@ public sealed class DownloadsViewModel : ViewModelBase, IDisposable
         _launcherService.ClearCompletedDownloadTasks();
         for (var i = Items.Count - 1; i >= 0; i--)
         {
-            if (Items[i].State != LauncherDownloadTaskState.Running)
+            if (Items[i].State.IsClearable())
             {
                 Items.RemoveAt(i);
             }
@@ -413,13 +444,13 @@ public sealed class DownloadsViewModel : ViewModelBase, IDisposable
         _launcherService.DownloadTaskChanged -= OnDownloadTaskChanged;
     }
 
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, LauncherDownloadTask> _pendingTaskUpdates = new();
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, byte> _pendingTaskUpdates = new();
     private int _taskFlushScheduled;
 
     private void OnDownloadTaskChanged(LauncherDownloadTask task)
     {
         if (_disposed) return;
-        _pendingTaskUpdates[task.TaskId] = task;
+        _pendingTaskUpdates[task.TaskId] = 0;
         if (Interlocked.Exchange(ref _taskFlushScheduled, 1) != 0)
         {
             return;
@@ -436,10 +467,23 @@ public sealed class DownloadsViewModel : ViewModelBase, IDisposable
         Interlocked.Exchange(ref _taskFlushScheduled, 0);
         if (_disposed) return;
 
+        var pendingTaskIds = _pendingTaskUpdates.Keys.ToArray().Where(id => _pendingTaskUpdates.TryRemove(id, out _)).ToArray();
+        var tasks = _launcherService.GetDownloadTasks().ToDictionary(task => task.TaskId);
         var anyChanged = false;
-        foreach (var taskId in _pendingTaskUpdates.Keys.ToArray())
+        for (var index = Items.Count - 1; index >= 0; index--)
         {
-            if (!_pendingTaskUpdates.TryRemove(taskId, out var task))
+            var item = Items[index];
+            if (item.State is LauncherDownloadTaskState.Resumable or LauncherDownloadTaskState.AwaitingManualDownloads &&
+                item.TaskId != item.ProfileId && !tasks.ContainsKey(item.TaskId))
+            {
+                Items.RemoveAt(index);
+                anyChanged = true;
+            }
+        }
+
+        foreach (var taskId in pendingTaskIds)
+        {
+            if (!tasks.TryGetValue(taskId, out var task))
             {
                 continue;
             }
@@ -459,10 +503,8 @@ public sealed class DownloadsViewModel : ViewModelBase, IDisposable
                     {
                         var item = Items[i];
                         var isPlaceholder = item.TaskId == pid && item.ProfileId == pid;
-                        var isStaleRetryable = task.State == LauncherDownloadTaskState.Running &&
-                                               item.ProfileId == pid &&
-                                               item.Kind == task.Kind &&
-                                               item.State is LauncherDownloadTaskState.Failed or LauncherDownloadTaskState.Cancelled;
+                        var isStaleRetryable = task.State == LauncherDownloadTaskState.Running && item.ProfileId == pid &&
+                            item.Kind == task.Kind && item.State is LauncherDownloadTaskState.Failed or LauncherDownloadTaskState.Cancelled;
                         if (isPlaceholder || isStaleRetryable)
                         {
                             Items.RemoveAt(i);
@@ -486,9 +528,12 @@ public sealed class DownloadsViewModel : ViewModelBase, IDisposable
         var running = Items.Count(i => i.State == LauncherDownloadTaskState.Running);
         var completed = Items.Count(i => i.State == LauncherDownloadTaskState.Completed);
         var failed = Items.Count(i => i.State is LauncherDownloadTaskState.Failed or LauncherDownloadTaskState.Cancelled);
+        var waiting = Items.Count - running - completed - failed;
         HasClearableItems = completed + failed > 0;
-        SummaryText = Services.AppLanguageService.T(HasItems
-            ? $"进行中 {running} · 已完成 {completed} · 失败/取消 {failed}"
-            : "当前没有活动或待重试的下载任务");
+        SummaryText = waiting > 0
+            ? Services.AppLanguageService.Format("进行中 {0} · 待处理 {1} · 已完成 {2} · 失败/取消 {3}", running, waiting, completed, failed)
+            : Services.AppLanguageService.T(HasItems
+                ? $"进行中 {running} · 已完成 {completed} · 失败/取消 {failed}"
+                : "当前没有活动或待重试的下载任务");
     }
 }

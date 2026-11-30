@@ -22,7 +22,7 @@ public sealed record InstanceProfile(
     string? LoaderVersion = null,
     string? ModrinthPackPath = null,
     string ModrinthSelectedOptionalFilesJson = "[]",
-    bool UseAutomaticMemory = false,
+    bool UseAutomaticMemory = true,
     string? JavaExecutablePath = null,
     string CustomJavaArguments = "",
     string CustomEnvironmentVariablesJson = "{}",

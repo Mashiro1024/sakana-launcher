@@ -355,7 +355,7 @@ internal sealed class ParallelArtifactDownloader(HttpClient httpClient, Download
                     if (!usedSegmented)
                     {
                         using var connectionScope = _concurrencyOptions.Telemetry.TrackConnection();
-                        using var request = CreateArtifactRequest(url, artifact, bypassMirror);
+                        using var request = CreateArtifactRequest(url, artifact, bypassMirror, connectionScope);
                         using var response = await SendArtifactRequestAsync(request, mirrorTransfers, cancellationToken);
                         response.EnsureSuccessStatusCode();
                         var finalUri = response.RequestMessage?.RequestUri;
@@ -525,9 +525,9 @@ internal sealed class ParallelArtifactDownloader(HttpClient httpClient, Download
             }
 
             // Probe with a 1-byte Range request first so servers without 206 support fall back immediately.
-            using (var probeReq = CreateArtifactRequest(url, artifact, bypassMirror, new RangeHeaderValue(0, 0)))
+            using (var connectionScope = _concurrencyOptions.Telemetry.TrackConnection())
+            using (var probeReq = CreateArtifactRequest(url, artifact, bypassMirror, connectionScope, new RangeHeaderValue(0, 0)))
             {
-                using var connectionScope = _concurrencyOptions.Telemetry.TrackConnection();
                 using var probeResp = await SendArtifactRequestAsync(probeReq, mirrorTransfers, cancellationToken);
                 if (probeResp.StatusCode != HttpStatusCode.PartialContent)
                 {
@@ -572,7 +572,7 @@ internal sealed class ParallelArtifactDownloader(HttpClient httpClient, Download
                 try
                 {
                     using var connectionScope = _concurrencyOptions.Telemetry.TrackConnection();
-                    using var segReq = CreateArtifactRequest(url, artifact, bypassMirror, new RangeHeaderValue(range.Start, range.End));
+                    using var segReq = CreateArtifactRequest(url, artifact, bypassMirror, connectionScope, new RangeHeaderValue(range.Start, range.End));
                     using var segResp = await SendArtifactRequestAsync(segReq, mirrorTransfers, segToken);
 
                     if (segResp.StatusCode != HttpStatusCode.PartialContent || !MatchesRange(segResp, range.Start, range.End, expectedSize))
@@ -678,9 +678,10 @@ internal sealed class ParallelArtifactDownloader(HttpClient httpClient, Download
     }
 
     private static HttpRequestMessage CreateArtifactRequest(
-        string url, InstallArtifact artifact, bool bypassMirror, RangeHeaderValue? range = null)
+        string url, InstallArtifact artifact, bool bypassMirror, DownloadTelemetryTracker.ConnectionScope connection, RangeHeaderValue? range = null)
     {
         var request = new HttpRequestMessage(HttpMethod.Get, url);
+        request.Options.Set(SakanaNetworkHandler.DownloadConnectionOptionKey, connection);
         request.Options.Set(SakanaNetworkHandler.BypassMirrorOptionKey, bypassMirror && !artifact.RequireMirror);
         if (artifact.RequireMirror)
         {

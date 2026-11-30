@@ -7,7 +7,6 @@ using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media.Animation;
 using Microsoft.UI.Xaml.Navigation;
 using Windows.ApplicationModel.DataTransfer;
@@ -319,26 +318,10 @@ public sealed partial class MainWindow : Window
 
     private void TitleBar_BackRequested(TitleBar sender, object args)
     {
-        TryGoBack();
-    }
-
-    private void BackAccelerator_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
-    {
-        if (TryGoBack())
+        if (NavFrame.CanGoBack)
         {
-            args.Handled = true;
+            NavFrame.GoBack();
         }
-    }
-
-    private bool TryGoBack()
-    {
-        if (!NavFrame.CanGoBack)
-        {
-            return false;
-        }
-
-        NavFrame.GoBack();
-        return true;
     }
 
     private void NavFrame_Navigated(object sender, NavigationEventArgs e)

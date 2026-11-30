@@ -85,7 +85,7 @@ public sealed class SqliteLauncherStore : ILauncherStore
             command.Transaction = transaction;
             command.CommandText = "PRAGMA user_version;";
             var schemaVersion = Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken));
-            if (schemaVersion is < 0 or > 15)
+            if (schemaVersion is < 0 or > 16)
             {
                 throw new InvalidOperationException($"Sakana database version {schemaVersion} is not supported by this app.");
             }
@@ -273,6 +273,16 @@ public sealed class SqliteLauncherStore : ILauncherStore
                     """;
                 await command.ExecuteNonQueryAsync(cancellationToken);
                 schemaVersion = 15;
+            }
+
+            if (schemaVersion == 15)
+            {
+                command.CommandText = """
+                    ALTER TABLE InstanceProfiles ADD COLUMN InstallCheckpoint TEXT NULL;
+                    ALTER TABLE InstanceProfiles ADD COLUMN CurseForgeDownloadChecklist TEXT NULL;
+                    PRAGMA user_version = 16;
+                    """;
+                await command.ExecuteNonQueryAsync(cancellationToken);
             }
 
             await transaction.CommitAsync(cancellationToken);
@@ -561,17 +571,95 @@ public sealed class SqliteLauncherStore : ILauncherStore
         }
     }
 
-    public async Task RecoverInterruptedInstallationsAsync(CancellationToken cancellationToken = default)
+    public async Task<InstanceInstallationRecovery> GetInstallationRecoveryAsync(Guid profileId, CancellationToken cancellationToken = default)
+    {
+        await EnsureInitializedAsync(cancellationToken);
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT Id, InstallCheckpoint, CurseForgeDownloadChecklist FROM InstanceProfiles WHERE Id = $id;";
+        command.Parameters.AddWithValue("$id", profileId.ToString("D"));
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        return await reader.ReadAsync(cancellationToken)
+            ? ReadInstallationRecovery(reader)
+            : throw new KeyNotFoundException("The selected instance profile no longer exists.");
+    }
+
+    public async Task<IReadOnlyDictionary<Guid, InstanceInstallationRecovery>> ListInstallationRecoveryAsync(CancellationToken cancellationToken = default)
     {
         await EnsureInitializedAsync(cancellationToken);
         await using var connection = await OpenConnectionAsync(cancellationToken);
         await using var command = connection.CreateCommand();
         command.CommandText = """
-            UPDATE InstanceProfiles
-            SET State = 'Failed', LastError = 'Installation was interrupted when Sakana closed.'
-            WHERE State = 'Installing';
+            SELECT Id, InstallCheckpoint, CurseForgeDownloadChecklist FROM InstanceProfiles
+            WHERE InstallCheckpoint IS NOT NULL OR CurseForgeDownloadChecklist IS NOT NULL;
             """;
-        await command.ExecuteNonQueryAsync(cancellationToken);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var result = new Dictionary<Guid, InstanceInstallationRecovery>();
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            result.Add(Guid.Parse(reader.GetString(0)), ReadInstallationRecovery(reader));
+        }
+
+        return result;
+    }
+
+    private static InstanceInstallationRecovery ReadInstallationRecovery(SqliteDataReader reader) => new(
+        reader.IsDBNull(1) ? null : JsonSerializer.Deserialize<InstanceInstallCheckpoint>(reader.GetString(1)),
+        reader.IsDBNull(2) ? null : JsonSerializer.Deserialize<CurseForgeDownloadChecklist>(reader.GetString(2)));
+
+    public async Task SaveInstallationRecoveryAsync(
+        Guid profileId, InstanceProfileState state, string? error, InstanceInstallationRecovery recovery,
+        CancellationToken cancellationToken = default)
+    {
+        await EnsureInitializedAsync(cancellationToken);
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            UPDATE InstanceProfiles SET State = $state, LastError = $error,
+                InstallCheckpoint = $checkpoint, CurseForgeDownloadChecklist = $checklist
+            WHERE Id = $id;
+            """;
+        command.Parameters.AddWithValue("$id", profileId.ToString("D"));
+        command.Parameters.AddWithValue("$state", state.ToString());
+        command.Parameters.AddWithValue("$error", error is null ? DBNull.Value : SensitiveDataRedactor.Redact(error));
+        command.Parameters.AddWithValue("$checkpoint", recovery.Checkpoint is { } checkpoint
+            ? JsonSerializer.Serialize(checkpoint with { Error = checkpoint.Error is { } message ? SensitiveDataRedactor.Redact(message) : null })
+            : DBNull.Value);
+        command.Parameters.AddWithValue("$checklist", recovery.ManualDownloads is null ? DBNull.Value : JsonSerializer.Serialize(recovery.ManualDownloads));
+        if (await command.ExecuteNonQueryAsync(cancellationToken) != 1)
+        {
+            throw new KeyNotFoundException("The selected instance profile no longer exists.");
+        }
+    }
+
+    public async Task RecoverInterruptedInstallationsAsync(CancellationToken cancellationToken = default)
+    {
+        await EnsureInitializedAsync(cancellationToken);
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT Id FROM InstanceProfiles WHERE State = 'Installing';";
+        var interrupted = new List<Guid>();
+        await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
+        {
+            while (await reader.ReadAsync(cancellationToken)) interrupted.Add(Guid.Parse(reader.GetString(0)));
+        }
+
+        command.CommandText = """
+            UPDATE InstanceProfiles
+            SET State = CASE WHEN json_extract(InstallCheckpoint, '$.IsRepair') = 1 THEN 'Installed' ELSE 'Failed' END,
+                LastError = CASE WHEN json_extract(InstallCheckpoint, '$.IsRepair') = 1 THEN NULL
+                                 ELSE 'Installation was interrupted when Sakana closed.' END
+            WHERE State = 'Installing' AND Id = $id;
+            """;
+        var id = command.Parameters.Add("$id", SqliteType.Text);
+        foreach (var profileId in interrupted)
+        {
+            using var lease = InstanceInstallationLease.TryAcquire(DataDirectory, profileId);
+            if (lease is null) continue;
+
+            id.Value = profileId.ToString("D");
+            await command.ExecuteNonQueryAsync(cancellationToken);
+        }
     }
 
     public async Task<bool> TryCreateProfileAsync(InstanceProfile profile, CancellationToken cancellationToken = default)
@@ -677,7 +765,9 @@ public sealed class SqliteLauncherStore : ILauncherStore
                 ModrinthProjectId = NULL,
                 ModrinthPackVersionId = NULL,
                 ModrinthPackVersionNumber = NULL,
-                CurseForgePackPath = NULL
+                CurseForgePackPath = NULL,
+                InstallCheckpoint = NULL,
+                CurseForgeDownloadChecklist = NULL
             WHERE Id = $id;
             """;
         command.Parameters.AddWithValue("$versionId", versionId);
@@ -706,7 +796,8 @@ public sealed class SqliteLauncherStore : ILauncherStore
             SET ModrinthPackPath = $packPath,
                 ModrinthPackVersionId = $versionId,
                 ModrinthPackVersionNumber = $versionNumber,
-                ModrinthSelectedOptionalFilesJson = $selectedOptionalFilesJson
+                ModrinthSelectedOptionalFilesJson = $selectedOptionalFilesJson,
+                InstallCheckpoint = NULL
             WHERE Id = $id AND ModrinthProjectId IS NOT NULL;
             """;
         command.Parameters.AddWithValue("$packPath", packPath);
