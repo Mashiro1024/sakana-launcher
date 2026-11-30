@@ -1,6 +1,11 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
+    <PackageReference Include="BouncyCastle.Cryptography" Version="2.7.0" GeneratePathProperty="true" />
+    <None Include="$(PkgBouncyCastle_Cryptography)\LICENSE.md" Link="Assets\Licenses\BouncyCastle.Cryptography.md"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <EmbeddedResource Include="NeoForgeReleaseSigningKey.asc" />
+    <EmbeddedResource Include="NeoForgeArchivedInstallerDigests.json" />
     <ProjectReference Include="..\Sakana.Application\Sakana.Application.csproj" />
     <ProjectReference Include="..\Sakana.Domain\Sakana.Domain.csproj" />
   </ItemGroup>

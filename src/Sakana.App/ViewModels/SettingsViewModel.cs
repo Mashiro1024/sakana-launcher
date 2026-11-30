@@ -15,6 +15,8 @@ public sealed class SettingsViewModel(ILauncherService launcherService) : ViewMo
 
     public int MaxConcurrentDownloads { get; private set; } = LauncherSettings.Default.MaxConcurrentDownloads;
 
+    public int MaxConnectionsPerFile { get; private set; } = LauncherSettings.Default.MaxConnectionsPerFile;
+
     public DownloadSourcePreference DownloadSource { get; private set; } = DownloadSourcePreference.Official;
 
     public string ProxyAddress { get; private set; } = string.Empty;
@@ -31,6 +33,7 @@ public sealed class SettingsViewModel(ILauncherService launcherService) : ViewMo
         AfterLaunchBehavior = settings.AfterLaunchBehavior;
         GlobalLaunchSettings = settings.GlobalLaunchSettings;
         MaxConcurrentDownloads = settings.MaxConcurrentDownloads;
+        MaxConnectionsPerFile = settings.MaxConnectionsPerFile;
         DownloadSource = settings.DownloadSource;
         ProxyAddress = settings.ProxyAddress;
         ProxyUsername = proxyStatus.Username;
@@ -39,6 +42,7 @@ public sealed class SettingsViewModel(ILauncherService launcherService) : ViewMo
         OnPropertyChanged(nameof(AfterLaunchBehavior));
         OnPropertyChanged(nameof(GlobalLaunchSettings));
         OnPropertyChanged(nameof(MaxConcurrentDownloads));
+        OnPropertyChanged(nameof(MaxConnectionsPerFile));
         OnPropertyChanged(nameof(DownloadSource));
         OnPropertyChanged(nameof(ProxyAddress));
         OnPropertyChanged(nameof(ProxyUsername));
@@ -66,11 +70,16 @@ public sealed class SettingsViewModel(ILauncherService launcherService) : ViewMo
         OnPropertyChanged(nameof(GlobalLaunchSettings));
     }
 
-    public async Task SaveMaxConcurrentDownloadsAsync(int maxConcurrentDownloads, CancellationToken cancellationToken = default)
+    public async Task SaveDownloadConcurrencyAsync(
+        int maxConcurrentDownloads,
+        int maxConnectionsPerFile,
+        CancellationToken cancellationToken = default)
     {
-        await launcherService.SaveMaxConcurrentDownloadsAsync(maxConcurrentDownloads, cancellationToken);
+        await launcherService.SaveDownloadConcurrencyAsync(maxConcurrentDownloads, maxConnectionsPerFile, cancellationToken);
         MaxConcurrentDownloads = maxConcurrentDownloads;
+        MaxConnectionsPerFile = maxConnectionsPerFile;
         OnPropertyChanged(nameof(MaxConcurrentDownloads));
+        OnPropertyChanged(nameof(MaxConnectionsPerFile));
     }
 
     public async Task SaveNetworkSettingsAsync(

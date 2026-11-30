@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using Sakana.Domain;
@@ -87,23 +86,29 @@ public sealed class SakanaDynamicWebProxy(NetworkRuntimeOptions options) : IWebP
     }
 }
 
-public sealed class SakanaNetworkHandler(NetworkRuntimeOptions options, HttpMessageHandler innerHandler)
+public sealed partial class SakanaNetworkHandler(NetworkRuntimeOptions options, HttpMessageHandler innerHandler)
     : DelegatingHandler(innerHandler)
 {
     private const string BmclApiHost = "bmclapi2.bangbang93.com";
+    private const string BmclMavenPath = "/maven/";
+    private const string CernetMirrorHost = "mirrors.cernet.edu.cn";
+    private static readonly string[] OfficialDownloadDomains =
+        ["minecraftforge.net", "neoforged.net", "fabricmc.net", "quiltmc.org", "minecraft.net", "mojang.com",
+         "minecraftservices.com", "maven.org", "maven.apache.org"];
     private static readonly Uri OfficialProbeUri = new("https://piston-meta.mojang.com/mc/game/version_manifest_v2.json");
     private static readonly Uri BmclProbeUri = new("https://bmclapi2.bangbang93.com/mc/game/version_manifest_v2.json");
-    private static readonly TimeSpan AutoProbeCacheTtl = TimeSpan.FromMinutes(15);
-    private readonly SemaphoreSlim _autoProbeLock = new(1, 1);
+    private static readonly Uri McimProbeUri = new($"https://{McimHost}/modrinth/v2/project/sodium");
 
     public static string UserAgentVersion =>
-        typeof(SakanaNetworkHandler).Assembly.GetName().Version?.ToString(3) ?? "26.1.1";
+        typeof(SakanaNetworkHandler).Assembly.GetName().Version?.ToString(3) ?? "26.1.2";
 
-    public static void ApplyStandardUserAgent(HttpClient client)
+    public static void ApplyStandardUserAgent(HttpClient client) => ApplyStandardUserAgent(client.DefaultRequestHeaders);
+
+    private static void ApplyStandardUserAgent(System.Net.Http.Headers.HttpRequestHeaders headers)
     {
-        client.DefaultRequestHeaders.UserAgent.Clear();
-        client.DefaultRequestHeaders.UserAgent.Add(new System.Net.Http.Headers.ProductInfoHeaderValue("Sakana", UserAgentVersion));
-        client.DefaultRequestHeaders.UserAgent.Add(new System.Net.Http.Headers.ProductInfoHeaderValue("(+https://github.com/Mashiro1024/sakana-launcher)"));
+        headers.UserAgent.Clear();
+        headers.UserAgent.Add(new System.Net.Http.Headers.ProductInfoHeaderValue("Sakana", UserAgentVersion));
+        headers.UserAgent.Add(new System.Net.Http.Headers.ProductInfoHeaderValue("(+https://github.com/Mashiro1024/sakana-launcher)"));
     }
 
     public static HttpClient CreateHttpClient(NetworkRuntimeOptions options)
@@ -127,46 +132,44 @@ public sealed class SakanaNetworkHandler(NetworkRuntimeOptions options, HttpMess
         return client;
     }
 
-    public static async Task<DownloadSourceProbeResult> ProbeSourcesAsync(
-        NetworkRuntimeOptions options,
-        CancellationToken cancellationToken = default)
+    public static async Task<bool> CheckProxyConnectivityAsync(
+        NetworkRuntimeOptions options, CancellationToken cancellationToken = default)
     {
         using var socketsHandler = new SocketsHttpHandler
         {
             Proxy = new SakanaDynamicWebProxy(options),
             UseProxy = true,
-            AllowAutoRedirect = false,
-            AutomaticDecompression = DecompressionMethods.None
+            AllowAutoRedirect = false
         };
-        using var probeClient = new HttpClient(socketsHandler) { Timeout = TimeSpan.FromSeconds(5) };
-        ApplyStandardUserAgent(probeClient);
+        using var client = new HttpClient(socketsHandler) { Timeout = TimeSpan.FromSeconds(5) };
+        ApplyStandardUserAgent(client);
 
-        var officialTask = MeasureProbeLatencyMsAsync(probeClient, OfficialProbeUri, cancellationToken);
-        var bmclTask = MeasureProbeLatencyMsAsync(probeClient, BmclProbeUri, cancellationToken);
-        await Task.WhenAll(officialTask, bmclTask).ConfigureAwait(false);
+        var results = await Task.WhenAll(
+            CheckEndpointAsync(OfficialProbeUri, HttpMethod.Head),
+            CheckEndpointAsync(BmclProbeUri, HttpMethod.Head),
+            CheckEndpointAsync(McimProbeUri, HttpMethod.Get)).ConfigureAwait(false);
+        return results.Any(static reachable => reachable);
 
-        var officialMs = officialTask.Result;
-        var bmclMs = bmclTask.Result;
-        var recommended = ChooseFasterSource(officialMs, bmclMs);
-        options.LastOfficialLatencyMs = officialMs;
-        options.LastBmclApiLatencyMs = bmclMs;
-        options.ResolvedAutoSource = recommended;
-        return new DownloadSourceProbeResult(recommended, officialMs, bmclMs);
-    }
-
-    internal static DownloadSourcePreference ChooseFasterSource(int? officialMs, int? bmclMs)
-    {
-        if (bmclMs is int b && officialMs is int o)
+        async Task<bool> CheckEndpointAsync(Uri uri, HttpMethod method)
         {
-            return b <= o ? DownloadSourcePreference.BmclApi : DownloadSourcePreference.Official;
-        }
+            using var request = new HttpRequestMessage(method, uri);
+            if (uri.IdnHost == McimHost)
+            {
+                SetMcimUserAgent(request);
+            }
 
-        if (bmclMs.HasValue)
-        {
-            return DownloadSourcePreference.BmclApi;
+            try
+            {
+                using var response = await client.SendAsync(
+                    request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+                return response.IsSuccessStatusCode;
+            }
+            catch (Exception exception) when (!cancellationToken.IsCancellationRequested &&
+                exception is HttpRequestException or OperationCanceledException or IOException)
+            {
+                return false;
+            }
         }
-
-        return DownloadSourcePreference.Official;
     }
 
     public static Uri? TryRewriteToBmclApi(Uri original)
@@ -205,6 +208,7 @@ public sealed class SakanaNetworkHandler(NetworkRuntimeOptions options, HttpMess
     public static readonly HttpRequestOptionsKey<bool> ServedFromMirrorOptionKey = new("Sakana.ServedFromMirror");
     public static readonly HttpRequestOptionsKey<Action> ReportMirrorFailureCallbackKey = new("Sakana.ReportMirrorFailureCallback");
     internal static readonly HttpRequestOptionsKey<IReadOnlyList<string>> AllowedRedirectHostsOptionKey = new("Sakana.AllowedRedirectHosts");
+    internal static readonly HttpRequestOptionsKey<bool> MirrorOnlyOptionKey = new("Sakana.MirrorOnly");
     internal static readonly HttpRequestOptionsKey<bool> TrackMirrorTransferOptionKey = new("Sakana.TrackMirrorTransfer");
     internal static readonly HttpRequestOptionsKey<Action<bool?>> FinishMirrorTransferOptionKey = new("Sakana.FinishMirrorTransfer");
     private static readonly HttpRequestOptionsKey<ValidatedRedirect> ValidatedRedirectOptionKey = new("Sakana.ValidatedRedirect");
@@ -213,42 +217,74 @@ public sealed class SakanaNetworkHandler(NetworkRuntimeOptions options, HttpMess
 
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
+        if (request.RequestUri is { IdnHost: McimHost } directMcim)
+        {
+            var isMetadata = directMcim.AbsolutePath.StartsWith("/curseforge/v1/mods/", StringComparison.Ordinal);
+            var isFile = directMcim.AbsolutePath.StartsWith("/files/", StringComparison.Ordinal);
+            if (directMcim.Scheme != Uri.UriSchemeHttps || !directMcim.IsDefaultPort || directMcim.UserInfo.Length != 0 ||
+                (!isMetadata && !isFile) || (request.Headers.Range is not null && !isFile))
+            {
+                throw new HttpRequestException("Invalid MCIM request.");
+            }
+
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            deadline.CancelAfter(TimeSpan.FromSeconds(isMetadata ? 7 : 15));
+            return await SendMcimAsync(request, isMetadata, deadline.Token).ConfigureAwait(false);
+        }
+
+        var source = options.DownloadSource;
+        var requireMirror = request.Options.TryGetValue(MirrorOnlyOptionKey, out var mirrorOnly) && mirrorOnly;
         var bypassMirror = request.Options.TryGetValue(BypassMirrorOptionKey, out var bypass) && bypass;
-        if (bypassMirror || request.Method != HttpMethod.Get ||
-            request.Headers.Authorization is not null || request.Headers.Contains("Cookie") ||
-            request.RequestUri is not { } originalUri ||
-            TryRewriteToBmclApi(originalUri) is not { } mirrorUri)
+        var originalUri = request.RequestUri;
+        var canRoute = !bypassMirror && request.Method == HttpMethod.Get &&
+            request.Headers.Authorization is null && !request.Headers.Contains("Cookie") && originalUri is not null;
+        var bmclUri = canRoute
+            ? requireMirror ? GetStrictMirrorUri(originalUri!) : TryRewriteToBmclApi(originalUri!)
+            : null;
+        var mcimUri = canRoute && !requireMirror && source != DownloadSourcePreference.Official
+            ? GetMcimModrinthMetadataUri(request)
+            : null;
+
+        if (requireMirror)
+        {
+            if (bmclUri is null || source == DownloadSourcePreference.Official)
+            {
+                throw new HttpRequestException("This request cannot be sent to BMCLAPI.");
+            }
+
+            return await TrySendViaMirrorAsync(request, bmclUri, cancellationToken, requireMirror: true).ConfigureAwait(false)
+                   ?? throw new HttpRequestException("The mirrors could not provide the requested artifact.");
+        }
+
+        if (bmclUri is null && mcimUri is null)
         {
             return await SendWithRedirectsAsync(request, cancellationToken).ConfigureAwait(false);
         }
 
-        var effectiveSource = await ResolveEffectiveSourceAsync(cancellationToken).ConfigureAwait(false);
-        if (effectiveSource == DownloadSourcePreference.BmclApi)
+        Task<HttpResponseMessage?> TryMirrorAsync() => mcimUri is not null
+            ? TrySendMcimModrinthMetadataAsync(request, mcimUri, cancellationToken)
+            : TrySendViaMirrorAsync(request, bmclUri!, cancellationToken);
+
+        if (source == DownloadSourcePreference.BmclApi &&
+            await TryMirrorAsync().ConfigureAwait(false) is { } mirrorResponse)
         {
-            var mirrorResponse = await TrySendViaMirrorAsync(request, mirrorUri, cancellationToken).ConfigureAwait(false);
-            if (mirrorResponse is not null)
-            {
-                return mirrorResponse;
-            }
-        }
-        if (options.DownloadSource != DownloadSourcePreference.Auto)
-        {
-            return await SendWithRedirectsAsync(request, cancellationToken).ConfigureAwait(false);
+            return mirrorResponse;
         }
 
         using var officialTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        officialTimeout.CancelAfter(TimeSpan.FromSeconds(20));
-        var allowMirrorFallback = effectiveSource == DownloadSourcePreference.Official;
+        officialTimeout.CancelAfter(mcimUri is not null || IsLightweightMetadataRequest(originalUri!)
+            ? TimeSpan.FromSeconds(8)
+            : TimeSpan.FromSeconds(20));
         HttpResponseMessage officialResponse;
         try
         {
             officialResponse = await SendWithRedirectsAsync(request, officialTimeout.Token).ConfigureAwait(false);
         }
         catch (Exception exception) when (!cancellationToken.IsCancellationRequested &&
-            exception is HttpRequestException or OperationCanceledException)
+            exception is HttpRequestException or IOException or OperationCanceledException)
         {
-            if (allowMirrorFallback &&
-                await TrySendViaMirrorAsync(request, mirrorUri, cancellationToken).ConfigureAwait(false) is { } fallback)
+            if (source == DownloadSourcePreference.Auto &&
+                await TryMirrorAsync().ConfigureAwait(false) is { } fallback)
             {
                 return fallback;
             }
@@ -257,17 +293,20 @@ public sealed class SakanaNetworkHandler(NetworkRuntimeOptions options, HttpMess
             {
                 throw new HttpRequestException("The official download source did not return headers in time.", exception);
             }
+
             throw;
         }
 
-        if (!allowMirrorFallback || (int)officialResponse.StatusCode < 500)
+        var status = officialResponse.StatusCode;
+        if (source != DownloadSourcePreference.Auto ||
+            ((int)status < 500 && status is not (HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests)))
         {
             return officialResponse;
         }
 
         try
         {
-            var fallback = await TrySendViaMirrorAsync(request, mirrorUri, cancellationToken).ConfigureAwait(false);
+            var fallback = await TryMirrorAsync().ConfigureAwait(false);
             if (fallback is null)
             {
                 return officialResponse;
@@ -286,9 +325,11 @@ public sealed class SakanaNetworkHandler(NetworkRuntimeOptions options, HttpMess
     private async Task<HttpResponseMessage?> TrySendViaMirrorAsync(
         HttpRequestMessage originalRequest,
         Uri mirrorUri,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool requireMirror = false)
     {
-        if (!options.TryBeginMirrorRequest(out var isProbe))
+        var admitted = options.TryBeginMirrorRequest(out var isProbe);
+        if (!admitted && !requireMirror)
         {
             return null;
         }
@@ -300,17 +341,60 @@ public sealed class SakanaNetworkHandler(NetworkRuntimeOptions options, HttpMess
             using var mirrorRequest = CloneRequest(originalRequest, mirrorUri);
             using var mirrorTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             mirrorTimeout.CancelAfter(IsLightweightMetadataRequest(mirrorUri) ? TimeSpan.FromSeconds(8) : TimeSpan.FromSeconds(20));
-            var mirrorResponse = await SendWithRedirectsAsync(mirrorRequest, mirrorTimeout.Token).ConfigureAwait(false);
-            var mirrorFinalUri = mirrorResponse.RequestMessage?.RequestUri;
-            if ((mirrorResponse.IsSuccessStatusCode || mirrorResponse.StatusCode == HttpStatusCode.PartialContent) &&
-                mirrorFinalUri is { Scheme: "https" })
+            HttpResponseMessage? mirrorResponse;
+            if (requireMirror)
             {
-                deferCompletion = originalRequest.Options.TryGetValue(TrackMirrorTransferOptionKey, out var trackTransfer) && trackTransfer;
+                using var firstAttempt = CancellationTokenSource.CreateLinkedTokenSource(mirrorTimeout.Token);
+                firstAttempt.CancelAfter(IsLightweightMetadataRequest(mirrorUri) ? TimeSpan.FromSeconds(4) : TimeSpan.FromSeconds(10));
+                try
+                {
+                    mirrorResponse = await SendWithRedirectsAsync(mirrorRequest, firstAttempt.Token).ConfigureAwait(false);
+                }
+                catch (Exception exception) when (!cancellationToken.IsCancellationRequested &&
+                    exception is HttpRequestException or OperationCanceledException)
+                {
+                    mirrorResponse = null;
+                }
+            }
+            else
+            {
+                mirrorResponse = await SendWithRedirectsAsync(mirrorRequest, mirrorTimeout.Token).ConfigureAwait(false);
+            }
+
+            var isMavenRequest = mirrorUri.AbsolutePath.StartsWith(BmclMavenPath, StringComparison.Ordinal);
+            var nodeUri = mirrorResponse?.RequestMessage?.RequestUri ?? mirrorUri;
+            if ((requireMirror && mirrorResponse is not { IsSuccessStatusCode: true }) ||
+                (!nodeUri.IdnHost.Equals(mirrorUri.IdnHost, StringComparison.OrdinalIgnoreCase) &&
+                 mirrorResponse is not null &&
+                 (mirrorResponse.StatusCode == HttpStatusCode.Forbidden || (int)mirrorResponse.StatusCode >= 500 ||
+                  (isMavenRequest && mirrorResponse.StatusCode == HttpStatusCode.NotFound))))
+            {
+                // Cernet can exclude the failed site and choose a node eligible for this connection.
+                // For other resources, let BMCLAPI pick a node again within the same deadline.
+                mirrorResponse?.Dispose();
+                var retryUri = isMavenRequest
+                    ? GetCernetMavenRetryUri(mirrorUri, nodeUri)
+                    : mirrorUri;
+                using var retryRequest = CloneRequest(originalRequest, retryUri);
+                mirrorResponse = await SendWithRedirectsAsync(retryRequest, mirrorTimeout.Token).ConfigureAwait(false);
+            }
+
+            if (mirrorResponse is null)
+            {
+                return null;
+            }
+
+            var mirrorFinalUri = mirrorResponse.RequestMessage?.RequestUri;
+            if (mirrorResponse.IsSuccessStatusCode && mirrorFinalUri is { Scheme: "https" } &&
+                (!requireMirror || !IsOfficialDownloadHost(mirrorFinalUri.IdnHost)))
+            {
+                deferCompletion = admitted &&
+                    originalRequest.Options.TryGetValue(TrackMirrorTransferOptionKey, out var trackTransfer) && trackTransfer;
                 if (deferCompletion)
                 {
                     originalRequest.Options.Set(FinishMirrorTransferOptionKey, success => options.FinishMirrorRequest(isProbe, success));
                 }
-                else
+                else if (admitted)
                 {
                     succeeded = true;
                     originalRequest.Options.Set(ReportMirrorFailureCallbackKey, () => options.RecordMirrorFailure());
@@ -340,7 +424,7 @@ public sealed class SakanaNetworkHandler(NetworkRuntimeOptions options, HttpMess
         }
         finally
         {
-            if (!deferCompletion)
+            if (admitted && !deferCompletion)
             {
                 options.FinishMirrorRequest(isProbe, succeeded);
             }
@@ -349,101 +433,86 @@ public sealed class SakanaNetworkHandler(NetworkRuntimeOptions options, HttpMess
         return null;
     }
 
+    private static Uri? GetStrictMirrorUri(Uri original)
+    {
+        if (original.Scheme != Uri.UriSchemeHttps || !original.IsDefaultPort || !string.IsNullOrEmpty(original.UserInfo))
+        {
+            return null;
+        }
+
+        if (original.IdnHost.Equals(BmclApiHost, StringComparison.OrdinalIgnoreCase))
+        {
+            return original.AbsolutePath.Length > BmclMavenPath.Length &&
+                   original.AbsolutePath.StartsWith(BmclMavenPath, StringComparison.Ordinal)
+                ? original
+                : null;
+        }
+
+        var mirrorUri = TryRewriteToBmclApi(original);
+        return mirrorUri is not null &&
+               (mirrorUri.AbsolutePath.StartsWith(BmclMavenPath, StringComparison.Ordinal) || IsMojangClientMappingsUri(original))
+            ? mirrorUri
+            : null;
+    }
+
+    private static bool IsMojangClientMappingsUri(Uri uri)
+    {
+        const string prefix = "/v1/objects/";
+        const string suffix = "/client.txt";
+        const int hashLength = 40;
+        var path = uri.AbsolutePath;
+        if (uri.IdnHost is not ("piston-data.mojang.com" or "launcher.mojang.com") ||
+            path.Length != prefix.Length + hashLength + suffix.Length ||
+            !path.StartsWith(prefix, StringComparison.Ordinal) ||
+            !path.EndsWith(suffix, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        foreach (var character in path.AsSpan(prefix.Length, hashLength))
+        {
+            if (!char.IsAsciiHexDigit(character))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static Uri GetCernetMavenRetryUri(Uri mirrorUri, Uri failedNode)
+    {
+        // MirrorZ site labels differ from some campus DNS labels. Unknown sites use regular selection.
+        var siteLabel = failedNode.IdnHost.Split('.') is [.., var campus, "edu", "cn"]
+            ? campus switch
+            {
+                "qlu" => "qlut",
+                "cqu" or "hit" or "jcut" or "lzu" or "nju" or "nyist" or "ustc" => campus,
+                _ => null
+            }
+            : null;
+        var redirectHost = siteLabel is null ? CernetMirrorHost : $"avoid{siteLabel}.{CernetMirrorHost}";
+        return new Uri($"https://{redirectHost}/bmclapi/{mirrorUri.PathAndQuery[BmclMavenPath.Length..]}");
+    }
+
+    private static bool IsOfficialDownloadHost(string host)
+    {
+        var dnsName = host.TrimEnd('.');
+        return OfficialDownloadDomains.Any(domain => dnsName.Equals(domain, StringComparison.OrdinalIgnoreCase) ||
+                                                  dnsName.EndsWith("." + domain, StringComparison.OrdinalIgnoreCase));
+    }
+
     private static bool IsLightweightMetadataRequest(Uri uri)
     {
         var path = uri.AbsolutePath;
         return path.EndsWith(".xml", StringComparison.OrdinalIgnoreCase) ||
                path.EndsWith(".json", StringComparison.OrdinalIgnoreCase) ||
                path.EndsWith(".sha1", StringComparison.OrdinalIgnoreCase) ||
+               path.EndsWith(".sha512", StringComparison.OrdinalIgnoreCase) ||
+               path.EndsWith(".asc", StringComparison.OrdinalIgnoreCase) ||
                path.EndsWith(".md5", StringComparison.OrdinalIgnoreCase) ||
                path.StartsWith("/forge/minecraft/", StringComparison.OrdinalIgnoreCase) ||
                path.StartsWith("/neoforge/list/", StringComparison.OrdinalIgnoreCase);
-    }
-
-    private async Task<DownloadSourcePreference> ResolveEffectiveSourceAsync(CancellationToken cancellationToken)
-    {
-        var configured = options.DownloadSource;
-        if (configured != DownloadSourcePreference.Auto)
-        {
-            return configured;
-        }
-
-        if (options.IsAutoProbeFresh(AutoProbeCacheTtl) && options.ResolvedAutoSource is { } cached)
-        {
-            return cached;
-        }
-
-        await _autoProbeLock.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
-        {
-            if (options.IsAutoProbeFresh(AutoProbeCacheTtl) && options.ResolvedAutoSource is { } cachedInside)
-            {
-                return cachedInside;
-            }
-
-            using var probeTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            probeTimeout.CancelAfter(TimeSpan.FromSeconds(4));
-
-            var officialTask = MeasureInnerProbeAsync(OfficialProbeUri, probeTimeout.Token);
-            var bmclTask = MeasureInnerProbeAsync(BmclProbeUri, probeTimeout.Token);
-            await Task.WhenAll(officialTask, bmclTask).ConfigureAwait(false);
-
-            var winner = ChooseFasterSource(officialTask.Result, bmclTask.Result);
-            options.LastOfficialLatencyMs = officialTask.Result;
-            options.LastBmclApiLatencyMs = bmclTask.Result;
-            options.ResolvedAutoSource = winner;
-            return winner;
-        }
-        catch
-        {
-            return DownloadSourcePreference.Official;
-        }
-        finally
-        {
-            _autoProbeLock.Release();
-        }
-    }
-
-    private async Task<int?> MeasureInnerProbeAsync(Uri uri, CancellationToken cancellationToken)
-    {
-        var sw = Stopwatch.StartNew();
-        try
-        {
-            using var req = new HttpRequestMessage(HttpMethod.Head, uri);
-            using var resp = await SendWithRedirectsAsync(req, cancellationToken).ConfigureAwait(false);
-            if (!resp.IsSuccessStatusCode)
-            {
-                return null;
-            }
-
-            sw.Stop();
-            return (int)Math.Max(1, sw.ElapsedMilliseconds);
-        }
-        catch
-        {
-            return null;
-        }
-    }
-
-    private static async Task<int?> MeasureProbeLatencyMsAsync(HttpClient client, Uri uri, CancellationToken cancellationToken)
-    {
-        var sw = Stopwatch.StartNew();
-        try
-        {
-            using var req = new HttpRequestMessage(HttpMethod.Head, uri);
-            using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
-            if (!resp.IsSuccessStatusCode)
-            {
-                return null;
-            }
-
-            sw.Stop();
-            return (int)Math.Max(1, sw.ElapsedMilliseconds);
-        }
-        catch
-        {
-            return null;
-        }
     }
 
     private async Task<HttpResponseMessage> SendWithRedirectsAsync(HttpRequestMessage original, CancellationToken cancellationToken)
@@ -467,6 +536,8 @@ public sealed class SakanaNetworkHandler(NetworkRuntimeOptions options, HttpMess
                 if (redirects >= 5 || !Uri.TryCreate(current, location, out var target) ||
                     target.Scheme != Uri.UriSchemeHttps || !target.IsDefaultPort || target.IsLoopback ||
                     !string.IsNullOrEmpty(target.UserInfo) ||
+                    (original.Options.TryGetValue(MirrorOnlyOptionKey, out var mirrorOnly) && mirrorOnly &&
+                     (target.HostNameType is UriHostNameType.IPv4 or UriHostNameType.IPv6 || IsOfficialDownloadHost(target.IdnHost))) ||
                     (original.Options.TryGetValue(AllowedRedirectHostsOptionKey, out var allowlist) &&
                      !allowlist.Any(host => target.IdnHost.Equals(host, StringComparison.OrdinalIgnoreCase) ||
                          target.IdnHost.EndsWith("." + host, StringComparison.OrdinalIgnoreCase))))

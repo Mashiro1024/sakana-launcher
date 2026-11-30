@@ -1,14 +1,18 @@
 namespace Sakana.Domain;
 
 /// <summary>
-/// Shared runtime limit for file downloads. A single instance is used by all download services,
+/// Shared runtime limits for download connections. A single instance is used by all download services,
 /// so the configured limit is honored even when more than one download batch is active.
 /// </summary>
 public sealed class DownloadConcurrencyOptions
 {
+    public const int DefaultConnectionsPerFile = 4;
+    public const int MaximumConnectionsPerFile = 8;
+
     private readonly object _sync = new();
     private readonly LinkedList<Waiter> _waiters = new();
     private int _maxConcurrentDownloads;
+    private int _maxConnectionsPerFile = DefaultConnectionsPerFile;
     private int _activeDownloads;
 
     public DownloadConcurrencyOptions(int maxConcurrentDownloads = 8)
@@ -42,6 +46,12 @@ public sealed class DownloadConcurrencyOptions
 
             CompleteGrantedWaiters(granted);
         }
+    }
+
+    public int MaxConnectionsPerFile
+    {
+        get => Volatile.Read(ref _maxConnectionsPerFile);
+        set => Volatile.Write(ref _maxConnectionsPerFile, Math.Clamp(value, 1, MaximumConnectionsPerFile));
     }
 
     public bool TryAcquire(out IDisposable? lease)

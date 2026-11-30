@@ -113,7 +113,10 @@ try {
         "Assets\Fonts\NotoSansCJKsc-Regular.otf",
         "Assets\Fonts\NotoSerif-VF.ttf",
         "Assets\Fonts\NotoSerifCJKsc-Regular.otf",
-        "Assets\Fonts\LICENSES.txt"
+        "Assets\Fonts\LICENSES.txt",
+        "Assets\Licenses\BouncyCastle.Cryptography.md",
+        "Assets\Licenses\BouncyCastle.BZip2.txt",
+        "LICENSE"
     )
     foreach ($rel in $requiredFiles) {
         $full = Join-Path $stageDir $rel

@@ -2,12 +2,7 @@ namespace Sakana.Domain;
 
 public sealed record CurseForgeModpackFile(long ProjectId, long FileId, bool Required);
 
-public sealed record CurseForgeManualDownload(
-    long ProjectId,
-    long FileId,
-    string FileName,
-    string ProjectName,
-    string OfficialPageUrl);
+public sealed record CurseForgeManualDownload(long ProjectId, long FileId);
 
 public sealed record CurseForgeModpackDescription(
     string Name,

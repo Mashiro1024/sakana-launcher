@@ -66,7 +66,6 @@ public sealed partial class SettingsPage : Page
             ApplyProxyUiState();
             UpdateSystemMemoryBadge();
             RenderJavaCoverageSummary();
-            AppLanguageService.SetText(DownloadConcurrencyValueText, $"{(int)Math.Round(DownloadConcurrencySlider.Value)} 个文件");
             BuildJavaDownloadOptions();
             if (_lastDetectedJava.Count > 0)
             {
@@ -85,6 +84,7 @@ public sealed partial class SettingsPage : Page
             }
 
             AppLanguageService.ApplyToElementTree(this);
+            UpdateDownloadConnectionLabels();
         });
     }
 
@@ -239,12 +239,14 @@ public sealed partial class SettingsPage : Page
             await ViewModel.LoadAsync();
             ApplyGlobalLaunchSettings(ViewModel.GlobalLaunchSettings);
             DownloadConcurrencySlider.Value = ViewModel.MaxConcurrentDownloads;
+            MaxConnectionsPerFileSlider.Value = ViewModel.MaxConnectionsPerFile;
+            UpdateDownloadConnectionLabels();
             DownloadSourceCombo.SelectedItem = DownloadSourceCombo.Items
                 .OfType<ComboBoxItem>()
                 .FirstOrDefault(item => string.Equals(item.Tag?.ToString(), ViewModel.DownloadSource.ToString(), StringComparison.OrdinalIgnoreCase))
                 ?? DownloadSourceCombo.Items[0];
             ApplyProxyUiState();
-            AppVersionText.Text = $"Sakana {typeof(App).Assembly.GetName().Version?.ToString(3) ?? "26.1.1"}";
+            AppVersionText.Text = $"Sakana {typeof(App).Assembly.GetName().Version?.ToString(3) ?? "26.1.2"}";
             ThemeCombo.SelectedItem = ThemeCombo.Items
                 .OfType<ComboBoxItem>()
                 .FirstOrDefault(item => string.Equals(item.Tag?.ToString(), ViewModel.Theme.ToString(), StringComparison.Ordinal));
@@ -1145,38 +1147,6 @@ public sealed partial class SettingsPage : Page
         CleanOldLogsCheckBox.Content = AppLanguageService.T($"清理 7 天前的历史启动器日志（{summary.OldLogFileCount:N0} 个文件，{FormatSize(summary.OldLogBytes)}）");
     }
 
-    private async void ProbeDownloadSources_Click(object sender, RoutedEventArgs e)
-    {
-        try
-        {
-            ProbeDownloadSourceButton.IsEnabled = false;
-            ProbeDownloadSourceButton.Content = "测速中…";
-            DownloadSourceProbeText.Text = "正在并发测试官方源与 BMCLAPI 响应延迟…";
-
-            var probeOptions = new NetworkRuntimeOptions
-            {
-                DownloadSource = DownloadSourcePreference.Auto,
-                ProxyAddress = App.CurrentApp.NetworkRuntimeOptions.ProxyAddress,
-                ProxyUsername = App.CurrentApp.NetworkRuntimeOptions.ProxyUsername,
-                ProxyPassword = App.CurrentApp.NetworkRuntimeOptions.ProxyPassword
-            };
-            var result = await Sakana.Minecraft.SakanaNetworkHandler.ProbeSourcesAsync(probeOptions);
-            var officialStr = result.OfficialLatencyMs is int o ? $"{o} ms" : "超时/不可达";
-            var bmclStr = result.BmclApiLatencyMs is int b ? $"{b} ms" : "超时/不可达";
-            var recStr = result.RecommendedSource == DownloadSourcePreference.BmclApi ? "BMCLAPI 国内镜像" : "官方源";
-            DownloadSourceProbeText.Text = $"测速完成 · 官方源：{officialStr} · BMCLAPI：{bmclStr} · 当前自动优选：{recStr}";
-        }
-        catch (Exception ex)
-        {
-            DownloadSourceProbeText.Text = $"测速失败：{ex.Message}";
-        }
-        finally
-        {
-            ProbeDownloadSourceButton.IsEnabled = true;
-            ProbeDownloadSourceButton.Content = "测速检测";
-        }
-    }
-
     private async void ChangeDataDirectory_Click(object sender, RoutedEventArgs e)
     {
         try
@@ -1629,18 +1599,38 @@ public sealed partial class SettingsPage : Page
         }
     }
 
-    private void DownloadConcurrencySlider_ValueChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
+    private void DownloadConcurrencySlider_ValueChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e) =>
+        UpdateDownloadConnectionLabels();
+
+    private void UpdateDownloadConnectionLabels()
     {
-        var value = (int)Math.Round(e.NewValue);
-        AppLanguageService.SetText(DownloadConcurrencyValueText, $"{value} 个文件");
+        if (DownloadConcurrencySlider is { } totalSlider && DownloadConcurrencyValueText is { } totalBadge)
+        {
+            totalBadge.Text = AppLanguageService.Format("{0} 个连接", (int)Math.Round(totalSlider.Value));
+        }
+
+        if (MaxConnectionsPerFileSlider is { } perFileSlider && MaxConnectionsPerFileValueText is { } perFileBadge)
+        {
+            perFileBadge.Text = AppLanguageService.Format("{0} 个连接", (int)Math.Round(perFileSlider.Value));
+        }
     }
 
     private async void SaveDownloadConcurrency_Click(object sender, RoutedEventArgs e)
     {
-        if (!IsWholeNumber(DownloadConcurrencySlider.Value) || DownloadConcurrencySlider.Value is < 1 or > 256)
+        var totalConnections = DownloadConcurrencySlider.Value;
+        var perFileConnections = MaxConnectionsPerFileSlider.Value;
+        if (!IsWholeNumber(totalConnections) || totalConnections is < 1 or > 256)
         {
             SavedInfoBar.Severity = InfoBarSeverity.Error;
-            SavedInfoBar.Message = "同时下载文件数必须是 1 到 256 之间的整数。";
+            SavedInfoBar.Message = AppLanguageService.T("最大并发连接数必须是 1 到 256 之间的整数。");
+            SavedInfoBar.IsOpen = true;
+            return;
+        }
+
+        if (!IsWholeNumber(perFileConnections) || perFileConnections is < 1 or > 8)
+        {
+            SavedInfoBar.Severity = InfoBarSeverity.Error;
+            SavedInfoBar.Message = AppLanguageService.T("单文件最大连接数必须是 1 到 8 之间的整数。");
             SavedInfoBar.IsOpen = true;
             return;
         }
@@ -1653,18 +1643,20 @@ public sealed partial class SettingsPage : Page
         try
         {
             await ViewModel.SaveNetworkSettingsAsync(source, ViewModel.ProxyAddress);
-            await ViewModel.SaveMaxConcurrentDownloadsAsync((int)DownloadConcurrencySlider.Value);
+            await ViewModel.SaveDownloadConcurrencyAsync((int)totalConnections, (int)perFileConnections);
             await App.CurrentApp.Logger.InformationAsync(
                 "settings.download_concurrency_saved",
-                $"Network settings saved: Source={source}, Concurrency={ViewModel.MaxConcurrentDownloads}.");
+                $"Network settings saved: Source={source}, MaxConnections={ViewModel.MaxConcurrentDownloads}, MaxConnectionsPerFile={ViewModel.MaxConnectionsPerFile}.");
             SavedInfoBar.Severity = InfoBarSeverity.Success;
             var sourceName = source switch
             {
-                DownloadSourcePreference.Auto => "自动优选",
-                DownloadSourcePreference.BmclApi => "BMCLAPI 镜像",
-                _ => "官方源"
+                DownloadSourcePreference.Official => "仅使用官方源",
+                DownloadSourcePreference.BmclApi => "使用镜像源",
+                _ => "官方优先，镜像备用"
             };
-            SavedInfoBar.Message = AppLanguageService.Format("已保存：{0}，最多同时下载 {1} 个文件。", AppLanguageService.T(sourceName), ViewModel.MaxConcurrentDownloads);
+            SavedInfoBar.Message = AppLanguageService.Format(
+                "已保存 {0}。最多同时使用 {1} 个连接，单文件最多 {2} 个。",
+                AppLanguageService.T(sourceName), ViewModel.MaxConcurrentDownloads, ViewModel.MaxConnectionsPerFile);
             SavedInfoBar.IsOpen = true;
         }
         catch (Exception exception)
@@ -1803,7 +1795,7 @@ public sealed partial class SettingsPage : Page
         }
 
         TestProxyConnectionButton.IsEnabled = false;
-        ProxyTestStatusText.Text = "正在测试代理连通性（不修改当前已保存配置）…";
+        ProxyTestStatusText.Text = AppLanguageService.T("正在检查代理连接…");
         try
         {
             var isCustom = mode is ProxyMode.Socks5 or ProxyMode.Http;
@@ -1822,21 +1814,14 @@ public sealed partial class SettingsPage : Page
                 ProxyUsername = testUser,
                 ProxyPassword = effectivePass
             };
-            var result = await Sakana.Minecraft.SakanaNetworkHandler.ProbeSourcesAsync(probeOptions);
-            if (result.OfficialLatencyMs is int o || result.BmclApiLatencyMs is int b)
-            {
-                var officialLabel = result.OfficialLatencyMs is int om ? $"{om} ms" : "超时";
-                var mirrorLabel = result.BmclApiLatencyMs is int bm ? $"{bm} ms" : "超时";
-                ProxyTestStatusText.Text = $"连通正常 · 官方源：{officialLabel} · BMCLAPI：{mirrorLabel}";
-            }
-            else
-            {
-                ProxyTestStatusText.Text = "连接超时或代理拒绝访问，请核对代理类型、地址端口与认证信息。";
-            }
+            var reachable = await Sakana.Minecraft.SakanaNetworkHandler.CheckProxyConnectivityAsync(probeOptions);
+            ProxyTestStatusText.Text = AppLanguageService.T(reachable
+                ? "代理连接正常。"
+                : "连接超时或代理拒绝访问，请检查地址、端口和认证信息。");
         }
         catch (Exception exception)
         {
-            ProxyTestStatusText.Text = $"测试失败：{SensitiveDataRedactor.Redact(exception.Message)}";
+            ProxyTestStatusText.Text = AppLanguageService.Format("代理连接测试失败。{0}", SensitiveDataRedactor.Redact(exception.Message));
         }
         finally
         {

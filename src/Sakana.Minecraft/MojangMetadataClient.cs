@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Security.Cryptography;
 using System.Text.Json;
 using Sakana.Application;
 using Sakana.Domain;
@@ -62,7 +61,7 @@ public sealed class MojangMetadataClient : IMinecraftVersionCatalog
         if (File.Exists(cachePath))
         {
             var cachedBytes = await File.ReadAllBytesAsync(cachePath, cancellationToken);
-            if (HasExpectedSha1(cachedBytes, entry.Sha1))
+            if (MojangVerifiedMetadata.HasExpectedSha1(cachedBytes, entry.Sha1))
             {
                 return (DeserializeMetadata(cachedBytes, versionId, entry.Type), cachedBytes);
             }
@@ -70,11 +69,8 @@ public sealed class MojangMetadataClient : IMinecraftVersionCatalog
             File.Delete(cachePath);
         }
 
-        var bytes = await _httpClient.GetByteArrayAsync(entry.Url, cancellationToken);
-        if (!HasExpectedSha1(bytes, entry.Sha1))
-        {
-            throw new InvalidDataException($"The official metadata for Minecraft {versionId} failed its SHA-1 check.");
-        }
+        var bytes = await MojangVerifiedMetadata.GetBytesAsync(
+            _httpClient, entry.Url, entry.Sha1, $"The official metadata for Minecraft {versionId} failed its SHA-1 check.", cancellationToken);
 
         await WriteAtomicallyAsync(cachePath, bytes, cancellationToken);
         return (DeserializeMetadata(bytes, versionId, entry.Type), bytes);
@@ -115,19 +111,43 @@ public sealed class MojangMetadataClient : IMinecraftVersionCatalog
 
         var metadata = JsonSerializer.Deserialize<MojangVersionMetadata>(bytes, JsonOptions)
             ?? throw new InvalidDataException($"{loaderType}'s generated launcher profile was empty or invalid.");
-        var loaderMarker = loaderType == MinecraftLoaderType.Forge ? "forge" : "neoforge";
         if (string.IsNullOrWhiteSpace(metadata.Id) ||
             metadata.Id.Length > 160 ||
             metadata.Id.Any(character => !char.IsAsciiLetterOrDigit(character) && character is not '.' and not '_' and not '-' and not '+') ||
             !string.Equals(metadata.InheritsFrom, expectedMinecraftVersion, StringComparison.Ordinal) ||
-            !metadata.Id.Contains(loaderMarker, StringComparison.OrdinalIgnoreCase) ||
-            !metadata.Id.EndsWith($"-{expectedLoaderVersion}", StringComparison.OrdinalIgnoreCase) ||
+            !MatchesForgeFamilyProfileId(metadata.Id, loaderType, expectedLoaderVersion, expectedMinecraftVersion) ||
             string.IsNullOrWhiteSpace(metadata.MainClass))
         {
             throw new InvalidDataException($"The generated {loaderType} profile did not match Minecraft {expectedMinecraftVersion} / {expectedLoaderVersion}.");
         }
 
         return metadata;
+    }
+
+    private static bool MatchesForgeFamilyProfileId(
+        string id,
+        MinecraftLoaderType loaderType,
+        string loaderVersion,
+        string minecraftVersion)
+    {
+        if (loaderType == MinecraftLoaderType.NeoForge && minecraftVersion == "1.20.1")
+        {
+            const string gameVersionPrefix = "1.20.1-";
+            if (loaderVersion.StartsWith(gameVersionPrefix, StringComparison.Ordinal))
+            {
+                loaderVersion = loaderVersion[gameVersionPrefix.Length..];
+            }
+
+            // The 1.20.1 NeoForge installer still uses Forge's legacy profile name.
+            return !string.IsNullOrWhiteSpace(loaderVersion) &&
+                   id.Equals($"{gameVersionPrefix}forge-{loaderVersion}", StringComparison.OrdinalIgnoreCase);
+        }
+
+        var isNeoForge = id.Contains("neoforge", StringComparison.OrdinalIgnoreCase);
+        return id.EndsWith($"-{loaderVersion}", StringComparison.OrdinalIgnoreCase) &&
+            (loaderType == MinecraftLoaderType.NeoForge
+                ? isNeoForge
+                : !isNeoForge && id.Contains("forge", StringComparison.OrdinalIgnoreCase));
     }
 
     private async Task<MojangVersionManifest> GetManifestAsync(CancellationToken cancellationToken)
@@ -242,17 +262,6 @@ public sealed class MojangMetadataClient : IMinecraftVersionCatalog
 
         metadata.VersionType = versionType;
         return metadata;
-    }
-
-    private static bool HasExpectedSha1(ReadOnlySpan<byte> bytes, string? expectedSha1)
-    {
-        if (string.IsNullOrWhiteSpace(expectedSha1))
-        {
-            return true;
-        }
-
-        var actual = Convert.ToHexString(SHA1.HashData(bytes));
-        return actual.Equals(expectedSha1, StringComparison.OrdinalIgnoreCase);
     }
 
     private static async Task WriteAtomicallyAsync(string path, byte[] bytes, CancellationToken cancellationToken)

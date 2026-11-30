@@ -9,7 +9,7 @@ Sakana is an independent Windows 11 launcher for Minecraft: Java Edition, built 
 ## Highlights
 
 - **Isolated instances**: Create and manage Vanilla, Fabric, Quilt, Forge, and NeoForge instances with groups, tags, search, and custom icons.
-- **Multi-format local import**: Auto-detect and import Modrinth `.mrpack`, CurseForge `manifest.json` `.zip` (pure local parsing with manual completion list), MultiMC / Prism `.zip`, generic `.zip` modpacks (auto layout/version/loader inference), Sakana `.sakanapack`, and `.minecraft` / PCL2 / HMCL directories.
+- **Multi-format local import**: Auto-detect and import Modrinth `.mrpack`, CurseForge `manifest.json` `.zip` (local manifest parsing with optional automatic downloads when mirrors are available), MultiMC / Prism `.zip`, generic `.zip` modpacks (auto layout/version/loader inference), Sakana `.sakanapack`, and `.minecraft` / PCL2 / HMCL directories.
 - **Advanced mod management**: Virtualized mod lists, duplicate `ModId` conflict detection, status filtering and sorting, mod inspector, selective batch updates, Markdown/TXT modlist export, and smart `.mrpack` export with automatic Modrinth SHA-512 matching.
 - **Worlds, servers & media**: Per-instance world NBT inspection, atomic ZIP backup/restore, server list import with Quick Play, real-time UTF-8/GBK game logs with crash diagnosis, and a screenshot gallery.
 - **Accounts & skin wardrobe**: Multi-account Microsoft OAuth 2.0 PKCE sign-in, 3D front/back skin/cape/elytra preview, and local skin wardrobe.
@@ -60,7 +60,7 @@ dotnet run
 .\scripts\package-release.ps1 -Runtime win-x64
 ```
 
-Outputs `Sakana_Launcher_26.1.1_x64_Setup.exe`, `Sakana_Launcher_26.1.1_win-x64.zip`, Velopack update feed (`releases.win.json` / `.nupkg`), and `SHA256SUMS-win-x64.txt` under `artifacts\releases\win-x64\`.
+Outputs `Sakana_Launcher_26.1.2_x64_Setup.exe`, `Sakana_Launcher_26.1.2_win-x64.zip`, Velopack update feed (`releases.win.json` / `.nupkg`), and `SHA256SUMS-win-x64.txt` under `artifacts\releases\win-x64\`.
 
 Sakana stores launcher data under `%LOCALAPPDATA%\Sakana`.
 
@@ -84,4 +84,4 @@ Third-party NuGet packages, bundled SIL OFL 1.1 fonts (`src/Sakana.App/Assets/Fo
 
 ## Third-party Services
 
-Sakana uses Mojang/Microsoft services for Minecraft metadata, game files, Java runtime components, and account verification, and Modrinth for online mods and content. Each provider's terms apply when using its services.
+Sakana uses Mojang/Microsoft services for Minecraft metadata, game files, Java runtime components, and account verification, and Modrinth for online mods and content. The default download setting tries official sources before mirrors. The mirror setting prefers BMCLAPI for game files and loaders and MCIM for Modrinth browsing and CurseForge files that allow third-party distribution. CurseForge files with missing permissions, download information or verification remain in the manual list. Opening a manual CurseForge file link can use CFWidget or MCIM to resolve the public project ID. Each provider's terms apply when using its services.

@@ -151,7 +151,7 @@ public sealed class ModrinthModCatalog(
         var facetsJson = Uri.EscapeDataString(JsonSerializer.Serialize(facets));
         var queryPart = $"query={Uri.EscapeDataString(normalizedQuery)}&";
         var uri = BuildSearchUri(queryPart, facetsJson, sortOrder, offset);
-        using var response = await httpClient.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        using var response = await GetBrowsingMetadataAsync(uri, cancellationToken);
         response.EnsureSuccessStatusCode();
         var result = await response.Content.ReadFromJsonAsync<SearchResponse>(JsonOptions, cancellationToken)
             ?? throw new InvalidDataException("Modrinth returned an empty search response.");
@@ -166,7 +166,7 @@ public sealed class ModrinthModCatalog(
     {
         ValidateFabricProfile(profile);
         var normalizedProjectId = ValidateIdentifier(projectId, nameof(projectId));
-        var versions = await GetProjectVersionsAsync(normalizedProjectId, profile, GetLoaderSlug(profile.LoaderType), cancellationToken);
+        var versions = await GetProjectVersionsAsync(normalizedProjectId, profile, GetLoaderSlug(profile.LoaderType), cancellationToken, browse: true);
         return versions
             .Where(version => IsCompatible(version, profile) && TryGetPrimaryJar(version, out _))
             .OrderBy(version => VersionTypeOrder(version.VersionType))
@@ -218,7 +218,7 @@ public sealed class ModrinthModCatalog(
         var facetsJson = Uri.EscapeDataString(JsonSerializer.Serialize(facets));
         var queryPart = $"query={Uri.EscapeDataString(normalizedQuery)}&";
         var uri = BuildSearchUri(queryPart, facetsJson, sortOrder, offset);
-        using var response = await httpClient.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        using var response = await GetBrowsingMetadataAsync(uri, cancellationToken);
         response.EnsureSuccessStatusCode();
         var result = await response.Content.ReadFromJsonAsync<SearchResponse>(JsonOptions, cancellationToken)
             ?? throw new InvalidDataException("Modrinth returned an empty search response.");
@@ -234,7 +234,7 @@ public sealed class ModrinthModCatalog(
     {
         ValidateContentProfile(profile);
         var normalizedProjectId = ValidateIdentifier(projectId, nameof(projectId));
-        var versions = await GetProjectVersionsAsync(normalizedProjectId, profile, loaderFilter: null, cancellationToken: cancellationToken);
+        var versions = await GetProjectVersionsAsync(normalizedProjectId, profile, loaderFilter: null, cancellationToken, browse: true);
         return versions
             .Where(version => IsListed(version) && version.GameVersions.Contains(profile.VersionId, StringComparer.Ordinal) &&
                 (kind switch
@@ -305,7 +305,7 @@ public sealed class ModrinthModCatalog(
         var facetsJson = Uri.EscapeDataString(JsonSerializer.Serialize(facets));
         var queryPart = $"query={Uri.EscapeDataString(normalizedQuery)}&";
         var uri = BuildSearchUri(queryPart, facetsJson, sortOrder, offset);
-        using var response = await httpClient.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        using var response = await GetBrowsingMetadataAsync(uri, cancellationToken);
         response.EnsureSuccessStatusCode();
         var result = await response.Content.ReadFromJsonAsync<SearchResponse>(JsonOptions, cancellationToken)
             ?? throw new InvalidDataException("Modrinth returned an empty search response.");
@@ -317,14 +317,14 @@ public sealed class ModrinthModCatalog(
         CancellationToken cancellationToken = default)
     {
         var normalizedProjectId = ValidateIdentifier(projectId, nameof(projectId));
-        var projectType = await GetProjectTypeAsync(normalizedProjectId, cancellationToken);
+        var projectType = await GetProjectTypeAsync(normalizedProjectId, cancellationToken, browse: true);
         if (!string.Equals(projectType, "modpack", StringComparison.OrdinalIgnoreCase))
         {
             throw new InvalidDataException("The selected Modrinth project is not a modpack.");
         }
 
         var uri = new Uri($"{ApiRoot}/project/{Uri.EscapeDataString(normalizedProjectId)}/version?include_changelog=false");
-        using var response = await httpClient.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        using var response = await GetBrowsingMetadataAsync(uri, cancellationToken);
         response.EnsureSuccessStatusCode();
         var versions = await response.Content.ReadFromJsonAsync<List<CatalogVersion>>(JsonOptions, cancellationToken)
             ?? throw new InvalidDataException("Modrinth returned an empty version list.");
@@ -1150,17 +1150,26 @@ public sealed class ModrinthModCatalog(
         string projectId,
         InstanceProfile profile,
         string? loaderFilter,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, bool browse = false)
     {
         var gameVersions = Uri.EscapeDataString(JsonSerializer.Serialize(new[] { profile.VersionId }));
         var loaders = loaderFilter is null
             ? string.Empty
             : $"loaders={Uri.EscapeDataString(JsonSerializer.Serialize(new[] { loaderFilter }))}&";
         var uri = new Uri($"{ApiRoot}/project/{Uri.EscapeDataString(projectId)}/version?{loaders}game_versions={gameVersions}&include_changelog=false");
-        using var response = await httpClient.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        using var response = browse
+            ? await GetBrowsingMetadataAsync(uri, cancellationToken)
+            : await httpClient.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
         response.EnsureSuccessStatusCode();
         return await response.Content.ReadFromJsonAsync<List<CatalogVersion>>(JsonOptions, cancellationToken)
             ?? throw new InvalidDataException("Modrinth returned an empty version list.");
+    }
+
+    private async Task<HttpResponseMessage> GetBrowsingMetadataAsync(Uri uri, CancellationToken cancellationToken)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+        request.Options.Set(SakanaNetworkHandler.AllowMcimMetadataOptionKey, true);
+        return await httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
     }
 
     private async Task<CatalogVersion> GetVersionAsync(string versionId, CancellationToken cancellationToken)
@@ -1172,10 +1181,12 @@ public sealed class ModrinthModCatalog(
             ?? throw new InvalidDataException("Modrinth returned an empty mod version.");
     }
 
-    private async Task<string> GetProjectTypeAsync(string projectId, CancellationToken cancellationToken)
+    private async Task<string> GetProjectTypeAsync(string projectId, CancellationToken cancellationToken, bool browse = false)
     {
         var uri = new Uri($"{ApiRoot}/project/{Uri.EscapeDataString(ValidateIdentifier(projectId, "project ID"))}");
-        using var response = await httpClient.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        using var response = browse
+            ? await GetBrowsingMetadataAsync(uri, cancellationToken)
+            : await httpClient.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
         response.EnsureSuccessStatusCode();
         var project = await response.Content.ReadFromJsonAsync<CatalogProject>(JsonOptions, cancellationToken)
             ?? throw new InvalidDataException("Modrinth returned an empty project.");
@@ -1461,7 +1472,7 @@ public sealed class ModrinthModCatalog(
     {
         var normalizedId = ValidateIdentifier(projectId, nameof(projectId));
         var uri = new Uri($"{ApiRoot}/project/{Uri.EscapeDataString(normalizedId)}");
-        using var response = await httpClient.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        using var response = await GetBrowsingMetadataAsync(uri, cancellationToken);
         response.EnsureSuccessStatusCode();
         var raw = await response.Content.ReadFromJsonAsync<ProjectDetailResponse>(JsonOptions, cancellationToken)
             ?? throw new InvalidDataException("Modrinth returned an empty project detail response.");

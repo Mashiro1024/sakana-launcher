@@ -1030,17 +1030,6 @@ public static partial class AppLocalizationCatalog
             return true;
         }
 
-        // "自动优选 · BMCLAPI (123 ms)" / "自动优选 · 官方源 (123 ms)"
-        m = Regex.Match(text, @"^自动优选 · (BMCLAPI|官方源)(?: \((\d+ ms)\))?$");
-        if (m.Success)
-        {
-            var src = m.Groups[1].Value == "官方源" ? Translate("官方源", lang) : "BMCLAPI";
-            var ms = m.Groups[2].Success ? $" ({m.Groups[2].Value})" : string.Empty;
-            var autoLabel = Translate("自动优选", lang);
-            result = $"{autoLabel} · {src}{ms}";
-            return true;
-        }
-
         // "缺少前置：X" / "前置已停用：X" / "可更新至 X"
         m = Regex.Match(text, @"^(缺少前置：|前置已停用：|可更新至 )(.+)$");
         if (m.Success)

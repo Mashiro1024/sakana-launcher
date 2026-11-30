@@ -73,7 +73,7 @@
                                     <SymbolIcon Symbol="Download" Width="22" Height="22" VerticalAlignment="Center" Foreground="{ThemeResource SakanaAccentBrush}" />
                                     <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
                                         <TextBlock Text="网络与下载" FontSize="15" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
-                                        <TextBlock Text="下载源镜像（官方 / BMCLAPI）、测速优选与最大并发数（1–256）" FontSize="12" Foreground="{ThemeResource SakanaMutedBrush}" />
+                                        <TextBlock Text="配置下载源与并行下载上限" FontSize="12" Foreground="{ThemeResource SakanaMutedBrush}" />
                                     </StackPanel>
                                     <TextBlock Grid.Column="2" Text="›" FontSize="22" VerticalAlignment="Center" Foreground="{ThemeResource SakanaMutedBrush}" />
                                 </Grid>
@@ -454,24 +454,17 @@
                 <Grid Padding="28,16,28,44">
                     <StackPanel MaxWidth="1040" HorizontalAlignment="Stretch" Spacing="14">
                         <BreadcrumbBar x:Name="DownloadsBreadcrumb" ItemClicked="SettingsBreadcrumb_ItemClicked" />
-                        <TextBlock Text="配置下载源、代理与多线程并行下载；保存后立即生效。" FontSize="13" TextWrapping="Wrap" Foreground="{ThemeResource SakanaMutedBrush}" />
+                        <TextBlock Text="配置下载源、代理与下载连接数。保存后立即生效。" FontSize="13" TextWrapping="Wrap" Foreground="{ThemeResource SakanaMutedBrush}" />
 
                         <Border Padding="18" CornerRadius="10" Background="{ThemeResource SakanaSurfaceBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
                             <StackPanel Spacing="12">
-                                <TextBlock Text="下载源与测速" FontSize="16" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
-                                <Grid ColumnSpacing="8">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="Auto" />
-                                    </Grid.ColumnDefinitions>
-                                    <ComboBox x:Name="DownloadSourceCombo" Header="游戏文件与加载器下载源" HorizontalAlignment="Stretch" SelectedIndex="0">
-                                        <ComboBoxItem Content="自动选择（测速优选官方源 / BMCLAPI）" Tag="Auto" />
-                                        <ComboBoxItem Content="官方源（Mojang / Fabric / Forge / NeoForge）" Tag="Official" />
-                                        <ComboBoxItem Content="BMCLAPI 国内镜像（失败时自动回退官方源）" Tag="BmclApi" />
-                                    </ComboBox>
-                                    <Button x:Name="ProbeDownloadSourceButton" Grid.Column="1" Content="测速检测" Click="ProbeDownloadSources_Click" VerticalAlignment="Bottom" />
-                                </Grid>
-                                <TextBlock x:Name="DownloadSourceProbeText" Text="所有文件均执行 SHA-1 / SHA-512 校验；账户登录始终直连官方服务。" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource SakanaMutedBrush}" />
+                                <TextBlock Text="下载源" FontSize="16" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
+                                <ComboBox x:Name="DownloadSourceCombo" Header="下载与内容查询来源" HorizontalAlignment="Stretch" SelectedIndex="0">
+                                    <ComboBoxItem Content="官方优先，镜像备用" Tag="Auto" />
+                                    <ComboBoxItem Content="仅使用官方源" Tag="Official" />
+                                    <ComboBoxItem Content="使用镜像源" Tag="BmclApi" />
+                                </ComboBox>
+                                <TextBlock Text="BMCLAPI 提供游戏与加载器镜像，MCIM 提供模组查询和允许分发的 CurseForge 下载。" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource SakanaMutedBrush}" />
                                 <Border Padding="14,12" CornerRadius="8" Background="{ThemeResource SakanaSurfaceRaisedBrush}">
                                     <Grid ColumnSpacing="12">
                                         <Grid.ColumnDefinitions>
@@ -496,11 +489,11 @@
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
                                     <StackPanel Spacing="2">
-                                        <TextBlock Text="多线程并行下载上限" FontSize="16" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
-                                        <TextBlock Text="多文件并行下载，≥ 4 MB 的大文件自动启用 4–8 线程分片加速。" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource SakanaMutedBrush}" />
+                                        <TextBlock Text="最大并发连接数" FontSize="16" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
+                                        <TextBlock Text="所有下载任务同时使用的连接上限。" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource SakanaMutedBrush}" />
                                     </StackPanel>
                                     <Border Grid.Column="1" Padding="12,6" CornerRadius="8" Background="{ThemeResource SakanaSurfaceRaisedBrush}" VerticalAlignment="Center">
-                                        <TextBlock x:Name="DownloadConcurrencyValueText" Text="8 个文件" FontSize="15" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
+                                        <TextBlock x:Name="DownloadConcurrencyValueText" FontSize="15" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
                                     </Border>
                                 </Grid>
                                 <Slider x:Name="DownloadConcurrencySlider" Minimum="1" Maximum="256" StepFrequency="1" TickFrequency="16" TickPlacement="Outside" ValueChanged="DownloadConcurrencySlider_ValueChanged" />
@@ -522,6 +515,29 @@
                                     <TextBlock Grid.Column="5" Text="256" FontSize="11" TextAlignment="Right" Foreground="{ThemeResource SakanaMutedBrush}" />
                                 </Grid>
                                 <TextBlock Text="更高并发会同时建立更多连接，可能占满带宽或触发下载源限流。" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource SakanaMutedBrush}" />
+                            </StackPanel>
+                        </Border>
+
+                        <Border Padding="18" CornerRadius="10" Background="{ThemeResource SakanaSurfaceBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
+                            <StackPanel Spacing="12">
+                                <Grid ColumnSpacing="16">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Spacing="2">
+                                        <TextBlock Text="单文件最大连接数" FontSize="16" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
+                                        <TextBlock Text="支持分片的文件可使用多个连接，仍受总连接上限限制。" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource SakanaMutedBrush}" />
+                                    </StackPanel>
+                                    <Border Grid.Column="1" Padding="12,6" CornerRadius="8" Background="{ThemeResource SakanaSurfaceRaisedBrush}" VerticalAlignment="Center">
+                                        <TextBlock x:Name="MaxConnectionsPerFileValueText" FontSize="15" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
+                                    </Border>
+                                </Grid>
+                                <Slider x:Name="MaxConnectionsPerFileSlider" Minimum="1" Maximum="8" Value="4" StepFrequency="1" TickFrequency="1" TickPlacement="Outside" ValueChanged="DownloadConcurrencySlider_ValueChanged" />
+                                <Grid Margin="0,-4,0,0">
+                                    <TextBlock Text="1" FontSize="11" HorizontalAlignment="Left" Foreground="{ThemeResource SakanaMutedBrush}" />
+                                    <TextBlock Text="8" FontSize="11" HorizontalAlignment="Right" Foreground="{ThemeResource SakanaMutedBrush}" />
+                                </Grid>
                             </StackPanel>
                         </Border>
 
@@ -726,7 +742,7 @@
                                 <StackPanel HorizontalAlignment="Center" Spacing="10">
                                     <Image Source="ms-appx:///Assets/AppLogo.png" Width="76" Height="76" HorizontalAlignment="Center" />
                                     <TextBlock Text="Sakana Launcher" FontSize="24" FontWeight="SemiBold" HorizontalAlignment="Center" Foreground="{ThemeResource SakanaTextBrush}" />
-                                    <TextBlock x:Name="AppVersionText" Text="Sakana 26.1.1" FontSize="13" HorizontalAlignment="Center" Foreground="{ThemeResource SakanaMutedBrush}" />
+                                    <TextBlock x:Name="AppVersionText" Text="Sakana 26.1.2" FontSize="13" HorizontalAlignment="Center" Foreground="{ThemeResource SakanaMutedBrush}" />
                                     <Button x:Name="CheckForUpdatesButton" Content="检查更新" Click="CheckForUpdates_Click" Style="{ThemeResource AccentButtonStyle}" HorizontalAlignment="Center" Margin="0,4,0,0" />
                                 </StackPanel>
                                 <InfoBar x:Name="UpdateCheckInfoBar" IsOpen="False" Visibility="{x:Bind UpdateCheckInfoBar.IsOpen, Mode=OneWay}" IsClosable="True" Severity="Informational" />

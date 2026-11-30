@@ -632,15 +632,9 @@ internal static class CoreLauncherTests
                 TestRunner.Assert((await mockMeta.GetVersionsAsync(true, true)).Count == 4, "Expected 4 with historical");
             });
 
-            // 16. Auto source latency selection + multi-threaded HTTP Range chunked download
-            await runner.CheckAsync("Auto source latency selection & multi-threaded HTTP Range chunked download", async () =>
+            // 16. Multi-threaded HTTP Range chunked download
+            await runner.CheckAsync("Multi-threaded HTTP Range chunked download", async () =>
             {
-                var chooseMethod = typeof(SakanaNetworkHandler).GetMethod("ChooseFasterSource", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public)
-                    ?? throw new Exception("ChooseFasterSource not found");
-                TestRunner.Assert((DownloadSourcePreference)chooseMethod.Invoke(null, [200, 35])! == DownloadSourcePreference.BmclApi, "BMCLAPI should win when faster");
-                TestRunner.Assert((DownloadSourcePreference)chooseMethod.Invoke(null, [25, 180])! == DownloadSourcePreference.Official, "Official should win when faster");
-                TestRunner.Assert((DownloadSourcePreference)chooseMethod.Invoke(null, [null, 50])! == DownloadSourcePreference.BmclApi, "BMCLAPI should win when official fails");
-
                 var payload = new byte[5 * 1024 * 1024];
                 new Random(42).NextBytes(payload);
                 var sha1 = Convert.ToHexString(SHA1.HashData(payload)).ToLowerInvariant();
@@ -979,8 +973,7 @@ internal static class CoreLauncherTests
             {
                 var options = new NetworkRuntimeOptions
                 {
-                    DownloadSource = DownloadSourcePreference.Auto,
-                    ResolvedAutoSource = DownloadSourcePreference.Official
+                    DownloadSource = DownloadSourcePreference.Auto
                 };
                 var hosts = new List<string>();
                 using var http = new HttpClient(new SakanaNetworkHandler(
@@ -1018,39 +1011,141 @@ internal static class CoreLauncherTests
                 TestRunner.Assert(options.IsMirrorCircuitOpen, "Repeated invalid mirror bodies must trip the circuit.");
             });
 
-            await runner.CheckAsync("Forge installer requires an official checksum regardless of download source", async () =>
+            await runner.CheckAsync("Forge family installer requires an official checksum regardless of download source", async () =>
             {
-                const string installerUrl = "https://maven.minecraftforge.net/installer.jar";
-                const string checksum = "0123456789abcdef0123456789abcdef01234567";
-                var options = new NetworkRuntimeOptions { DownloadSource = DownloadSourcePreference.BmclApi };
-                var fetch = typeof(MinecraftInstaller).GetMethod("FetchInstallerSha1Async", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                const string installerUrl = "https://maven.neoforged.net/releases/net/neoforged/neoforge/21.1.251/neoforge-21.1.251-installer.jar";
+                var officialSha512Url = installerUrl + ".sha512";
+                var officialSha1Url = installerUrl + ".sha1";
+                var sha512 = new string('a', 128);
+                var sha1 = new string('b', 40);
+                var fetch = typeof(MinecraftInstaller).GetMethod("FetchInstallerChecksumsAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                var requestedUrls = new List<string>();
 
-                var officialHosts = new List<string>();
-                using var available = new HttpClient(new SakanaNetworkHandler(options, new Mirror404FallbackHandler(officialHosts)));
-                var installer = new MinecraftInstaller(available, tempRoot, null!, null!, null!, null!, null!, null!, null!,
-                    networkRuntimeOptions: options);
-                var actualChecksum = await (Task<string>)fetch.Invoke(
-                    installer, [installerUrl, MinecraftLoaderType.Forge, CancellationToken.None])!;
-                TestRunner.Assert(actualChecksum == checksum && officialHosts.SequenceEqual(["maven.minecraftforge.net"]),
-                    "The checksum must come directly from official Maven.");
+                async Task<(string? Sha1, string? Sha512)> FetchAsync(
+                    DownloadSourcePreference source, IReadOnlyDictionary<string, string> responses)
+                {
+                    requestedUrls.Clear();
+                    var options = new NetworkRuntimeOptions
+                    {
+                        DownloadSource = source
+                    };
+                    using var client = new HttpClient(new SakanaNetworkHandler(options, new StaticJsonRouteHandler(responses, requestedUrls)));
+                    var installer = new MinecraftInstaller(client, tempRoot, null!, null!, null!, null!, null!, null!, null!,
+                        networkRuntimeOptions: options);
+                    return await (Task<(string?, string?)>)fetch.Invoke(installer, [installerUrl, CancellationToken.None])!;
+                }
 
-                var missingHosts = new List<string>();
-                using var missing = new HttpClient(new SakanaNetworkHandler(
-                    options, new Mirror404FallbackHandler(missingHosts, HttpStatusCode.NotFound)));
-                var missingInstaller = new MinecraftInstaller(missing, tempRoot, null!, null!, null!, null!, null!, null!, null!,
-                    networkRuntimeOptions: options);
-                var rejected = false;
+                foreach (var source in Enum.GetValues<DownloadSourcePreference>())
+                {
+                    var preferred = await FetchAsync(source, new Dictionary<string, string>
+                    {
+                        [officialSha512Url] = sha512.ToUpperInvariant() + "  neoforge-21.1.251-installer.jar\n",
+                        [officialSha1Url] = sha1
+                    });
+                    TestRunner.Assert(preferred == (null, sha512) && requestedUrls.SequenceEqual([officialSha512Url]),
+                        $"{source} must use the official SHA-512 where available.");
+                }
+
+                var fallback = await FetchAsync(DownloadSourcePreference.BmclApi, new Dictionary<string, string>
+                {
+                    [officialSha512Url] = "<html>invalid checksum</html>",
+                    [officialSha1Url] = sha1
+                });
+                TestRunner.Assert(fallback == (sha1, null) && requestedUrls.SequenceEqual([officialSha512Url, officialSha1Url]),
+                    "An invalid SHA-512 response must fall back to official SHA-1.");
+
+                var mirrorSha1Url = SakanaNetworkHandler.TryRewriteToBmclApi(new Uri(officialSha1Url))!.AbsoluteUri;
                 try
                 {
-                    await (Task<string>)fetch.Invoke(
-                        missingInstaller, [installerUrl, MinecraftLoaderType.Forge, CancellationToken.None])!;
+                    await FetchAsync(DownloadSourcePreference.BmclApi, new Dictionary<string, string> { [mirrorSha1Url] = sha1 });
+                    throw new Exception("A mirror cannot supply the trusted installer checksum.");
                 }
-                catch (HttpRequestException)
+                catch (HttpRequestException exception)
                 {
-                    rejected = true;
+                    TestRunner.Assert(requestedUrls.SequenceEqual([officialSha512Url, officialSha1Url]) &&
+                        exception.Message.Contains("maven.neoforged.net", StringComparison.Ordinal),
+                        "The install must stop and name the upstream host when neither official checksum is available.");
                 }
-                TestRunner.Assert(rejected && missingHosts.SequenceEqual(["maven.minecraftforge.net", "maven.minecraftforge.net"]),
-                    "The install must stop when official Maven cannot supply a checksum.");
+            });
+
+            await runner.CheckAsync("Fabric loader downloads can use mirrors only with verified official checksums", async () =>
+            {
+                const string repository = "https://maven.fabricmc.net";
+                const string loaderPath = "/net/fabricmc/fabric-loader/0.16.14/fabric-loader-0.16.14.jar";
+                const string intermediaryPath = "/net/fabricmc/intermediary/1.21.1/intermediary-1.21.1.jar";
+                const string absentPath = "/net/fabricmc/intermediary/1.21.2/intermediary-1.21.2.jar";
+                const string pinnedPath = "/net/fabricmc/fabric-loader/0.16.13/fabric-loader-0.16.13.jar";
+                const string thirdPartyPath = "/org/ow2/asm/asm/9.8/asm-9.8.jar";
+                var sha512 = new string('a', 128);
+                var sha1 = new string('b', 40);
+                var routes = new Dictionary<string, string>
+                {
+                    [repository + loaderPath + ".sha512"] = sha512.ToUpperInvariant(),
+                    [repository + intermediaryPath + ".sha512"] = "<html>not a checksum</html>",
+                    [repository + intermediaryPath + ".sha1"] = sha1,
+                    ["https://bmclapi2.bangbang93.com/maven" + absentPath + ".sha1"] = sha1
+                };
+                var expectedRequests = new[]
+                {
+                    repository + loaderPath + ".sha512",
+                    repository + intermediaryPath + ".sha512",
+                    repository + intermediaryPath + ".sha1",
+                    repository + absentPath + ".sha512",
+                    repository + absentPath + ".sha1"
+                };
+
+                var artifactType = typeof(MinecraftInstaller).Assembly.GetType("Sakana.Minecraft.InstallArtifact")!;
+                var listType = typeof(List<>).MakeGenericType(artifactType);
+                var enrich = typeof(MinecraftInstaller).GetMethod(
+                    "AddFabricLibraryChecksumsAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                var sha1Property = artifactType.GetProperty("Sha1")!;
+                var sha512Property = artifactType.GetProperty("Sha512")!;
+
+                object CreateArtifact(string url, string? existingSha1 = null) => Activator.CreateInstance(
+                    artifactType, Path.GetFileName(new Uri(url).AbsolutePath), url, existingSha1,
+                    null, null, null, null, null, false)!;
+
+                (string? Sha1, string? Sha512) Checksums(object? artifact) =>
+                    ((string?)sha1Property.GetValue(artifact), (string?)sha512Property.GetValue(artifact));
+
+                foreach (var source in Enum.GetValues<DownloadSourcePreference>())
+                {
+                    var requestedUrls = new List<string>();
+                    var options = new NetworkRuntimeOptions { DownloadSource = source };
+                    using var http = new HttpClient(new SakanaNetworkHandler(
+                        options, new StaticJsonRouteHandler(routes, requestedUrls)));
+                    var installer = new MinecraftInstaller(http, tempRoot, null!, null!, null!, null!, null!, null!, null!,
+                        networkRuntimeOptions: options);
+                    var artifacts = (System.Collections.IList)Activator.CreateInstance(listType)!;
+                    artifacts.Add(CreateArtifact(repository + loaderPath));
+                    artifacts.Add(CreateArtifact(repository + intermediaryPath));
+                    artifacts.Add(CreateArtifact(repository + absentPath));
+                    artifacts.Add(CreateArtifact(repository + pinnedPath, sha1));
+                    artifacts.Add(CreateArtifact(repository + thirdPartyPath));
+                    artifacts.Add(CreateArtifact("https://maven.example.com" + loaderPath));
+
+                    await (Task)enrich.Invoke(installer, [artifacts, CancellationToken.None])!;
+
+                    if (source == DownloadSourcePreference.Official)
+                    {
+                        TestRunner.Assert(requestedUrls.Count == 0 &&
+                            Checksums(artifacts[0]) == (null, null) && Checksums(artifacts[1]) == (null, null),
+                            "Official source should keep its direct download path without extra checksum requests.");
+                    }
+                    else
+                    {
+                        TestRunner.Assert(requestedUrls.Order().SequenceEqual(expectedRequests.Order()),
+                            $"{source} must get checksums only from official Fabric Maven for eligible, unhashed Fabric artifacts.");
+                        TestRunner.Assert(Checksums(artifacts[0]) == (null, sha512) &&
+                            Checksums(artifacts[1]) == (sha1, null),
+                            $"{source} must prefer official SHA-512 and use official SHA-1 as fallback.");
+                    }
+
+                    TestRunner.Assert(Checksums(artifacts[2]) == (null, null) &&
+                        Checksums(artifacts[3]) == (sha1, null) &&
+                        Checksums(artifacts[4]) == (null, null) && Checksums(artifacts[5]) == (null, null),
+                        "Missing official checksums retain direct download, and other or already pinned files stay unchanged.");
+                }
             });
 
             // 29. ForgeNeoForgeMetaClient BMCLAPI per-version fast JSON + persistent disk cache
@@ -1689,13 +1784,13 @@ internal static class CoreLauncherTests
                     "累计游玩 12 分钟",
                     "共启动 4 次 · 4 个实例",
                     "2 原版 · 1 Forge · 1 NeoForge",
-                    "下载源：自动测速优选",
+                    "下载源：官方优先，镜像备用",
                     "本地数据占用 3.98 GB",
                     "4 个实例",
                     "共 0 套皮肤",
                     "Aria_del_Sonetto · Microsoft 已就绪",
                     "Aria_del_Sonetto（当前账号在线皮肤）",
-                    "自动测速优选（待触发）",
+                    "网络设置",
                     "本机物理内存：约 31.1 GB",
                     "Java 8 未装",
                     "缺少前置：fabric-api",
@@ -1886,11 +1981,19 @@ internal static class CoreLauncherTests
         }
     }
 
-    private sealed class StaticJsonRouteHandler(IReadOnlyDictionary<string, string> routes) : HttpMessageHandler
+    private sealed class StaticJsonRouteHandler(IReadOnlyDictionary<string, string> routes, List<string>? requestedUrls = null) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var url = request.RequestUri?.AbsoluteUri ?? string.Empty;
+            if (requestedUrls is not null)
+            {
+                lock (requestedUrls)
+                {
+                    requestedUrls.Add(url);
+                }
+            }
+
             if (routes.TryGetValue(url, out var json))
             {
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)

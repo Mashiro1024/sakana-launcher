@@ -7,11 +7,11 @@ using Sakana.Domain;
 namespace Sakana.Minecraft;
 
 /// <summary>
-/// Pure local CurseForge modpack ZIP parser and override extractor.
-/// Parses manifest.json without any CurseForge API dependency, extracts overrides safely,
-/// and surfaces referenced mod project/file IDs for legal manual completion.
+/// CurseForge modpack manifest parser and override installer.
+/// Inspects manifest.json locally, extracts overrides safely,
+/// and reports files that need to be downloaded manually.
 /// </summary>
-public sealed class CurseForgeModpackService : ICurseForgeModpackService
+public sealed partial class CurseForgeModpackService : ICurseForgeModpackService
 {
     private const int MaximumArchiveEntries = 30000;
     private const long MaximumArchiveBytes = 4L * 1024 * 1024 * 1024;
@@ -48,14 +48,8 @@ public sealed class CurseForgeModpackService : ICurseForgeModpackService
             .Where(file => file.Required || selectedOptionalIds.Contains(GetFileKey(file)))
             .ToArray();
 
-        // Pure local parsing: CurseForge ZIP manifests only carry projectID/fileID references, not mod binaries.
-        var manualDownloads = selectedFiles
-            .Select(file => new CurseForgeManualDownload(
-                file.ProjectId,
-                file.FileId,
-                $"项目 {file.ProjectId} · 文件 {file.FileId}",
-                $"CurseForge 项目 {file.ProjectId}",
-                CreateOfficialFilePageUrl(file.ProjectId, file.FileId)))
+        var requestedDownloads = selectedFiles
+            .Select(file => new CurseForgeManualDownload(file.ProjectId, file.FileId))
             .ToArray();
 
         var overridesPrefix = manifest.NormalizedOverridesPrefix;
@@ -78,7 +72,7 @@ public sealed class CurseForgeModpackService : ICurseForgeModpackService
             Directory.CreateDirectory(gameDirectory);
             EnsureDirectoryNotReparsePoint(dataRoot, gameDirectory);
             await CopyStagedFilesAsync(stagingRoot, gameDirectory, cancellationToken);
-            return manualDownloads;
+            return await DownloadAllowedModsAsync(requestedDownloads, profile.Id, gameDirectory, stagingRoot, progress, cancellationToken);
         }
         finally
         {
@@ -210,9 +204,6 @@ public sealed class CurseForgeModpackService : ICurseForgeModpackService
         manifest.SelectedLoaderVersion,
         manifest.Files.Select(file => new CurseForgeModpackFile(file.ProjectId, file.FileId, file.Required)).ToArray(),
         overrideFileCount);
-
-    private static string CreateOfficialFilePageUrl(long projectId, long fileId) =>
-        $"https://www.curseforge.com/minecraft/mc-mods?search={projectId}%20file%20{fileId}";
 
     private static IReadOnlyList<OverrideEntry> GetOverrideEntries(string archivePath, string overridesPrefix)
     {

@@ -1,7 +1,10 @@
 using System.IO.Compression;
 using System.Diagnostics;
+using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
+using Org.BouncyCastle.Bcpg.OpenPgp;
 using Sakana.Application;
 using Sakana.Domain;
 
@@ -131,6 +134,11 @@ public sealed class MinecraftInstaller : IMinecraftInstaller
             nativeArtifacts,
             instanceDirectoryName);
 
+        if (profile.LoaderType == MinecraftLoaderType.Fabric)
+        {
+            await AddFabricLibraryChecksumsAsync(artifacts, cancellationToken);
+        }
+
         if (metadata.Logging?.Client?.File is { } loggingFile)
         {
             var loggingId = GetSafeSegment(loggingFile.Id ?? "client-logging.xml");
@@ -192,6 +200,7 @@ public sealed class MinecraftInstaller : IMinecraftInstaller
             loaderProfile = await InstallForgeFamilyAsync(
                 profile,
                 safeVersionId,
+                vanillaMetadata.Downloads.GetValueOrDefault("client_mappings"),
                 instanceDirectory,
                 javaExecutablePath,
                 progress,
@@ -241,6 +250,7 @@ public sealed class MinecraftInstaller : IMinecraftInstaller
     private async Task<MojangVersionMetadata> InstallForgeFamilyAsync(
         InstanceProfile profile,
         string minecraftVersionId,
+        DownloadArtifact? clientMappings,
         string instanceDirectory,
         string javaExecutablePath,
         IProgress<InstallationProgress>? progress,
@@ -269,23 +279,26 @@ public sealed class MinecraftInstaller : IMinecraftInstaller
             }
         }
 
-        var installerUrl = BuildInstallerUrl(loaderType, minecraftVersionId, loaderVersion);
-        var expectedSha1 = await FetchInstallerSha1Async(installerUrl, loaderType, cancellationToken);
-
+        var source = _networkRuntimeOptions?.DownloadSource ?? DownloadSourcePreference.Official;
+        var useBmclMirror = source == DownloadSourcePreference.BmclApi;
         var installerFileName = $"{loaderType.ToString().ToLowerInvariant()}-{minecraftVersionId}-{loaderVersion}-installer.jar";
         var installerRelativePath = Path.Combine("cache", "loaders", loaderType.ToString().ToLowerInvariant(), installerFileName);
         var installerPath = Path.Combine(_dataDirectory, installerRelativePath);
-        await _downloader.DownloadAllAsync(
-            profile.Id,
-            _dataDirectory,
-            [new InstallArtifact(installerRelativePath, installerUrl, expectedSha1, null)],
-            progress,
-            cancellationToken,
-            forceRevalidation);
+        try
+        {
+            await DownloadForgeFamilyInstallerAsync(
+                profile, minecraftVersionId, installerRelativePath, useBmclMirror, progress, cancellationToken, forceRevalidation);
+        }
+        catch (Exception exception) when (source == DownloadSourcePreference.Auto &&
+            !cancellationToken.IsCancellationRequested && exception is HttpRequestException or IOException or InvalidDataException)
+        {
+            useBmclMirror = true;
+            await DownloadForgeFamilyInstallerAsync(
+                profile, minecraftVersionId, installerRelativePath, useBmclMirror, progress, cancellationToken, forceRevalidation);
+        }
 
         ValidateInstallerJarStructure(installerPath, loaderType);
 
-        progress?.Report(new InstallationProgress(profile.Id, InstallationStage.Resolving, 0, 0, 0, 0, $"安装 {loaderType} {loaderVersion}"));
         Directory.CreateDirectory(gameDirectory);
         var launcherProfilesPath = Path.Combine(gameDirectory, "launcher_profiles.json");
         if (!File.Exists(launcherProfilesPath))
@@ -297,24 +310,33 @@ public sealed class MinecraftInstaller : IMinecraftInstaller
             await WriteAtomicallyAsync(launcherProfilesPath, Encoding.UTF8.GetBytes("{\"profiles\":{}}"), cancellationToken);
         }
 
-        var useBmclMirror = ShouldUseBmclMirrorForInstaller();
-        var (exitCode, details) = await RunForgeFamilyInstallerAsync(
-            javaExecutablePath,
-            installerPath,
-            gameDirectory,
-            loaderType,
-            mirrorUrl: useBmclMirror ? "https://bmclapi2.bangbang93.com/maven/" : null,
-            cancellationToken);
-        if (exitCode != 0 && useBmclMirror)
+        var offlineInputs = source != DownloadSourcePreference.Official
+            ? await ForgeFamilyOfflineInputs.TryCreateAsync(
+                installerPath, Path.GetRelativePath(_dataDirectory, gameDirectory), minecraftVersionId,
+                clientMappings, cancellationToken, requireMirror: useBmclMirror)
+            : null;
+        if (offlineInputs is not null)
         {
-            // Fallback once without --mirror for legacy installers or brand-new artifacts not yet synced to BMCLAPI.
+            await _downloader.DownloadAllAsync(
+                profile.Id, _dataDirectory, offlineInputs.Artifacts, progress, cancellationToken, forceRevalidation);
+        }
+
+        var installerLabel = $"安装 {loaderType} {loaderVersion}";
+        void ReportInstallerProgress(string? line) => progress?.Report(
+            new InstallationProgress(profile.Id, InstallationStage.Resolving, 0, 0, 0, 0,
+                line is null ? installerLabel : $"{installerLabel} · {line}"));
+
+        ReportInstallerProgress(null);
+        var (exitCode, details) = await RunForgeFamilyInstallerAsync(
+            javaExecutablePath, installerPath, gameDirectory, offlineInputs is not null,
+            offlineInputs?.InstallProfileOverlay, useBmclMirror ? "https://bmclapi2.bangbang93.com/maven/" : null,
+            ReportInstallerProgress, cancellationToken);
+        if (exitCode != 0 && source != DownloadSourcePreference.Official && offlineInputs is null)
+        {
             (exitCode, details) = await RunForgeFamilyInstallerAsync(
-                javaExecutablePath,
-                installerPath,
-                gameDirectory,
-                loaderType,
-                mirrorUrl: null,
-                cancellationToken);
+                javaExecutablePath, installerPath, gameDirectory, offline: false,
+                installProfileOverlay: null, "https://mirrors.cernet.edu.cn/bmclapi/",
+                ReportInstallerProgress, cancellationToken);
         }
 
         if (exitCode != 0)
@@ -335,32 +357,271 @@ public sealed class MinecraftInstaller : IMinecraftInstaller
         return installedProfile;
     }
 
-    private bool ShouldUseBmclMirrorForInstaller()
+    private async Task DownloadForgeFamilyInstallerAsync(
+        InstanceProfile profile,
+        string minecraftVersionId,
+        string relativePath,
+        bool useBmclMirror,
+        IProgress<InstallationProgress>? progress,
+        CancellationToken cancellationToken,
+        bool forceRevalidation)
     {
-        if (_networkRuntimeOptions is null || _networkRuntimeOptions.IsMirrorCircuitOpen)
+        var loaderVersion = profile.LoaderVersion!;
+        var installerUrl = BuildInstallerUrl(profile.LoaderType, minecraftVersionId, loaderVersion);
+        try
         {
-            return false;
-        }
+            var uri = new Uri(installerUrl);
+            var isMirroredNeoForge = useBmclMirror && profile.LoaderType == MinecraftLoaderType.NeoForge;
+            var releaseKey = new Lazy<Task<PgpPublicKey>>(
+                () => NeoForgeInstallerSignature.ResolveReleaseKeyAsync(_httpClient, cancellationToken));
+            var archivedDigest = isMirroredNeoForge ? NeoForgeInstallerSignature.GetArchivedDigest(uri) : null;
+            var signature = isMirroredNeoForge && archivedDigest is null
+                ? await TryFetchMirrorSignatureAsync(uri, cancellationToken)
+                : null;
+            InstallArtifact artifact;
+            if (archivedDigest is not null)
+            {
+                var alternateSignature = new Lazy<Task<byte[]?>>(() => TryFetchMirrorSignatureAsync(uri, cancellationToken));
+                artifact = new InstallArtifact(relativePath, installerUrl, Sha1: null, Size: null)
+                {
+                    RequireMirror = true,
+                    VerifyFileAsync = (path, token) => VerifyArchivedNeoForgeInstallerAsync(
+                        path, archivedDigest, alternateSignature, minecraftVersionId, loaderVersion, token, releaseKey)
+                };
+            }
+            else if (signature is not null)
+            {
+                artifact = new InstallArtifact(relativePath, installerUrl, Sha1: null, Size: null)
+                {
+                    RequireMirror = true,
+                    VerifyFileAsync = (path, token) =>
+                        NeoForgeInstallerSignature.VerifyAsync(path, signature, minecraftVersionId, loaderVersion, token, releaseKey)
+                };
+            }
+            else
+            {
+                var checksums = useBmclMirror
+                    ? await FetchBmclInstallerChecksumsAsync(uri, profile.LoaderType, minecraftVersionId, cancellationToken)
+                    : await FetchInstallerChecksumsAsync(installerUrl, cancellationToken);
+                artifact = new InstallArtifact(relativePath, installerUrl, checksums.Sha1, Size: null, Sha512: checksums.Sha512)
+                {
+                    RequireMirror = useBmclMirror
+                };
+            }
 
-        return _networkRuntimeOptions.DownloadSource == DownloadSourcePreference.BmclApi ||
-               (_networkRuntimeOptions.DownloadSource == DownloadSourcePreference.Auto &&
-                _networkRuntimeOptions.ResolvedAutoSource == DownloadSourcePreference.BmclApi);
-    }
-
-    private async Task<string> FetchInstallerSha1Async(
-        string installerUrl,
-        MinecraftLoaderType loaderType,
-        CancellationToken cancellationToken)
-    {
-        var checksumUrl = $"{installerUrl}.sha1";
-        Exception? lastNetworkError = null;
-        for (var attempt = 1; attempt <= 2; attempt++)
-        {
             try
             {
-                using var req = new HttpRequestMessage(HttpMethod.Get, checksumUrl);
+                await _downloader.DownloadAllAsync(
+                    profile.Id, _dataDirectory, [artifact], progress, cancellationToken, forceRevalidation);
+            }
+            catch (IOException mirrorFailure) when (archivedDigest is not null && !cancellationToken.IsCancellationRequested)
+            {
+                // Older BMCLAPI copies can predate a publisher rebuild. Try a second public repository
+                // only when the exact expected SHA-512 is bundled, with redirects confined to that repository.
+                const string archiveHost = "repo.stellardrift.ca";
+                var mirroredPath = uri.AbsolutePath["/releases/".Length..];
+                var backupArtifact = new InstallArtifact(relativePath,
+                    $"https://{archiveHost}/maven/internal/{mirroredPath}",
+                    Sha1: null, Size: null, Sha512: archivedDigest, AllowedHosts: [archiveHost]);
+                try
+                {
+                    await _downloader.DownloadAllAsync(
+                        profile.Id, _dataDirectory, [backupArtifact], progress, cancellationToken, forceRevalidation);
+                }
+                catch (IOException archiveFailure) when (!cancellationToken.IsCancellationRequested)
+                {
+                    throw new IOException("Neither mirror supplied an authenticated historical NeoForge installer.",
+                        new AggregateException(mirrorFailure, archiveFailure));
+                }
+            }
+        }
+        catch (Exception exception) when (useBmclMirror && !cancellationToken.IsCancellationRequested &&
+            exception is HttpRequestException or IOException or InvalidDataException or JsonException or OperationCanceledException)
+        {
+            throw new HttpRequestException($"无法通过 BMCLAPI 下载并校验安装器 · {profile.LoaderType} {loaderVersion}", exception);
+        }
+    }
+
+    private static async Task VerifyArchivedNeoForgeInstallerAsync(
+        string path,
+        string digest,
+        Lazy<Task<byte[]?>> alternateSignature,
+        string minecraftVersionId,
+        string loaderVersion,
+        CancellationToken cancellationToken,
+        Lazy<Task<PgpPublicKey>> releaseKey)
+    {
+        byte[] actualDigest;
+        await using (var file = File.OpenRead(path))
+        {
+            actualDigest = await SHA512.HashDataAsync(file, cancellationToken);
+        }
+
+        if (Convert.ToHexString(actualDigest).Equals(digest, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        var signature = await alternateSignature.Value;
+        if (signature is null)
+        {
+            throw new InvalidDataException("The mirrored historical NeoForge installer differs from the authenticated release.");
+        }
+
+        await NeoForgeInstallerSignature.VerifyAsync(path, signature, minecraftVersionId, loaderVersion, cancellationToken, releaseKey);
+    }
+
+    private async Task<byte[]?> TryFetchMirrorSignatureAsync(Uri installerUri, CancellationToken cancellationToken)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, $"{installerUri.AbsoluteUri}.asc");
+        request.Options.Set(SakanaNetworkHandler.MirrorOnlyOptionKey, true);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(22));
+        try
+        {
+            using var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+            response.EnsureSuccessStatusCode();
+            await response.Content.LoadIntoBufferAsync(16 * 1024, timeout.Token);
+            var signature = await response.Content.ReadAsByteArrayAsync(timeout.Token);
+            return NeoForgeInstallerSignature.HasSupportedSigner(signature) ? signature : null;
+        }
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested &&
+            exception is HttpRequestException or IOException or OperationCanceledException)
+        {
+            return null;
+        }
+    }
+
+    private async Task<(string? Sha1, string? Sha512)> FetchBmclInstallerChecksumsAsync(
+        Uri installerUri,
+        MinecraftLoaderType loaderType,
+        string minecraftVersionId,
+        CancellationToken cancellationToken)
+    {
+        var bmclUri = SakanaNetworkHandler.TryRewriteToBmclApi(installerUri)
+            ?? throw new InvalidDataException("The installer has no BMCLAPI Maven route.");
+        var failures = new List<Exception>(2);
+        // Only BMCLAPI's authority may supply an unsigned digest. The JAR may come from a mirror node.
+        var checksums = await TryFetchMavenChecksumsAsync(bmclUri, failures, cancellationToken);
+        if (checksums != default)
+        {
+            return checksums;
+        }
+
+        if (loaderType == MinecraftLoaderType.Forge)
+        {
+            var indexUri = new Uri(bmclUri, $"/forge/minecraft/{Uri.EscapeDataString(minecraftVersionId)}");
+            using var request = new HttpRequestMessage(HttpMethod.Get, indexUri);
+            request.Options.Set(SakanaNetworkHandler.AllowedRedirectHostsOptionKey, [bmclUri.IdnHost]);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(TimeSpan.FromSeconds(10));
+            using var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+            response.EnsureSuccessStatusCode();
+            await response.Content.LoadIntoBufferAsync(2 * 1024 * 1024, timeout.Token);
+            await using var body = await response.Content.ReadAsStreamAsync(timeout.Token);
+            using var catalog = await JsonDocument.ParseAsync(body, cancellationToken: timeout.Token);
+            if (catalog.RootElement.ValueKind == JsonValueKind.Array)
+            {
+                var installerName = Path.GetFileName(installerUri.AbsolutePath);
+                foreach (var build in catalog.RootElement.EnumerateArray())
+                {
+                    var branch = ReadString(build, "branch");
+                    var suffix = string.IsNullOrEmpty(branch) ? "" : $"-{branch}";
+                    var publishedName = $"forge-{ReadString(build, "mcversion")}-{ReadString(build, "version")}{suffix}-installer.jar";
+                    if (publishedName != installerName ||
+                        !build.TryGetProperty("files", out var files) || files.ValueKind != JsonValueKind.Array)
+                    {
+                        continue;
+                    }
+
+                    foreach (var file in files.EnumerateArray())
+                    {
+                        var hash = ReadString(file, "hash");
+                        if (ReadString(file, "category") == "installer" && ReadString(file, "format") == "jar" &&
+                            hash is { Length: 40 } && hash.All(Uri.IsHexDigit))
+                        {
+                            return (hash.ToLowerInvariant(), null);
+                        }
+                    }
+                }
+            }
+        }
+
+        throw new HttpRequestException("BMCLAPI did not supply a trusted digest for this installer.", new AggregateException(failures));
+
+        static string? ReadString(JsonElement entry, string property) =>
+            entry.ValueKind == JsonValueKind.Object && entry.TryGetProperty(property, out var value) &&
+            value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+    }
+
+    private async Task<(string? Sha1, string? Sha512)> FetchInstallerChecksumsAsync(
+        string installerUrl,
+        CancellationToken cancellationToken)
+    {
+        var installerUri = new Uri(installerUrl);
+        var failures = new List<Exception>(2);
+        var checksums = await TryFetchMavenChecksumsAsync(installerUri, failures, cancellationToken);
+        if (checksums != default)
+        {
+            return checksums;
+        }
+
+        throw new HttpRequestException(
+            $"无法从官方 Maven 获取有效的安装器校验值 · {installerUri.IdnHost}",
+            new AggregateException(failures));
+    }
+
+    private async Task AddFabricLibraryChecksumsAsync(List<InstallArtifact> artifacts, CancellationToken cancellationToken)
+    {
+        if (_networkRuntimeOptions?.DownloadSource is not (DownloadSourcePreference.Auto or DownloadSourcePreference.BmclApi))
+        {
+            return;
+        }
+
+        var pending = new List<(int Index, Task<(string? Sha1, string? Sha512)> Digest)>();
+        for (var i = 0; i < artifacts.Count; i++)
+        {
+            var artifact = artifacts[i];
+            if (!string.IsNullOrWhiteSpace(artifact.Sha1) || !string.IsNullOrWhiteSpace(artifact.Sha512) ||
+                !Uri.TryCreate(artifact.Url, UriKind.Absolute, out var uri) ||
+                uri.Scheme != Uri.UriSchemeHttps || !uri.IsDefaultPort || uri.UserInfo.Length != 0 ||
+                uri.IdnHost != "maven.fabricmc.net" || uri.Query.Length != 0 || uri.Fragment.Length != 0 ||
+                uri.AbsolutePath.Split('/') is not ["", "net", "fabricmc", var artifactId, var version, var fileName] ||
+                artifactId is not ("fabric-loader" or "intermediary") ||
+                fileName != $"{artifactId}-{version}.jar")
+            {
+                continue;
+            }
+
+            // Fabric's launcher profile can omit the digests for these two libraries.
+            pending.Add((i, TryFetchMavenChecksumsAsync(uri, failures: null, cancellationToken)));
+        }
+
+        var resolved = await Task.WhenAll(pending.Select(item => item.Digest));
+        for (var i = 0; i < resolved.Length; i++)
+        {
+            if (resolved[i] != default)
+            {
+                var index = pending[i].Index;
+                artifacts[index] = artifacts[index] with { Sha1 = resolved[i].Sha1, Sha512 = resolved[i].Sha512 };
+            }
+        }
+    }
+
+    private async Task<(string? Sha1, string? Sha512)> TryFetchMavenChecksumsAsync(
+        Uri artifactUri,
+        List<Exception>? failures,
+        CancellationToken cancellationToken)
+    {
+        foreach (var (extension, hexLength) in new[] { ("sha512", 128), ("sha1", 40) })
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                // The download may use a mirror, but the expected digest comes from upstream.
+                using var req = new HttpRequestMessage(HttpMethod.Get, $"{artifactUri.AbsoluteUri}.{extension}");
                 req.Options.Set(SakanaNetworkHandler.BypassMirrorOptionKey, true);
-                req.Options.Set(SakanaNetworkHandler.AllowedRedirectHostsOptionKey, [req.RequestUri!.IdnHost]);
+                req.Options.Set(SakanaNetworkHandler.AllowedRedirectHostsOptionKey, [artifactUri.IdnHost]);
 
                 using var attemptTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 attemptTimeout.CancelAfter(TimeSpan.FromSeconds(10));
@@ -368,29 +629,24 @@ public sealed class MinecraftInstaller : IMinecraftInstaller
                 resp.EnsureSuccessStatusCode();
                 await resp.Content.LoadIntoBufferAsync(4096, attemptTimeout.Token);
                 var checksumText = await resp.Content.ReadAsStringAsync(attemptTimeout.Token);
-                var expectedSha1 = checksumText.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
-                if (expectedSha1 is null || expectedSha1.Length != 40 || !expectedSha1.All(Uri.IsHexDigit))
+                var digest = checksumText.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
+                if (digest is null || digest.Length != hexLength || !digest.All(Uri.IsHexDigit))
                 {
-                    throw new InvalidDataException($"The official {loaderType} installer did not provide a valid SHA-1 checksum.");
+                    throw new InvalidDataException($"The {extension} endpoint did not return a {hexLength}-digit hexadecimal checksum.");
                 }
 
-                return expectedSha1.ToLowerInvariant();
+                var checksum = digest.ToLowerInvariant();
+                return extension == "sha512" ? (null, checksum) : (checksum, null);
             }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            catch (Exception exception) when (!cancellationToken.IsCancellationRequested &&
+                exception is HttpRequestException or IOException or InvalidDataException or OperationCanceledException)
             {
-                throw;
-            }
-            catch (InvalidDataException)
-            {
-                throw;
-            }
-            catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException or OperationCanceledException)
-            {
-                lastNetworkError = exception;
+                failures?.Add(exception);
             }
         }
 
-        throw new HttpRequestException($"Unable to retrieve SHA-1 checksum for the official {loaderType} installer.", lastNetworkError);
+        cancellationToken.ThrowIfCancellationRequested();
+        return default;
     }
 
     private static void ValidateInstallerJarStructure(string installerPath, MinecraftLoaderType loaderType)
@@ -418,8 +674,10 @@ public sealed class MinecraftInstaller : IMinecraftInstaller
         string javaExecutablePath,
         string installerPath,
         string gameDirectory,
-        MinecraftLoaderType loaderType,
+        bool offline,
+        byte[]? installProfileOverlay,
         string? mirrorUrl,
+        Action<string> reportLine,
         CancellationToken cancellationToken)
     {
         var startInfo = new ProcessStartInfo
@@ -432,57 +690,58 @@ public sealed class MinecraftInstaller : IMinecraftInstaller
             RedirectStandardError = true
         };
         startInfo.ArgumentList.Add("-Djava.awt.headless=true");
-        AddInstallerProxyJvmArgs(startInfo.ArgumentList, _networkRuntimeOptions?.ProxyAddress);
-        startInfo.ArgumentList.Add("-jar");
-        startInfo.ArgumentList.Add(installerPath);
-        startInfo.ArgumentList.Add("--installClient");
-        startInfo.ArgumentList.Add(gameDirectory);
-        if (!string.IsNullOrWhiteSpace(mirrorUrl))
+        startInfo.ArgumentList.Add("-Dsun.net.client.defaultConnectTimeout=10000");
+        startInfo.ArgumentList.Add("-Dsun.net.client.defaultReadTimeout=30000");
+        if (!offline)
         {
-            startInfo.ArgumentList.Add("--mirror");
-            startInfo.ArgumentList.Add(mirrorUrl);
+            AddInstallerProxyJvmArgs(startInfo.ArgumentList, _networkRuntimeOptions?.ProxyAddress);
         }
 
-        using var process = new Process { StartInfo = startInfo, EnableRaisingEvents = true };
+        string? profileResources = null;
         try
         {
-            if (!process.Start())
+            if (installProfileOverlay is not null)
             {
-                throw new InvalidOperationException($"Could not start the official {loaderType} installer.");
+                // The verified mapping already exists at the processor output path.
+                // Put the derived profile first on the classpath without rewriting the signed JAR.
+                profileResources = Path.GetTempFileName();
+                using (var resources = ZipFile.Open(profileResources, ZipArchiveMode.Update))
+                {
+                    var entry = resources.CreateEntry(ForgeFamilyOfflineInputs.ProfileEntryName);
+                    await using var stream = entry.Open();
+                    await stream.WriteAsync(installProfileOverlay, cancellationToken);
+                }
+
+                startInfo.ArgumentList.Add("-cp");
+                startInfo.ArgumentList.Add($"{profileResources}{Path.PathSeparator}{installerPath}");
+                startInfo.ArgumentList.Add(ForgeFamilyOfflineInputs.MainClass);
+            }
+            else
+            {
+                startInfo.ArgumentList.Add("-jar");
+                startInfo.ArgumentList.Add(installerPath);
             }
 
-            try
+            startInfo.ArgumentList.Add("--installClient");
+            startInfo.ArgumentList.Add(gameDirectory);
+            if (offline)
             {
-                // Run the Forge/NeoForge installer JVM at BelowNormal priority so heavy bytecode patching
-                // never starves the Windows desktop or Sakana UI thread.
-                process.PriorityClass = ProcessPriorityClass.BelowNormal;
+                startInfo.ArgumentList.Add("--offline");
             }
-            catch
+            else if (!string.IsNullOrWhiteSpace(mirrorUrl))
             {
-            }
-
-            var stdoutTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
-            var stderrTask = process.StandardError.ReadToEndAsync(cancellationToken);
-            await process.WaitForExitAsync(cancellationToken);
-            var stdout = await stdoutTask;
-            var stderr = await stderrTask;
-            var details = SensitiveDataRedactor.Redact(
-                string.Join(Environment.NewLine, new[] { stderr, stdout }.Where(value => !string.IsNullOrWhiteSpace(value))));
-            if (details.Length > 4000)
-            {
-                details = details[^4000..];
+                startInfo.ArgumentList.Add("--mirror");
+                startInfo.ArgumentList.Add(mirrorUrl);
             }
 
-            return (process.ExitCode, details);
+            return await ForgeFamilyInstallerProcess.RunAsync(startInfo, reportLine, cancellationToken);
         }
-        catch (OperationCanceledException)
+        finally
         {
-            if (!process.HasExited)
+            if (profileResources is not null)
             {
-                process.Kill(entireProcessTree: true);
+                File.Delete(profileResources);
             }
-
-            throw;
         }
     }
 
@@ -596,9 +855,25 @@ public sealed class MinecraftInstaller : IMinecraftInstaller
     private static string BuildInstallerUrl(MinecraftLoaderType loaderType, string minecraftVersionId, string loaderVersion) => loaderType switch
     {
         MinecraftLoaderType.Forge => $"https://maven.minecraftforge.net/net/minecraftforge/forge/{minecraftVersionId}-{loaderVersion}/forge-{minecraftVersionId}-{loaderVersion}-installer.jar",
+        MinecraftLoaderType.NeoForge when minecraftVersionId == "1.20.1" =>
+            BuildLegacyNeoForgeInstallerUrl(loaderVersion),
         MinecraftLoaderType.NeoForge => $"https://maven.neoforged.net/releases/net/neoforged/neoforge/{loaderVersion}/neoforge-{loaderVersion}-installer.jar",
         _ => throw new ArgumentOutOfRangeException(nameof(loaderType))
     };
+
+    internal static string NormalizeLegacyNeoForgeVersion(string loaderVersion)
+    {
+        const string prefix = "1.20.1-";
+        return loaderVersion.StartsWith(prefix + "forge-", StringComparison.Ordinal)
+            ? loaderVersion[(prefix.Length + "forge-".Length)..]
+            : loaderVersion.StartsWith(prefix, StringComparison.Ordinal) ? loaderVersion[prefix.Length..] : loaderVersion;
+    }
+
+    private static string BuildLegacyNeoForgeInstallerUrl(string loaderVersion)
+    {
+        var coordinate = $"1.20.1-{NormalizeLegacyNeoForgeVersion(loaderVersion)}";
+        return $"https://maven.neoforged.net/releases/net/neoforged/forge/{coordinate}/forge-{coordinate}-installer.jar";
+    }
 
     private static MojangVersionMetadata FindInstalledLoaderProfile(
         string instanceDirectory,

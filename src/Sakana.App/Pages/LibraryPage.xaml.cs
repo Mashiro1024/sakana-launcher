@@ -2431,12 +2431,19 @@ public sealed partial class LibraryPage : Page
             return;
         }
 
+        using var dialogCancellation = new CancellationTokenSource();
+        var lookupCancellationToken = dialogCancellation.Token;
+        var lookupTask = Task.CompletedTask;
+        var linkError = new InfoBar { Severity = InfoBarSeverity.Error };
         var content = new StackPanel { Spacing = 10 };
         content.Children.Add(new TextBlock
         {
-            Text = $"整合包中的 Minecraft、加载器与配置文件（overrides）已安装完成。CurseForge manifest.json 仅记录了以下 {manualDownloads.Count} 个模组的项目与文件 ID，请从合法来源手动下载对应 JAR 后点击下方按钮导入到本实例的 mods 文件夹。",
+            Text = AppLanguageService.Format(
+                "Minecraft、加载器和整合包配置已安装。还有 {0} 个模组需要手动下载。逐个打开 CurseForge 文件页，下载 JAR 后选择文件导入。",
+                manualDownloads.Count),
             TextWrapping = TextWrapping.Wrap
         });
+        content.Children.Add(linkError);
 
         const int pageSize = 50;
         var pageIndex = 0;
@@ -2445,39 +2452,96 @@ public sealed partial class LibraryPage : Page
         var pageLabel = new TextBlock { VerticalAlignment = VerticalAlignment.Center };
         var previousPageButton = new Button { Content = "上一页" };
         var nextPageButton = new Button { Content = "下一页" };
+
+        void SetFileButtonsEnabled(bool enabled)
+        {
+            foreach (var button in linksPanel.Children.OfType<Button>())
+            {
+                button.IsEnabled = enabled;
+            }
+
+            previousPageButton.IsEnabled = enabled && pageIndex > 0;
+            nextPageButton.IsEnabled = enabled && pageIndex + 1 < pageCount;
+        }
+
+        void ShowLinkError(string title, CurseForgeManualDownload file)
+        {
+            linkError.Title = AppLanguageService.T(title);
+            linkError.Message = AppLanguageService.Format(
+                "项目 {0} · 文件 {1}。请重试。", file.ProjectId, file.FileId);
+            linkError.IsOpen = true;
+        }
+
+        async Task OpenFilePageAsync(CurseForgeManualDownload file, Button button)
+        {
+            linkError.IsOpen = false;
+            SetFileButtonsEnabled(false);
+            var originalLabel = button.Content;
+            button.Content = AppLanguageService.T("正在查找 CurseForge 文件页…");
+            Uri? pageUri = null;
+            try
+            {
+                pageUri = await App.CurrentApp.CurseForgeFilePageResolver.ResolveAsync(
+                    file.ProjectId, file.FileId, lookupCancellationToken);
+                lookupCancellationToken.ThrowIfCancellationRequested();
+
+                if (pageUri is null)
+                {
+                    ShowLinkError("找不到 CurseForge 文件页", file);
+                }
+                else if (!await Windows.System.Launcher.LaunchUriAsync(pageUri) &&
+                         !lookupCancellationToken.IsCancellationRequested)
+                {
+                    ShowLinkError("无法打开 CurseForge 页面", file);
+                }
+            }
+            catch (OperationCanceledException) when (lookupCancellationToken.IsCancellationRequested)
+            {
+            }
+            catch (Exception exception)
+            {
+                if (!lookupCancellationToken.IsCancellationRequested)
+                {
+                    ShowLinkError(pageUri is null ? "找不到 CurseForge 文件页" : "无法打开 CurseForge 页面", file);
+                    await App.CurrentApp.Logger.ErrorAsync(
+                        "curseforge.manual_page_open_failed", "A CurseForge file page could not be resolved or opened.", exception);
+                }
+            }
+            finally
+            {
+                if (!lookupCancellationToken.IsCancellationRequested)
+                {
+                    button.Content = originalLabel;
+                    SetFileButtonsEnabled(true);
+                }
+            }
+        }
+
         void RenderManualDownloadPage()
         {
+            linkError.IsOpen = false;
             linksPanel.Children.Clear();
             foreach (var file in manualDownloads.Skip(pageIndex * pageSize).Take(pageSize))
             {
                 var openPageButton = new Button
                 {
-                    Content = $"{file.ProjectName} · {file.FileName}  ↗",
+                    Content = AppLanguageService.Format("项目 {0} · 文件 {1} ↗", file.ProjectId, file.FileId),
                     HorizontalAlignment = HorizontalAlignment.Stretch,
-                    HorizontalContentAlignment = HorizontalAlignment.Left,
-                    Tag = file.OfficialPageUrl
+                    HorizontalContentAlignment = HorizontalAlignment.Left
                 };
-                openPageButton.Click += async (_, _) =>
+                openPageButton.Click += (_, _) =>
                 {
-                    if (openPageButton.Tag is string url && Uri.TryCreate(url, UriKind.Absolute, out var pageUri))
+                    if (lookupTask.IsCompleted && !lookupCancellationToken.IsCancellationRequested)
                     {
-                        try
-                        {
-                            await Windows.System.Launcher.LaunchUriAsync(pageUri);
-                        }
-                        catch (Exception exception)
-                        {
-                            await App.CurrentApp.Logger.ErrorAsync("curseforge.manual_page_open_failed", "A CurseForge project page could not be opened.", exception);
-                            ShowError("无法打开 CurseForge 页面", "请复制并在浏览器中打开这个项目页面。", exception.Message);
-                        }
+                        lookupTask = OpenFilePageAsync(file, openPageButton);
                     }
                 };
                 linksPanel.Children.Add(openPageButton);
             }
 
-            pageLabel.Text = $"第 {pageIndex + 1} / {pageCount} 页 · 共 {manualDownloads.Count} 个文件";
-            previousPageButton.IsEnabled = pageIndex > 0;
-            nextPageButton.IsEnabled = pageIndex + 1 < pageCount;
+            pageLabel.Text = AppLanguageService.Format(
+                "第 {0} / {1} 页 · 共 {2} 个文件", pageIndex + 1, pageCount, manualDownloads.Count);
+            SetFileButtonsEnabled(true);
         }
 
         previousPageButton.Click += (_, _) =>
@@ -2518,7 +2582,11 @@ public sealed partial class LibraryPage : Page
             DefaultButton = ContentDialogButton.Primary,
             XamlRoot = XamlRoot
         };
-        if (await DialogHelper.ShowSafeAsync(dialog, XamlRoot) != ContentDialogResult.Primary)
+        dialog.Closed += (_, _) => dialogCancellation.Cancel();
+        var dialogResult = await DialogHelper.ShowSafeAsync(dialog, XamlRoot);
+        dialogCancellation.Cancel();
+        await lookupTask;
+        if (dialogResult != ContentDialogResult.Primary)
         {
             return;
         }
@@ -2526,7 +2594,7 @@ public sealed partial class LibraryPage : Page
         var windowId = Microsoft.UI.Win32Interop.GetWindowIdFromWindow(App.CurrentApp.WindowHandle);
         var picker = new FileOpenPicker(windowId);
         picker.FileTypeFilter.Add(".jar");
-        picker.CommitButtonText = "导入到实例";
+        picker.CommitButtonText = AppLanguageService.T("导入到实例");
         var selectedFiles = await picker.PickMultipleFilesAsync();
         if (selectedFiles.Count == 0)
         {

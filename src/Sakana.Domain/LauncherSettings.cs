@@ -10,6 +10,7 @@ public enum AfterLaunchBehavior
 public sealed record LauncherSettings(ThemePreference Theme, GlobalLaunchSettings GlobalLaunchSettings)
 {
     public int MaxConcurrentDownloads { get; init; } = 8;
+    public int MaxConnectionsPerFile { get; init; } = DownloadConcurrencyOptions.DefaultConnectionsPerFile;
     public IReadOnlyList<LibraryViewPreset> LibraryViewPresets { get; init; } = [];
     public DownloadSourcePreference DownloadSource { get; init; } = DownloadSourcePreference.Auto;
     public string ProxyAddress { get; init; } = string.Empty;

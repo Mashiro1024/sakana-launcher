@@ -11,7 +11,7 @@
   <Identity
     Name="SAKANA"
     Publisher="CN=Sakana Launcher Development"
-    Version="26.1.1.0" />
+    Version="26.1.2.0" />
 
   <mp:PhoneIdentity PhoneProductId="305E1C88-670D-451C-AC9F-A89E7C3EB28D" PhonePublisherId="00000000-0000-0000-0000-000000000000"/>
 

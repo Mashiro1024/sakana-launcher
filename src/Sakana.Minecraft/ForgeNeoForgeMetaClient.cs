@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using System.Xml;
 using System.Xml.Linq;
 using Sakana.Application;
 using Sakana.Domain;
@@ -14,6 +15,7 @@ public sealed class ForgeNeoForgeMetaClient(
 {
     private const string ForgeMetadataUrl = "https://maven.minecraftforge.net/net/minecraftforge/forge/maven-metadata.xml";
     private const string NeoForgeMetadataUrl = "https://maven.neoforged.net/releases/net/neoforged/neoforge/maven-metadata.xml";
+    private const string LegacyNeoForgeMetadataUrl = "https://maven.neoforged.net/releases/net/neoforged/forge/maven-metadata.xml";
     private const string BmclForgeVersionsUrlTemplate = "https://bmclapi2.bangbang93.com/forge/minecraft/{0}";
     private const string BmclNeoForgeVersionsUrlTemplate = "https://bmclapi2.bangbang93.com/neoforge/list/{0}";
 
@@ -27,10 +29,14 @@ public sealed class ForgeNeoForgeMetaClient(
     private readonly ConcurrentDictionary<string, (IReadOnlyList<MinecraftLoaderVersion> Versions, DateTimeOffset FetchedAt)> _perVersionCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, byte> _backgroundRefreshes = new(StringComparer.OrdinalIgnoreCase);
 
-    private IReadOnlyList<string>? _forgeVersions;
-    private IReadOnlyList<string>? _neoForgeVersions;
-    private DateTimeOffset _forgeFetchedAt;
-    private DateTimeOffset _neoForgeFetchedAt;
+    private enum MavenCatalog
+    {
+        Forge,
+        NeoForge,
+        LegacyNeoForge
+    }
+
+    private readonly ConcurrentDictionary<MavenCatalog, (IReadOnlyList<string> Versions, DateTimeOffset FetchedAt)> _fullCatalogs = new();
 
     public async Task<IReadOnlyList<MinecraftLoaderVersion>> GetVersionsAsync(
         MinecraftLoaderType loaderType,
@@ -43,6 +49,26 @@ public sealed class ForgeNeoForgeMetaClient(
             throw new ArgumentOutOfRangeException(nameof(loaderType), "Forge metadata is only available for Forge and NeoForge.");
         }
 
+        IReadOnlyList<string> archived = loaderType == MinecraftLoaderType.NeoForge
+            ? NeoForgeInstallerSignature.GetArchivedVersions(minecraftVersionId)
+            : Array.Empty<string>();
+        try
+        {
+            var versions = await ReadVersionsAsync(loaderType, minecraftVersionId, cancellationToken);
+            return archived.Count > 0
+                ? OrderRawVersions(versions.Select(version => version.Version).Concat(archived))
+                : versions;
+        }
+        catch (Exception exception) when (archived.Count > 0 && IsCatalogUnavailable(exception, cancellationToken))
+        {
+            return OrderRawVersions(archived);
+        }
+    }
+
+    private async Task<IReadOnlyList<MinecraftLoaderVersion>> ReadVersionsAsync(
+        MinecraftLoaderType loaderType, string minecraftVersionId, CancellationToken cancellationToken)
+    {
+        var catalog = SelectMavenCatalog(loaderType, minecraftVersionId);
         var cacheKey = $"{loaderType}:{minecraftVersionId}";
         if (_perVersionCache.TryGetValue(cacheKey, out var memCached))
         {
@@ -60,7 +86,7 @@ public sealed class ForgeNeoForgeMetaClient(
         }
 
         // Fast path 1: If full Maven catalog is already fresh in memory, filter in <1ms without network.
-        if (TryGetFreshFullCatalogInMemory(loaderType, out var memCatalog))
+        if (TryGetFreshFullCatalogInMemory(catalog, out var memCatalog))
         {
             var filtered = FilterAndOrderVersions(loaderType, minecraftVersionId, memCatalog);
             _perVersionCache[cacheKey] = (filtered, DateTimeOffset.UtcNow);
@@ -74,7 +100,7 @@ public sealed class ForgeNeoForgeMetaClient(
             var age = DateTimeOffset.UtcNow - diskWrittenAt;
             if (age < StaleDiskCacheDuration)
             {
-                var ordered = OrderRawVersions(diskRawVersions);
+                var ordered = OrderRawVersions(diskRawVersions.Select(version => NormalizePerVersionEntry(loaderType, minecraftVersionId, version)));
                 _perVersionCache[cacheKey] = (ordered, diskWrittenAt);
                 if (age >= FreshCacheDuration)
                 {
@@ -86,40 +112,51 @@ public sealed class ForgeNeoForgeMetaClient(
         }
 
         // Fast path 3: Persistent disk cache for the full Maven catalog (stale-while-revalidate).
-        var fullCatalogDiskPath = GetFullCatalogCachePath(loaderType);
+        var fullCatalogDiskPath = GetFullCatalogCachePath(catalog);
         if (TryReadDiskCache(fullCatalogDiskPath, out var diskFullCatalog, out var fullCatalogWrittenAt))
         {
             var age = DateTimeOffset.UtcNow - fullCatalogWrittenAt;
             if (age < StaleDiskCacheDuration)
             {
-                SetInMemoryFullCatalog(loaderType, diskFullCatalog, fullCatalogWrittenAt);
+                _fullCatalogs[catalog] = (diskFullCatalog, fullCatalogWrittenAt);
                 var filtered = FilterAndOrderVersions(loaderType, minecraftVersionId, diskFullCatalog);
                 _perVersionCache[cacheKey] = (filtered, fullCatalogWrittenAt);
                 if (age >= FreshCacheDuration)
                 {
-                    TriggerBackgroundFullCatalogRefresh(loaderType);
+                    TriggerBackgroundFullCatalogRefresh(catalog);
                 }
 
                 return filtered;
             }
         }
 
-        // Fast path 4: BMCLAPI per-MC-version JSON API (~100-600ms instead of multi-MB XML).
-        if (ShouldUseBmclFastApi())
+        // The small legacy Maven catalog includes releases missing from BMCLAPI's per-game list.
+        var useBmclFastApi = IsBmclSelected();
+        IReadOnlyList<MinecraftLoaderVersion> result;
+        if (catalog != MavenCatalog.LegacyNeoForge && useBmclFastApi &&
+            await TryFetchBmclPerVersionAsync(loaderType, minecraftVersionId, cancellationToken) is { Count: > 0 } bmclVersions)
         {
-            var bmclVersions = await TryFetchBmclPerVersionAsync(loaderType, minecraftVersionId, cancellationToken);
-            if (bmclVersions is { Count: > 0 })
+            result = OrderRawVersions(bmclVersions);
+        }
+        else
+        {
+            try
             {
-                var ordered = OrderRawVersions(bmclVersions);
-                _perVersionCache[cacheKey] = (ordered, DateTimeOffset.UtcNow);
-                await TryWriteDiskCacheAsync(perVersionDiskPath, bmclVersions, cancellationToken);
-                return ordered;
+                var allVersions = await GetAllVersionsAsync(catalog, cancellationToken);
+                result = FilterAndOrderVersions(loaderType, minecraftVersionId, allVersions);
+            }
+            catch (Exception exception) when ((networkOptions?.DownloadSource is DownloadSourcePreference.Auto or DownloadSourcePreference.BmclApi) &&
+                IsCatalogUnavailable(exception, cancellationToken))
+            {
+                var fallback = await TryFetchBmclPerVersionAsync(loaderType, minecraftVersionId, cancellationToken);
+                if (fallback is not { Count: > 0 })
+                {
+                    throw;
+                }
+
+                result = OrderRawVersions(fallback);
             }
         }
-
-        // Authoritative path: Official Maven maven-metadata.xml (automatically mirror-rewritten when BMCLAPI is active).
-        var allVersions = await GetAllVersionsAsync(loaderType, cancellationToken);
-        var result = FilterAndOrderVersions(loaderType, minecraftVersionId, allVersions);
         _perVersionCache[cacheKey] = (result, DateTimeOffset.UtcNow);
         if (result.Count > 0)
         {
@@ -129,20 +166,24 @@ public sealed class ForgeNeoForgeMetaClient(
         return result;
     }
 
-    private bool ShouldUseBmclFastApi()
+    private static bool IsCatalogUnavailable(Exception exception, CancellationToken cancellationToken) =>
+        !cancellationToken.IsCancellationRequested &&
+        exception is HttpRequestException or IOException or InvalidDataException or XmlException or OperationCanceledException;
+
+    private bool IsBmclSelected() => networkOptions?.DownloadSource == DownloadSourcePreference.BmclApi;
+
+    private static MavenCatalog SelectMavenCatalog(MinecraftLoaderType loaderType, string minecraftVersionId) =>
+        loaderType == MinecraftLoaderType.Forge
+            ? MavenCatalog.Forge
+            : minecraftVersionId == "1.20.1" ? MavenCatalog.LegacyNeoForge : MavenCatalog.NeoForge;
+
+    private static string NormalizePerVersionEntry(MinecraftLoaderType loaderType, string minecraftVersionId, string version)
     {
-        if (networkOptions is null || networkOptions.IsMirrorCircuitOpen)
-        {
-            return false;
-        }
-
-        if (networkOptions.DownloadSource == DownloadSourcePreference.BmclApi)
-        {
-            return true;
-        }
-
-        return networkOptions.DownloadSource == DownloadSourcePreference.Auto &&
-               networkOptions.ResolvedAutoSource != DownloadSourcePreference.Official;
+        var prefix = $"{minecraftVersionId}-";
+        return SelectMavenCatalog(loaderType, minecraftVersionId) is not MavenCatalog.NeoForge &&
+               version.Length > prefix.Length && version.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+            ? version[prefix.Length..]
+            : version;
     }
 
     private async Task<IReadOnlyList<string>?> TryFetchBmclPerVersionAsync(
@@ -159,6 +200,7 @@ public sealed class ForgeNeoForgeMetaClient(
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeoutCts.CancelAfter(TimeSpan.FromSeconds(6));
             using var request = new HttpRequestMessage(HttpMethod.Get, url);
+            request.Options.Set(SakanaNetworkHandler.AllowedRedirectHostsOptionKey, [request.RequestUri!.Host]);
             using var response = await httpClient.SendAsync(request, timeoutCts.Token).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
@@ -185,16 +227,7 @@ public sealed class ForgeNeoForgeMetaClient(
                 var version = versionProp.GetString()?.Trim();
                 if (!string.IsNullOrEmpty(version) && version.Length <= 120 && IsSafeVersion(version))
                 {
-                    if (loaderType == MinecraftLoaderType.Forge)
-                    {
-                        var prefix = $"{minecraftVersionId}-";
-                        if (version.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) && version.Length > prefix.Length)
-                        {
-                            version = version[prefix.Length..];
-                        }
-                    }
-
-                    versions.Add(version);
+                    versions.Add(NormalizePerVersionEntry(loaderType, minecraftVersionId, version));
                 }
             }
 
@@ -213,22 +246,32 @@ public sealed class ForgeNeoForgeMetaClient(
     }
 
     private async Task<IReadOnlyList<string>> GetAllVersionsAsync(
-        MinecraftLoaderType loaderType,
+        MavenCatalog catalog,
         CancellationToken cancellationToken)
     {
         await _gate.WaitAsync(cancellationToken);
         try
         {
-            var isForge = loaderType == MinecraftLoaderType.Forge;
-            var cached = isForge ? _forgeVersions : _neoForgeVersions;
-            var fetchedAt = isForge ? _forgeFetchedAt : _neoForgeFetchedAt;
-            if (cached is not null && DateTimeOffset.UtcNow - fetchedAt < FreshCacheDuration)
+            if (TryGetFreshFullCatalogInMemory(catalog, out var cached))
             {
                 return cached;
             }
 
-            var url = isForge ? ForgeMetadataUrl : NeoForgeMetadataUrl;
-            await using var stream = await httpClient.GetStreamAsync(url, cancellationToken);
+            var url = catalog switch
+            {
+                MavenCatalog.Forge => ForgeMetadataUrl,
+                MavenCatalog.LegacyNeoForge => LegacyNeoForgeMetadataUrl,
+                _ => NeoForgeMetadataUrl
+            };
+            using var request = new HttpRequestMessage(HttpMethod.Get, url);
+            if (IsBmclSelected())
+            {
+                request.Options.Set(SakanaNetworkHandler.MirrorOnlyOptionKey, true);
+            }
+
+            using var response = await httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+            response.EnsureSuccessStatusCode();
+            await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
             var document = await XDocument.LoadAsync(stream, LoadOptions.None, cancellationToken);
             var versions = document.Descendants("version")
                 .Select(element => element.Value.Trim())
@@ -237,12 +280,11 @@ public sealed class ForgeNeoForgeMetaClient(
                 .ToArray();
             if (versions.Length == 0)
             {
-                throw new InvalidDataException($"The official {loaderType} Maven metadata did not contain any loader versions.");
+                throw new InvalidDataException("The Maven metadata did not contain any loader versions.");
             }
 
-            var now = DateTimeOffset.UtcNow;
-            SetInMemoryFullCatalog(loaderType, versions, now);
-            await TryWriteDiskCacheAsync(GetFullCatalogCachePath(loaderType), versions, cancellationToken);
+            _fullCatalogs[catalog] = (versions, DateTimeOffset.UtcNow);
+            await TryWriteDiskCacheAsync(GetFullCatalogCachePath(catalog), versions, cancellationToken);
             return versions;
         }
         finally
@@ -251,33 +293,17 @@ public sealed class ForgeNeoForgeMetaClient(
         }
     }
 
-    private bool TryGetFreshFullCatalogInMemory(MinecraftLoaderType loaderType, out IReadOnlyList<string> catalog)
+    private bool TryGetFreshFullCatalogInMemory(MavenCatalog catalog, out IReadOnlyList<string> versions)
     {
-        var isForge = loaderType == MinecraftLoaderType.Forge;
-        var cached = isForge ? _forgeVersions : _neoForgeVersions;
-        var fetchedAt = isForge ? _forgeFetchedAt : _neoForgeFetchedAt;
-        if (cached is not null && DateTimeOffset.UtcNow - fetchedAt < FreshCacheDuration)
+        if (_fullCatalogs.TryGetValue(catalog, out var cached) &&
+            DateTimeOffset.UtcNow - cached.FetchedAt < FreshCacheDuration)
         {
-            catalog = cached;
+            versions = cached.Versions;
             return true;
         }
 
-        catalog = Array.Empty<string>();
+        versions = Array.Empty<string>();
         return false;
-    }
-
-    private void SetInMemoryFullCatalog(MinecraftLoaderType loaderType, IReadOnlyList<string> versions, DateTimeOffset fetchedAt)
-    {
-        if (loaderType == MinecraftLoaderType.Forge)
-        {
-            _forgeVersions = versions;
-            _forgeFetchedAt = fetchedAt;
-        }
-        else
-        {
-            _neoForgeVersions = versions;
-            _neoForgeFetchedAt = fetchedAt;
-        }
     }
 
     private void TriggerBackgroundPerVersionRefresh(MinecraftLoaderType loaderType, string minecraftVersionId, string cacheKey)
@@ -293,7 +319,7 @@ public sealed class ForgeNeoForgeMetaClient(
             {
                 using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(12));
                 IReadOnlyList<string>? refreshed = null;
-                if (ShouldUseBmclFastApi())
+                if (IsBmclSelected())
                 {
                     refreshed = await TryFetchBmclPerVersionAsync(loaderType, minecraftVersionId, cts.Token);
                 }
@@ -315,9 +341,9 @@ public sealed class ForgeNeoForgeMetaClient(
         });
     }
 
-    private void TriggerBackgroundFullCatalogRefresh(MinecraftLoaderType loaderType)
+    private void TriggerBackgroundFullCatalogRefresh(MavenCatalog catalog)
     {
-        var key = $"full:{loaderType}";
+        var key = $"full:{catalog}";
         if (!_backgroundRefreshes.TryAdd(key, 0))
         {
             return;
@@ -328,7 +354,7 @@ public sealed class ForgeNeoForgeMetaClient(
             try
             {
                 using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-                await GetAllVersionsAsync(loaderType, cts.Token);
+                await GetAllVersionsAsync(catalog, cts.Token);
             }
             catch
             {
@@ -341,10 +367,10 @@ public sealed class ForgeNeoForgeMetaClient(
         });
     }
 
-    private string? GetFullCatalogCachePath(MinecraftLoaderType loaderType) =>
+    private string? GetFullCatalogCachePath(MavenCatalog catalog) =>
         _cacheDirectory is null
             ? null
-            : Path.Combine(_cacheDirectory, $"{loaderType.ToString().ToLowerInvariant()}-all-versions.json");
+            : Path.Combine(_cacheDirectory, $"{catalog.ToString().ToLowerInvariant()}-all-versions.json");
 
     private string? GetPerVersionCachePath(MinecraftLoaderType loaderType, string minecraftVersionId) =>
         _cacheDirectory is null
@@ -419,7 +445,7 @@ public sealed class ForgeNeoForgeMetaClient(
             : GetNeoForgePrefix(minecraftVersionId);
         var matched = allVersions
             .Where(version => version.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
-            .Select(version => loaderType == MinecraftLoaderType.Forge ? version[prefix.Length..] : version);
+            .Select(version => NormalizePerVersionEntry(loaderType, minecraftVersionId, version));
         return OrderRawVersions(matched);
     }
 

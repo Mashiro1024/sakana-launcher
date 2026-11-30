@@ -135,7 +135,7 @@ public sealed class HomeViewModel : ViewModelBase, IDisposable
     private Microsoft.UI.Xaml.Media.ImageSource? _accountAvatarImage;
     private string _totalPlaytimeText = "累计游玩 0 分钟";
     private string _totalLaunchSummaryText = "尚未开始游戏";
-    private string _networkSourceText = "下载源：自动优选";
+    private string _networkSourceText = Services.AppLanguageService.T("下载源");
     private string _storageUsageText = "正在统计本地存储…";
     private bool _disposed;
 
@@ -507,22 +507,17 @@ public sealed class HomeViewModel : ViewModelBase, IDisposable
         try
         {
             var settings = await _launcherService.GetSettingsAsync(cancellationToken);
-            var resolved = App.CurrentApp.NetworkRuntimeOptions?.ResolvedAutoSource;
-            NetworkSourceText = Services.AppLanguageService.T(settings.DownloadSource switch
+            var sourceName = Services.AppLanguageService.T(settings.DownloadSource switch
             {
-                DownloadSourcePreference.Auto => resolved switch
-                {
-                    DownloadSourcePreference.BmclApi => "下载源：自动优选（BMCLAPI）",
-                    DownloadSourcePreference.Official => "下载源：自动优选（官方源）",
-                    _ => "下载源：自动测速优选"
-                },
-                DownloadSourcePreference.BmclApi => "下载源：BMCLAPI 镜像",
-                _ => "下载源：官方源"
+                DownloadSourcePreference.Official => "仅使用官方源",
+                DownloadSourcePreference.BmclApi => "使用镜像源",
+                _ => "官方优先，镜像备用"
             });
+            NetworkSourceText = Services.AppLanguageService.Format("下载源 · {0}", sourceName);
         }
         catch
         {
-            NetworkSourceText = Services.AppLanguageService.T("下载源：自动优选");
+            NetworkSourceText = Services.AppLanguageService.T("下载源");
         }
     }
 

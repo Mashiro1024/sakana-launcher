@@ -16,7 +16,13 @@ internal sealed record InstallArtifact(
     string? Sha512 = null,
     IReadOnlyList<string>? FallbackUrls = null,
     IReadOnlyList<string>? AllowedHosts = null,
-    bool IsContentAddressed = false);
+    bool IsContentAddressed = false)
+{
+    public bool RequireMirror { get; init; }
+    public bool AllowSegmentedDownload { get; init; } = true;
+    public int AttemptsPerUrl { get; init; } = 3;
+    public Func<string, CancellationToken, Task>? VerifyFileAsync { get; init; }
+}
 
 internal sealed class ParallelArtifactDownloader(HttpClient httpClient, DownloadConcurrencyOptions? concurrencyOptions = null)
 {
@@ -106,13 +112,12 @@ internal sealed class ParallelArtifactDownloader(HttpClient httpClient, Download
 
         var parallelOptions = new ParallelOptions
         {
-            MaxDegreeOfParallelism = Math.Clamp(_concurrencyOptions.MaxConcurrentDownloads, 1, 64),
+            MaxDegreeOfParallelism = _concurrencyOptions.MaxConcurrentDownloads,
             CancellationToken = cancellationToken
         };
 
         await Parallel.ForEachAsync(uniqueArtifacts, parallelOptions, async (artifact, ct) =>
         {
-            using var concurrencyLease = await _concurrencyOptions.AcquireAsync(ct);
             PathLockEntry? pathLockEntry = null;
             string? targetPath = null;
             var pathGateAcquired = false;
@@ -138,6 +143,7 @@ internal sealed class ParallelArtifactDownloader(HttpClient httpClient, Download
                     return;
                 }
 
+                using var connectionLease = await _concurrencyOptions.AcquireAsync(ct);
                 await DownloadWithRetryAsync(
                     targetPath,
                     artifact,
@@ -227,14 +233,15 @@ internal sealed class ParallelArtifactDownloader(HttpClient httpClient, Download
             return null;
         }
 
-        if (string.IsNullOrWhiteSpace(artifact.Sha1) && string.IsNullOrWhiteSpace(artifact.Sha512) && artifact.Size is null)
+        if (string.IsNullOrWhiteSpace(artifact.Sha1) && string.IsNullOrWhiteSpace(artifact.Sha512) &&
+            artifact.Size is null && artifact.VerifyFileAsync is null)
         {
             return null;
         }
 
         // Mojang asset paths are their SHA-1. Routine installs use that immutable cache key
         // plus the declared size as a fast check; Repair bypasses this shortcut and hashes it.
-        if (!forceRevalidation && CanReuseContentAddressedFile(targetPath, fileInfo, artifact))
+        if (!forceRevalidation && artifact.VerifyFileAsync is null && CanReuseContentAddressedFile(targetPath, fileInfo, artifact))
         {
             return fileInfo.Length;
         }
@@ -242,6 +249,18 @@ internal sealed class ParallelArtifactDownloader(HttpClient httpClient, Download
         if (!await HasValidHashesAsync(targetPath, artifact, cancellationToken))
         {
             return null;
+        }
+
+        if (artifact.VerifyFileAsync is { } verify)
+        {
+            try
+            {
+                await verify(targetPath, cancellationToken);
+            }
+            catch (InvalidDataException)
+            {
+                return null;
+            }
         }
 
         return fileInfo.Length;
@@ -297,7 +316,7 @@ internal sealed class ParallelArtifactDownloader(HttpClient httpClient, Download
 
         foreach (var url in allowedUrls)
         {
-            for (var attempt = 1; attempt <= 3; attempt++)
+            for (var attempt = 1; attempt <= artifact.AttemptsPerUrl; attempt++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var mirrorTransfers = new ConcurrentQueue<Action<bool?>>();
@@ -311,10 +330,10 @@ internal sealed class ParallelArtifactDownloader(HttpClient httpClient, Download
                     var verifyHash = !string.IsNullOrWhiteSpace(artifact.Sha1) || !string.IsNullOrWhiteSpace(artifact.Sha512);
                     var bypassMirror = attempt >= 2 || !verifyHash;
                     var usedSegmented = false;
-                    if (attempt == 1 && verifyHash &&
+                    if (artifact.AllowSegmentedDownload && attempt == 1 && verifyHash &&
                         artifact.Size is long knownSize &&
                         knownSize >= 4L * 1024 * 1024 &&
-                        _concurrencyOptions.MaxConcurrentDownloads >= 4)
+                        _concurrencyOptions.MaxConcurrentDownloads > 1 && _concurrencyOptions.MaxConnectionsPerFile > 1)
                     {
                         usedSegmented = await TryDownloadSegmentedAsync(
                             url,
@@ -428,6 +447,11 @@ internal sealed class ParallelArtifactDownloader(HttpClient httpClient, Download
                         }
                     }
 
+                    if (artifact.VerifyFileAsync is { } verify)
+                    {
+                        await verify(temporaryPath, cancellationToken);
+                    }
+
                     FinishMirrorTransfers(mirrorTransfers, true);
                     File.Move(temporaryPath, targetPath, overwrite: true);
                     return;
@@ -445,7 +469,7 @@ internal sealed class ParallelArtifactDownloader(HttpClient httpClient, Download
                     progress(0, InstallationStage.Downloading);
                     TryDeleteFile(temporaryPath);
 
-                    if (attempt < 3)
+                    if (attempt < artifact.AttemptsPerUrl)
                     {
                         await Task.Delay(TimeSpan.FromMilliseconds(400 * attempt), cancellationToken);
                     }
@@ -475,9 +499,10 @@ internal sealed class ParallelArtifactDownloader(HttpClient httpClient, Download
         ConcurrentQueue<Action<bool?>> mirrorTransfers,
         CancellationToken cancellationToken)
     {
-        // Acquire up to 7 additional IDLE concurrency leases without blocking (zero deadlock under parallel batches,
-        // and total active HTTP sockets strictly stay within MaxConcurrentDownloads).
-        var targetExtraLeases = Math.Clamp(_concurrencyOptions.MaxConcurrentDownloads / 4, 4, 8) - 1;
+        // The file already holds one slot. Borrow idle slots without waiting so
+        // other downloads can make progress when all primary slots are occupied.
+        var targetExtraLeases = Math.Min(
+            _concurrencyOptions.MaxConnectionsPerFile, _concurrencyOptions.MaxConcurrentDownloads) - 1;
         var extraLeases = new List<IDisposable>(targetExtraLeases);
         try
         {
@@ -502,6 +527,7 @@ internal sealed class ParallelArtifactDownloader(HttpClient httpClient, Download
             // Probe with a 1-byte Range request first so servers without 206 support fall back immediately.
             using (var probeReq = CreateArtifactRequest(url, artifact, bypassMirror, new RangeHeaderValue(0, 0)))
             {
+                using var connectionScope = _concurrencyOptions.Telemetry.TrackConnection();
                 using var probeResp = await SendArtifactRequestAsync(probeReq, mirrorTransfers, cancellationToken);
                 if (probeResp.StatusCode != HttpStatusCode.PartialContent)
                 {
@@ -655,7 +681,13 @@ internal sealed class ParallelArtifactDownloader(HttpClient httpClient, Download
         string url, InstallArtifact artifact, bool bypassMirror, RangeHeaderValue? range = null)
     {
         var request = new HttpRequestMessage(HttpMethod.Get, url);
-        request.Options.Set(SakanaNetworkHandler.BypassMirrorOptionKey, bypassMirror);
+        request.Options.Set(SakanaNetworkHandler.BypassMirrorOptionKey, bypassMirror && !artifact.RequireMirror);
+        if (artifact.RequireMirror)
+        {
+            request.Options.Set(SakanaNetworkHandler.MirrorOnlyOptionKey, true);
+        }
+
+
         request.Options.Set(SakanaNetworkHandler.TrackMirrorTransferOptionKey, true);
         if (artifact.AllowedHosts is not null)
         {

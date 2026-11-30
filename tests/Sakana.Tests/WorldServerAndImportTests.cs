@@ -14,6 +14,27 @@ internal static class WorldServerAndImportTests
 {
     public static async Task RunAllAsync(TestRunner runner)
     {
+        await runner.CheckAsync("CurseForge manual file lookup opens the exact file on the official website", async () =>
+        {
+            using var http = new HttpClient(new StaticJsonHandler(HttpStatusCode.OK,
+                """{"id":394468,"urls":{"curseforge":"https://www.curseforge.com/minecraft/mc-mods/sodium"}}"""));
+            var resolver = new CurseForgeFilePageResolver(http);
+            var filePage = await resolver.ResolveAsync(394468, 6382651);
+            TestRunner.Assert(filePage?.AbsoluteUri == "https://www.curseforge.com/minecraft/mc-mods/sodium/files/6382651",
+                "The numeric file ID must resolve to Sodium's official file page");
+            TestRunner.Assert(await resolver.ResolveAsync(394469, 6382651) is null,
+                "The response must identify the requested project");
+
+            using var unrelated = new HttpClient(new StaticJsonHandler(HttpStatusCode.OK,
+                """{"id":394468,"urls":{"curseforge":"https://www.curseforge.com.example.org/minecraft/mc-mods/sodium"}}"""));
+            TestRunner.Assert(await new CurseForgeFilePageResolver(unrelated).ResolveAsync(394468, 6382651) is null,
+                "Lookup metadata must never open an untrusted website");
+
+            using var unavailable = new HttpClient(new StaticJsonHandler(HttpStatusCode.NotFound, "{}"));
+            TestRunner.Assert(await new CurseForgeFilePageResolver(unavailable).ResolveAsync(394468, 6382651) is null,
+                "Missing metadata must not produce a guessed browser link");
+        });
+
         // 1. DownloadTelemetryTracker live speed & active connection accounting
         await runner.CheckAsync("DownloadTelemetryTracker live speed & active connection accounting", () =>
         {

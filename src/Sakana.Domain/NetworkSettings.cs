@@ -7,11 +7,6 @@ public enum DownloadSourcePreference
     Auto = 2
 }
 
-public sealed record DownloadSourceProbeResult(
-    DownloadSourcePreference RecommendedSource,
-    int? OfficialLatencyMs,
-    int? BmclApiLatencyMs);
-
 public sealed record ProxyCredentials(string Username, string Password)
 {
     public override string ToString() => $"ProxyCredentials(Username={Username}, Password=[redacted])";
@@ -153,10 +148,6 @@ public sealed class NetworkRuntimeOptions
     private volatile string _proxyAddress = string.Empty;
     private volatile string _proxyUsername = string.Empty;
     private volatile string _proxyPassword = string.Empty;
-    private int _resolvedAutoSource = -1;
-    private long _lastAutoProbeTicks;
-    private int _lastOfficialLatencyMs = -1;
-    private int _lastBmclApiLatencyMs = -1;
     private readonly object _mirrorCircuitSync = new();
     private int _consecutiveMirrorFailures;
     private long _mirrorCircuitOpenUntilTick;
@@ -266,10 +257,10 @@ public sealed class NetworkRuntimeOptions
         get => _downloadSource;
         set
         {
-            _downloadSource = value;
-            if (value != DownloadSourcePreference.Auto)
+            if (_downloadSource != value)
             {
-                ResetAutoProbeCache();
+                _downloadSource = value;
+                ResetMirrorCircuitBreaker();
             }
         }
     }
@@ -283,7 +274,7 @@ public sealed class NetworkRuntimeOptions
             if (!string.Equals(_proxyAddress, normalized, StringComparison.Ordinal))
             {
                 _proxyAddress = normalized;
-                ResetAutoProbeCache();
+                ResetMirrorCircuitBreaker();
             }
         }
     }
@@ -308,58 +299,4 @@ public sealed class NetworkRuntimeOptions
 
     public override string ToString() =>
         $"NetworkRuntimeOptions(Source={_downloadSource}, Proxy={SensitiveDataRedactor.Redact(_proxyAddress)}, HasProxyAuth={!string.IsNullOrEmpty(_proxyUsername) || !string.IsNullOrEmpty(_proxyPassword)})";
-
-    public DownloadSourcePreference? ResolvedAutoSource
-    {
-        get
-        {
-            var raw = Volatile.Read(ref _resolvedAutoSource);
-            return raw >= 0 ? (DownloadSourcePreference)raw : null;
-        }
-        set
-        {
-            Volatile.Write(ref _resolvedAutoSource, value.HasValue ? (int)value.Value : -1);
-            Interlocked.Exchange(ref _lastAutoProbeTicks, value.HasValue ? DateTimeOffset.UtcNow.UtcTicks : 0);
-        }
-    }
-
-    public bool IsAutoProbeFresh(TimeSpan ttl)
-    {
-        var ticks = Interlocked.Read(ref _lastAutoProbeTicks);
-        if (ticks <= 0 || Volatile.Read(ref _resolvedAutoSource) < 0)
-        {
-            return false;
-        }
-
-        return DateTimeOffset.UtcNow - new DateTimeOffset(ticks, TimeSpan.Zero) < ttl;
-    }
-
-    public int? LastOfficialLatencyMs
-    {
-        get
-        {
-            var v = Volatile.Read(ref _lastOfficialLatencyMs);
-            return v >= 0 ? v : null;
-        }
-        set => Volatile.Write(ref _lastOfficialLatencyMs, value ?? -1);
-    }
-
-    public int? LastBmclApiLatencyMs
-    {
-        get
-        {
-            var v = Volatile.Read(ref _lastBmclApiLatencyMs);
-            return v >= 0 ? v : null;
-        }
-        set => Volatile.Write(ref _lastBmclApiLatencyMs, value ?? -1);
-    }
-
-    public void ResetAutoProbeCache()
-    {
-        Volatile.Write(ref _resolvedAutoSource, -1);
-        Interlocked.Exchange(ref _lastAutoProbeTicks, 0);
-        Volatile.Write(ref _lastOfficialLatencyMs, -1);
-        Volatile.Write(ref _lastBmclApiLatencyMs, -1);
-        ResetMirrorCircuitBreaker();
-    }
 }

@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using System.Text.Json;
 using System.Globalization;
 using System.Diagnostics;
@@ -701,7 +700,7 @@ public sealed class MojangJavaRuntimeManager : IJavaRuntimeCatalog
         if (File.Exists(cachePath))
         {
             var cachedBytes = await File.ReadAllBytesAsync(cachePath, cancellationToken);
-            if (HasExpectedSha1(cachedBytes, expectedSha1))
+            if (MojangVerifiedMetadata.HasExpectedSha1(cachedBytes, expectedSha1))
             {
                 return cachedBytes;
             }
@@ -709,11 +708,8 @@ public sealed class MojangJavaRuntimeManager : IJavaRuntimeCatalog
             File.Delete(cachePath);
         }
 
-        var bytes = await _httpClient.GetByteArrayAsync(url, cancellationToken);
-        if (!HasExpectedSha1(bytes, expectedSha1))
-        {
-            throw new InvalidDataException("The Mojang Java runtime manifest failed its SHA-1 verification.");
-        }
+        var bytes = await MojangVerifiedMetadata.GetBytesAsync(
+            _httpClient, url, expectedSha1, "The Mojang Java runtime manifest failed its SHA-1 verification.", cancellationToken);
 
         await WriteAtomicallyAsync(cachePath, bytes, cancellationToken);
         return bytes;
@@ -842,9 +838,6 @@ public sealed class MojangJavaRuntimeManager : IJavaRuntimeCatalog
             throw new InvalidDataException($"The Mojang Java runtime metadata contains an invalid {label}.");
         }
     }
-
-    private static bool HasExpectedSha1(ReadOnlySpan<byte> bytes, string expectedSha1) =>
-        Convert.ToHexString(SHA1.HashData(bytes)).Equals(expectedSha1, StringComparison.OrdinalIgnoreCase);
 
     private static void ValidateHttpsUrl(string url)
     {

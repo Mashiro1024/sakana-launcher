@@ -25,7 +25,7 @@ public sealed class DownloadTaskItemViewModel : ViewModelBase
     public bool IsIndeterminate => _task.State == LauncherDownloadTaskState.Running && _task.PercentComplete <= 0.1;
     public string StageText => Services.AppLanguageService.T(_task.StageText);
     public string? CurrentFile => _task.CurrentFile;
-    public string? ErrorMessage => _task.ErrorMessage;
+    public string? ErrorMessage => _task.ErrorMessage is { } message ? Services.AppLanguageService.T(message) : null;
     public DateTimeOffset StartedAtUtc => _task.StartedAtUtc;
 
     public string TimeLabel => Services.AppLanguageService.T(_task.CompletedAtUtc is DateTimeOffset done
@@ -210,9 +210,10 @@ public sealed class DownloadsViewModel : ViewModelBase, IDisposable
     private string _summaryText = "当前没有活动或历史任务";
     private bool _hasClearableItems;
     private string _liveSpeedText = "0 B/s";
-    private string _activeThreadsText = "0 / 8 线程";
-    private string _downloadSourceStatusText = "自动优选";
-    private string _downloadSourceToolTip = "自动优选";
+    private string _activeDownloadConnectionsText = Services.AppLanguageService.Format(
+        "{0} / {1} 个连接", 0, LauncherSettings.Default.MaxConcurrentDownloads);
+    private string _downloadSourceStatusText = Services.AppLanguageService.T("下载源");
+    private string _downloadSourceToolTip = string.Empty;
     private bool _disposed;
 
     public DownloadsViewModel(ILauncherService launcherService, DispatcherQueue dispatcherQueue)
@@ -234,10 +235,10 @@ public sealed class DownloadsViewModel : ViewModelBase, IDisposable
         private set { if (_liveSpeedText == value) return; _liveSpeedText = value; OnPropertyChanged(); }
     }
 
-    public string ActiveThreadsText
+    public string ActiveDownloadConnectionsText
     {
-        get => _activeThreadsText;
-        private set { if (_activeThreadsText == value) return; _activeThreadsText = value; OnPropertyChanged(); }
+        get => _activeDownloadConnectionsText;
+        private set { if (_activeDownloadConnectionsText == value) return; _activeDownloadConnectionsText = value; OnPropertyChanged(); }
     }
 
     public string DownloadSourceStatusText
@@ -347,7 +348,8 @@ public sealed class DownloadsViewModel : ViewModelBase, IDisposable
         if (_disposed) return;
         var snap = _launcherService.GetDownloadTelemetry();
         LiveSpeedText = DownloadTaskItemViewModel.FormatSpeed(snap.BytesPerSecond);
-        ActiveThreadsText = Services.AppLanguageService.T($"{snap.ActiveConnections} / {snap.MaxConcurrency} 线程");
+        ActiveDownloadConnectionsText = Services.AppLanguageService.Format(
+            "{0} / {1} 个连接", snap.ActiveConnections, snap.MaxConcurrency);
 
         var runningItems = Items.Where(item => item.State == LauncherDownloadTaskState.Running).ToArray();
         var singleActiveDownload = runningItems.Length == 1;
@@ -359,27 +361,19 @@ public sealed class DownloadsViewModel : ViewModelBase, IDisposable
         var net = App.CurrentApp.NetworkRuntimeOptions;
         if (net is not null)
         {
-            var baseLabel = net.DownloadSource switch
+            var sourceLabel = Services.AppLanguageService.T(net.DownloadSource switch
             {
-                DownloadSourcePreference.Auto => net.ResolvedAutoSource switch
-                {
-                    DownloadSourcePreference.BmclApi => net.LastBmclApiLatencyMs is int ms
-                        ? $"自动优选 · BMCLAPI ({ms} ms)"
-                        : "自动优选 · BMCLAPI",
-                    DownloadSourcePreference.Official => net.LastOfficialLatencyMs is int ms
-                        ? $"自动优选 · 官方源 ({ms} ms)"
-                        : "自动优选 · 官方源",
-                    _ => "自动测速优选（待触发）"
-                },
-                DownloadSourcePreference.BmclApi => "BMCLAPI 国内镜像",
-                _ => "官方源"
-            };
-            DownloadSourceStatusText = Services.AppLanguageService.T(net.IsMirrorCircuitOpen
-                ? $"{baseLabel} · 暂切官方源"
-                : baseLabel);
-            DownloadSourceToolTip = Services.AppLanguageService.T(net.IsMirrorCircuitOpen
-                ? $"{baseLabel} · 镜像连续异常已触发熔断，当前请求暂切官方源，冷却后自动恢复。"
-                : baseLabel);
+                DownloadSourcePreference.Official => "仅使用官方源",
+                DownloadSourcePreference.BmclApi => "使用镜像源",
+                _ => "官方优先，镜像备用"
+            });
+            var showsBmclCooldown = net.DownloadSource is not DownloadSourcePreference.Official && net.IsMirrorCircuitOpen;
+            DownloadSourceStatusText = showsBmclCooldown
+                ? Services.AppLanguageService.Format("{0} · BMCLAPI 冷却中", sourceLabel)
+                : sourceLabel;
+            DownloadSourceToolTip = showsBmclCooldown
+                ? Services.AppLanguageService.T("BMCLAPI 连续异常，正在冷却。")
+                : sourceLabel;
         }
     }
 

@@ -16,6 +16,7 @@ public interface ILauncherService
     Task SaveThemeAsync(ThemePreference theme, CancellationToken cancellationToken = default);
     Task SaveAfterLaunchBehaviorAsync(AfterLaunchBehavior behavior, CancellationToken cancellationToken = default);
     Task SaveMaxConcurrentDownloadsAsync(int maxConcurrentDownloads, CancellationToken cancellationToken = default);
+    Task SaveDownloadConcurrencyAsync(int maxConcurrentDownloads, int maxConnectionsPerFile, CancellationToken cancellationToken = default);
     Task SaveNetworkSettingsAsync(DownloadSourcePreference downloadSource, string proxyAddress, CancellationToken cancellationToken = default);
     Task SaveNetworkSettingsAsync(
         DownloadSourcePreference downloadSource,

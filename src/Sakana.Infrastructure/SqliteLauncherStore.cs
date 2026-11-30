@@ -298,11 +298,12 @@ public sealed class SqliteLauncherStore : ILauncherStore
     {
         await using var command = connection.CreateCommand();
         command.Transaction = transaction;
-        command.CommandText = "SELECT Key, Value FROM AppSettings WHERE Key IN ('Theme', 'GlobalLaunchSettings', 'MaxConcurrentDownloads', 'LibraryViewPresets', 'DownloadSource', 'ProxyAddress', 'AfterLaunchBehavior');";
+        command.CommandText = "SELECT Key, Value FROM AppSettings WHERE Key IN ('Theme', 'GlobalLaunchSettings', 'MaxConcurrentDownloads', 'MaxConnectionsPerFile', 'LibraryViewPresets', 'DownloadSource', 'ProxyAddress', 'AfterLaunchBehavior');";
 
         string? themeValue = null;
         GlobalLaunchSettings? globalLaunchSettings = null;
         var maxConcurrentDownloads = LauncherSettings.Default.MaxConcurrentDownloads;
+        var maxConnectionsPerFile = LauncherSettings.Default.MaxConnectionsPerFile;
         IReadOnlyList<LibraryViewPreset> libraryViewPresets = [];
         var downloadSource = DownloadSourcePreference.Auto;
         var proxyAddress = string.Empty;
@@ -332,6 +333,11 @@ public sealed class SqliteLauncherStore : ILauncherStore
                 {
                     maxConcurrentDownloads = parsedConcurrency;
                 }
+                else if (reader.GetString(0) == "MaxConnectionsPerFile" &&
+                         int.TryParse(reader.GetString(1), out var parsedConnectionsPerFile))
+                {
+                    maxConnectionsPerFile = Math.Clamp(parsedConnectionsPerFile, 1, DownloadConcurrencyOptions.MaximumConnectionsPerFile);
+                }
                 else if (reader.GetString(0) == "LibraryViewPresets")
                 {
                     try
@@ -351,10 +357,17 @@ public sealed class SqliteLauncherStore : ILauncherStore
                         libraryViewPresets = [];
                     }
                 }
-                else if (reader.GetString(0) == "DownloadSource" &&
-                         Enum.TryParse<DownloadSourcePreference>(reader.GetString(1), ignoreCase: true, out var parsedSource))
+                else if (reader.GetString(0) == "DownloadSource")
                 {
-                    downloadSource = parsedSource;
+                    var storedSource = reader.GetString(1);
+                    if (storedSource.Trim().Equals("MainlandChina", StringComparison.OrdinalIgnoreCase))
+                    {
+                        downloadSource = DownloadSourcePreference.BmclApi;
+                    }
+                    else if (Enum.TryParse<DownloadSourcePreference>(storedSource, ignoreCase: true, out var parsedSource))
+                    {
+                        downloadSource = NormalizeDownloadSourceValue(parsedSource);
+                    }
                 }
                 else if (reader.GetString(0) == "ProxyAddress")
                 {
@@ -374,11 +387,23 @@ public sealed class SqliteLauncherStore : ILauncherStore
         return new LauncherSettings(theme, globalLaunchSettings ?? GlobalLaunchSettings.Default)
         {
             MaxConcurrentDownloads = maxConcurrentDownloads,
+            MaxConnectionsPerFile = maxConnectionsPerFile,
             LibraryViewPresets = libraryViewPresets,
             DownloadSource = downloadSource,
             ProxyAddress = proxyAddress,
             AfterLaunchBehavior = afterLaunchBehavior
         };
+    }
+
+    private static DownloadSourcePreference NormalizeDownloadSourceValue(DownloadSourcePreference source)
+    {
+        const int legacyMainlandSource = 3;
+        if ((int)source == legacyMainlandSource)
+        {
+            return DownloadSourcePreference.BmclApi;
+        }
+
+        return Enum.IsDefined(source) ? source : DownloadSourcePreference.Auto;
     }
 
     public Task SaveSettingsAsync(LauncherSettings settings, CancellationToken cancellationToken = default)
@@ -406,6 +431,8 @@ public sealed class SqliteLauncherStore : ILauncherStore
             ON CONFLICT(Key) DO UPDATE SET Value = excluded.Value;
             INSERT INTO AppSettings (Key, Value) VALUES ('MaxConcurrentDownloads', $maxConcurrentDownloads)
             ON CONFLICT(Key) DO UPDATE SET Value = excluded.Value;
+            INSERT INTO AppSettings (Key, Value) VALUES ('MaxConnectionsPerFile', $maxConnectionsPerFile)
+            ON CONFLICT(Key) DO UPDATE SET Value = excluded.Value;
             INSERT INTO AppSettings (Key, Value) VALUES ('LibraryViewPresets', $libraryViewPresets)
             ON CONFLICT(Key) DO UPDATE SET Value = excluded.Value;
             INSERT INTO AppSettings (Key, Value) VALUES ('DownloadSource', $downloadSource)
@@ -418,8 +445,9 @@ public sealed class SqliteLauncherStore : ILauncherStore
         command.Parameters.AddWithValue("$theme", settings.Theme.ToString());
         command.Parameters.AddWithValue("$launchSettings", JsonSerializer.Serialize(settings.GlobalLaunchSettings));
         command.Parameters.AddWithValue("$maxConcurrentDownloads", Math.Clamp(settings.MaxConcurrentDownloads, 1, 256).ToString(System.Globalization.CultureInfo.InvariantCulture));
+        command.Parameters.AddWithValue("$maxConnectionsPerFile", Math.Clamp(settings.MaxConnectionsPerFile, 1, DownloadConcurrencyOptions.MaximumConnectionsPerFile).ToString(System.Globalization.CultureInfo.InvariantCulture));
         command.Parameters.AddWithValue("$libraryViewPresets", JsonSerializer.Serialize(settings.LibraryViewPresets));
-        command.Parameters.AddWithValue("$downloadSource", settings.DownloadSource.ToString());
+        command.Parameters.AddWithValue("$downloadSource", NormalizeDownloadSourceValue(settings.DownloadSource).ToString());
         command.Parameters.AddWithValue("$proxyAddress", settings.ProxyAddress?.Trim() ?? string.Empty);
         command.Parameters.AddWithValue("$afterLaunchBehavior", settings.AfterLaunchBehavior.ToString());
         await command.ExecuteNonQueryAsync(cancellationToken);

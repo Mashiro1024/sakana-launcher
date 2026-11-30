@@ -37,6 +37,8 @@ public partial class App : Microsoft.UI.Xaml.Application
 
     public Services.PlayerAvatarCacheService PlayerAvatarService { get; private set; } = null!;
 
+    internal CurseForgeFilePageResolver CurseForgeFilePageResolver { get; private set; } = null!;
+
     public NetworkRuntimeOptions NetworkRuntimeOptions { get; private set; } = null!;
 
     public string? StartupLaunchTarget { get; private set; }
@@ -170,6 +172,7 @@ public partial class App : Microsoft.UI.Xaml.Application
         NetworkRuntimeOptions = new NetworkRuntimeOptions();
         var networkRuntimeOptions = NetworkRuntimeOptions;
         _httpClient = SakanaNetworkHandler.CreateHttpClient(networkRuntimeOptions);
+        CurseForgeFilePageResolver = new CurseForgeFilePageResolver(_httpClient, networkRuntimeOptions);
 
         var metadataClient = new MojangMetadataClient(_httpClient, store.DataDirectory);
         var fabricLoaderCatalog = new FabricMetaClient(_httpClient);
@@ -177,7 +180,7 @@ public partial class App : Microsoft.UI.Xaml.Application
         var forgeNeoForgeLoaderCatalog = new ForgeNeoForgeMetaClient(_httpClient, store.DataDirectory, networkRuntimeOptions);
         var javaRuntimeManager = new MojangJavaRuntimeManager(_httpClient, store.DataDirectory, downloadConcurrencyOptions);
         var modrinthModpackService = new ModrinthModpackService(_httpClient, downloadConcurrencyOptions);
-        var curseForgeModpackService = new CurseForgeModpackService();
+        var curseForgeModpackService = new CurseForgeModpackService(_httpClient, networkRuntimeOptions, downloadConcurrencyOptions);
         var localModService = new LocalFabricModService(store.DataDirectory);
         var localPackService = new LocalMinecraftPackService(store.DataDirectory);
         var localMinecraftWorldService = new LocalMinecraftWorldService(store.DataDirectory);
@@ -216,6 +219,7 @@ public partial class App : Microsoft.UI.Xaml.Application
         await LauncherService.InitializeAsync();
         var settings = await LauncherService.GetSettingsAsync();
         downloadConcurrencyOptions.MaxConcurrentDownloads = settings.MaxConcurrentDownloads;
+        downloadConcurrencyOptions.MaxConnectionsPerFile = settings.MaxConnectionsPerFile;
         networkRuntimeOptions.DownloadSource = settings.DownloadSource;
         networkRuntimeOptions.ProxyAddress = settings.ProxyAddress;
         await Logger.InformationAsync("app.started", "Sakana Launcher started.");

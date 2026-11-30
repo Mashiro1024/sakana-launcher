@@ -38,6 +38,7 @@ public sealed partial class LauncherService(
     private readonly ConcurrentDictionary<Guid, byte> _contentReservations = new();
     private readonly ConcurrentDictionary<Guid, byte> _deletingProfiles = new();
     private readonly ConcurrentDictionary<Guid, IMinecraftGameProcess> _activeLaunches = new();
+    private readonly SemaphoreSlim _downloadConcurrencySettingsGate = new(1, 1);
     private InstanceLogBufferManager? _logBufferManager;
 
     private InstanceLogBufferManager LogBuffer =>
@@ -99,17 +100,50 @@ public sealed partial class LauncherService(
         await store.UpdateSettingsAsync(settings => settings with { Theme = theme }, cancellationToken);
     }
 
-    public async Task SaveMaxConcurrentDownloadsAsync(int maxConcurrentDownloads, CancellationToken cancellationToken = default)
+    public Task SaveMaxConcurrentDownloadsAsync(int maxConcurrentDownloads, CancellationToken cancellationToken = default) =>
+        SaveDownloadConcurrencySettingsAsync(maxConcurrentDownloads, null, cancellationToken);
+
+    public Task SaveDownloadConcurrencyAsync(
+        int maxConcurrentDownloads,
+        int maxConnectionsPerFile,
+        CancellationToken cancellationToken = default) =>
+        SaveDownloadConcurrencySettingsAsync(maxConcurrentDownloads, maxConnectionsPerFile, cancellationToken);
+
+    private async Task SaveDownloadConcurrencySettingsAsync(
+        int maxConcurrentDownloads,
+        int? maxConnectionsPerFile,
+        CancellationToken cancellationToken)
     {
         if (maxConcurrentDownloads is < 1 or > 256)
         {
             throw new ArgumentOutOfRangeException(nameof(maxConcurrentDownloads), "下载并发数必须在 1 到 256 之间。");
         }
 
-        await store.UpdateSettingsAsync(settings => settings with { MaxConcurrentDownloads = maxConcurrentDownloads }, cancellationToken);
-        if (downloadConcurrencyOptions is not null)
+        if (maxConnectionsPerFile is < 1 or > DownloadConcurrencyOptions.MaximumConnectionsPerFile)
         {
-            downloadConcurrencyOptions.MaxConcurrentDownloads = maxConcurrentDownloads;
+            throw new ArgumentOutOfRangeException(nameof(maxConnectionsPerFile), "每个文件的连接数必须在 1 到 8 之间。");
+        }
+
+        await _downloadConcurrencySettingsGate.WaitAsync(cancellationToken);
+        try
+        {
+            await store.UpdateSettingsAsync(settings => settings with
+            {
+                MaxConcurrentDownloads = maxConcurrentDownloads,
+                MaxConnectionsPerFile = maxConnectionsPerFile ?? settings.MaxConnectionsPerFile
+            }, cancellationToken);
+            if (downloadConcurrencyOptions is not null)
+            {
+                downloadConcurrencyOptions.MaxConcurrentDownloads = maxConcurrentDownloads;
+                if (maxConnectionsPerFile is int connectionLimit)
+                {
+                    downloadConcurrencyOptions.MaxConnectionsPerFile = connectionLimit;
+                }
+            }
+        }
+        finally
+        {
+            _downloadConcurrencySettingsGate.Release();
         }
     }
 
