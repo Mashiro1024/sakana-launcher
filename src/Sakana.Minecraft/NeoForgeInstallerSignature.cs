@@ -35,7 +35,7 @@ internal static class NeoForgeInstallerSignature
         {
             return ReadSignature(signatureBytes) is { } signature && UsesReleaseKey(signature);
         }
-        catch (Exception exception) when (exception is PgpException or IOException or ArgumentException)
+        catch (Exception exception) when (exception is PgpException or IOException or ArgumentException or InvalidOperationException or FormatException)
         {
             return false;
         }
@@ -60,6 +60,7 @@ internal static class NeoForgeInstallerSignature
             var key = onlineReleaseKey is null
                 ? ReleaseKey.Value
                 : await onlineReleaseKey.Value.WaitAsync(cancellationToken);
+            EnsureKeyAndSignatureValid(key, signature);
             signature.InitVerify(key);
             await using (var installer = File.OpenRead(installerPath))
             {
@@ -80,13 +81,13 @@ internal static class NeoForgeInstallerSignature
             // A valid signature on a different official release must not satisfy this request.
             using var archive = ZipFile.OpenRead(installerPath);
             var entry = archive.GetEntry("install_profile.json");
-            if (entry is null || entry.Length > 4 * 1024 * 1024)
+            if (entry is null || entry.Length is < 0 or > 4 * 1024 * 1024)
             {
                 throw new InvalidDataException("The signed NeoForge installer has no valid install profile.");
             }
 
-            using var stream = entry.Open();
-            using var profile = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
+            var profileBytes = await ReadBoundedEntryAsync(entry, 4 * 1024 * 1024, cancellationToken);
+            using var profile = JsonDocument.Parse(profileBytes);
             var root = profile.RootElement;
             if (root.ValueKind != JsonValueKind.Object ||
                 !root.TryGetProperty("version", out var version) ||
@@ -99,10 +100,66 @@ internal static class NeoForgeInstallerSignature
                 throw new InvalidDataException("The signed NeoForge installer does not match the requested Minecraft and NeoForge versions.");
             }
         }
-        catch (Exception exception) when (exception is PgpException or JsonException or ArgumentException)
+        catch (Exception exception) when (exception is PgpException or JsonException or ArgumentException or InvalidOperationException or FormatException)
         {
             throw new InvalidDataException("The NeoForge installer signature or signed profile is invalid.", exception);
         }
+    }
+
+    private static void EnsureKeyAndSignatureValid(PgpPublicKey key, PgpSignature signature)
+    {
+        foreach (PgpSignature revocation in key.GetSignaturesOfType(PgpSignature.KeyRevocation))
+        {
+            if (revocation.KeyId != key.KeyId) continue;
+            revocation.InitVerify(key);
+            if (revocation.Verify())
+            {
+                throw new InvalidDataException("The NeoForge release signing key has been revoked.");
+            }
+        }
+
+        var nowUtc = DateTime.UtcNow;
+        var createdUtc = signature.CreationTime.ToUniversalTime();
+        var keyCreatedUtc = key.CreationTime.ToUniversalTime();
+        if (createdUtc < keyCreatedUtc.AddMinutes(-5))
+        {
+            throw new InvalidDataException("The NeoForge installer signature predates the signing key.");
+        }
+
+        var keyValidSeconds = key.GetValidSeconds();
+        if (keyValidSeconds > 0)
+        {
+            var keyExpiresUtc = keyCreatedUtc.AddSeconds(keyValidSeconds);
+            if (createdUtc > keyExpiresUtc || nowUtc > keyExpiresUtc)
+            {
+                throw new InvalidDataException("The NeoForge release signing key has expired.");
+            }
+        }
+
+        var sigValidSeconds = signature.GetHashedSubPackets()?.GetSignatureExpirationTime() ?? 0;
+        if (sigValidSeconds > 0 && nowUtc > createdUtc.AddSeconds(sigValidSeconds))
+        {
+            throw new InvalidDataException("The NeoForge installer signature has expired.");
+        }
+    }
+
+    private static async Task<byte[]> ReadBoundedEntryAsync(ZipArchiveEntry entry, int maxBytes, CancellationToken cancellationToken)
+    {
+        await using var stream = entry.Open();
+        using var memory = new MemoryStream();
+        var buffer = new byte[16 * 1024];
+        int bytesRead;
+        while ((bytesRead = await stream.ReadAsync(buffer.AsMemory(), cancellationToken)) > 0)
+        {
+            if (memory.Length + bytesRead > maxBytes)
+            {
+                throw new InvalidDataException("The signed NeoForge install profile exceeds the size limit.");
+            }
+
+            memory.Write(buffer, 0, bytesRead);
+        }
+
+        return memory.ToArray();
     }
 
     private static string ExpectedProfileId(string minecraftVersion, string loaderVersion) =>
@@ -150,7 +207,7 @@ internal static class NeoForgeInstallerSignature
             return key ?? ReleaseKey.Value;
         }
         catch (Exception exception) when (!cancellationToken.IsCancellationRequested &&
-            exception is HttpRequestException or IOException or PgpException or ArgumentException or OperationCanceledException)
+            exception is HttpRequestException or IOException or PgpException or ArgumentException or InvalidOperationException or FormatException or OperationCanceledException)
         {
             return ReleaseKey.Value;
         }

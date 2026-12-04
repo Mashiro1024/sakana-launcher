@@ -73,7 +73,7 @@ To keep the core orchestration maintainable and testable, `LauncherService` dele
 ## Data Layout
 
 ```text
-%LOCALAPPDATA%\Sakana\   (relocatable via Settings > Local Data)
+Games\                   (beside current\ in installed and portable builds)
 ├── Sakana.db
 ├── ui-preferences.json
 ├── instances\<instance-name>\
@@ -89,6 +89,8 @@ To keep the core orchestration maintainable and testable, `LauncherService` dele
 ├── logs\
 └── backups\
 ```
+
+Startup resolves the configured custom location first. Otherwise, if `Games` does not already contain a store, startup checks the legacy defaults under `%LOCALAPPDATA%`. A migration copies into a staging folder on the destination volume, snapshots SQLite with committed WAL data, and renames the staged directory into place. The old directory remains available if copying fails. Windows MSIX keeps its default `Games` directory in package-local writable storage.
 
 ## Security & Secret Handling
 

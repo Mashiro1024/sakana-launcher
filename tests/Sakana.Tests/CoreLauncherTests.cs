@@ -244,7 +244,8 @@ internal static class CoreLauncherTests
 
         try
         {
-            var store = new SqliteLauncherStore();
+            var storageConfig = new StorageRootConfig(Path.Combine(tempRoot, "Launcher", "app"), localAppData: tempRoot);
+            var store = new SqliteLauncherStore(storageConfig.DefaultDataDirectory);
             var networkOptions = new NetworkRuntimeOptions();
             using var httpClient = SakanaNetworkHandler.CreateHttpClient(networkOptions);
             var logger = new JsonFileSakanaLogger(store.DataDirectory);
@@ -286,7 +287,7 @@ internal static class CoreLauncherTests
                 TestRunner.Assert(Heap(24 * 1024, true, 530, is32Bit: true) == 1024 && Heap(1536, true, 200) == 1024,
                     "Low available memory or a 32-bit JVM exceeded the intended fallback heap");
                 await launcher.SaveGlobalLaunchSettingsAsync(GlobalLaunchSettings.Default with { UseAutomaticMemory = false, MaxMemoryMb = 8192 });
-                var persisted = (await new SqliteLauncherStore().GetSettingsAsync()).GlobalLaunchSettings;
+                var persisted = (await new SqliteLauncherStore(store.DataDirectory).GetSettingsAsync()).GlobalLaunchSettings;
                 TestRunner.Assert(!persisted.UseAutomaticMemory && persisted.MaxMemoryMb == 8192, "A saved manual memory setting was changed");
                 await launcher.SaveGlobalLaunchSettingsAsync(GlobalLaunchSettings.Default);
             });
@@ -369,7 +370,7 @@ internal static class CoreLauncherTests
                 var completed = Directory.EnumerateFiles(modsDir, "*.jar").Select(Path.GetFileName).ToHashSet();
                 TestRunner.Assert(completed.Count == completedBeforeInterruption, $"Expected {completedBeforeInterruption} verified files, got {completed.Count}");
                 transport.Resume();
-                var reopened = OpenLauncher(new SqliteLauncherStore(), testInstaller);
+                var reopened = OpenLauncher(new SqliteLauncherStore(store.DataDirectory), testInstaller);
                 await reopened.InitializeAsync();
                 reopened.ClearCompletedDownloadTasks();
                 TestRunner.Assert(reopened.GetDownloadTasks().Single(t => t.ProfileId == profile.Id).State == LauncherDownloadTaskState.Resumable,
@@ -387,7 +388,7 @@ internal static class CoreLauncherTests
                 var profile = await launcher.CreateProfileAsync("Recover repair", "1.21.4", MinecraftLoaderType.Vanilla, null);
                 var checkpoint = new InstanceInstallCheckpoint(Guid.NewGuid(), true, DateTimeOffset.UtcNow);
                 await store.SaveInstallationRecoveryAsync(profile.Id, InstanceProfileState.Installing, null, new(checkpoint, null));
-                var restartedStore = new SqliteLauncherStore();
+                var restartedStore = new SqliteLauncherStore(store.DataDirectory);
                 using (InstanceInstallationLease.TryAcquire(store.DataDirectory, profile.Id) ?? throw new InvalidOperationException("Cannot acquire test lease"))
                 {
                     await restartedStore.RecoverInterruptedInstallationsAsync();
@@ -421,7 +422,7 @@ internal static class CoreLauncherTests
                 var testInstaller = new TestInstallation((_, _, _) => Task.FromResult<IReadOnlyList<CurseForgeManualDownload>>(required));
                 var profile = await launcher.CreateProfileAsync("Recover CurseForge", "1.20.1", MinecraftLoaderType.Forge, "47.3.22");
                 await OpenLauncher(store, testInstaller).InstallProfileAsync(profile.Id);
-                var restarted = OpenLauncher(new SqliteLauncherStore(), testInstaller);
+                var restarted = OpenLauncher(new SqliteLauncherStore(store.DataDirectory), testInstaller);
                 await restarted.InitializeAsync();
                 restarted.ClearCompletedDownloadTasks();
                 TestRunner.Assert(restarted.GetDownloadTasks().Single(t => t.ProfileId == profile.Id).PendingManualDownloadCount == required.Length,
@@ -433,7 +434,7 @@ internal static class CoreLauncherTests
                 TestRunner.CreateZip(last, new() { ["META-INF/mods.toml"] = "last" });
                 await localMods.ImportAsync(profile.Name, [first]); // Simulate exiting after copying, before recording the item.
                 await restarted.ImportCurseForgeManualDownloadAsync(profile.Id, required[0], first);
-                var afterPartial = OpenLauncher(new SqliteLauncherStore(), testInstaller);
+                var afterPartial = OpenLauncher(new SqliteLauncherStore(store.DataDirectory), testInstaller);
                 await afterPartial.InitializeAsync();
                 TestRunner.Assert((await afterPartial.GetPendingCurseForgeDownloadsAsync(profile.Id)).SequenceEqual([required[1]]),
                     "The checklist failed to resume after importing one file");
@@ -823,7 +824,7 @@ internal static class CoreLauncherTests
                 array.SetValue(artifact, 0);
 
                 var dlRoot = Path.Combine(tempRoot, "SegmentedDlTest");
-                await (Task)downloaderType.GetMethod("DownloadAllAsync")!.Invoke(downloader, [Guid.NewGuid(), dlRoot, array, null, CancellationToken.None, false])!;
+                await (Task)downloaderType.GetMethod("DownloadAllAsync")!.Invoke(downloader, [Guid.NewGuid(), dlRoot, array, null, CancellationToken.None, false, InstallationDownloadKind.GameFiles])!;
 
                 var assembled = await File.ReadAllBytesAsync(Path.Combine(dlRoot, "big-test.jar"));
                 TestRunner.Assert(assembled.AsSpan().SequenceEqual(payload) && rangeHandler.RangeRequestCount >= 5, "Segmented download verification failed");
@@ -834,7 +835,7 @@ internal static class CoreLauncherTests
                 var fallbackDownloader = Activator.CreateInstance(downloaderType, mismatchedRangeClient, conc)!;
                 var fallbackRoot = Path.Combine(tempRoot, "SegmentedDlFallback");
                 await (Task)downloaderType.GetMethod("DownloadAllAsync")!.Invoke(
-                    fallbackDownloader, [Guid.NewGuid(), fallbackRoot, array, null, CancellationToken.None, false])!;
+                    fallbackDownloader, [Guid.NewGuid(), fallbackRoot, array, null, CancellationToken.None, false, InstallationDownloadKind.GameFiles])!;
                 var fallbackBytes = await File.ReadAllBytesAsync(Path.Combine(fallbackRoot, "big-test.jar"));
                 TestRunner.Assert(fallbackBytes.AsSpan().SequenceEqual(payload) && mismatchedRangeHandler.RangeRequestCount == 1,
                     "A mismatched Content-Range probe must fall back to a full download.");
@@ -847,10 +848,10 @@ internal static class CoreLauncherTests
                 TestRunner.Assert(File.Exists(sidecarPath) && (await File.ReadAllTextAsync(sidecarPath)).Contains("\"gameDirectory\": \"game\""), "Sidecar missing");
 
                 var customDir = Path.Combine(tempRoot, "CustomSakanaRoot");
-                StorageRootConfig.SetCustomDataDirectory(customDir);
-                TestRunner.Assert(string.Equals(StorageRootConfig.TryGetConfiguredDataDirectory(), Path.GetFullPath(customDir), StringComparison.OrdinalIgnoreCase), "Custom root did not persist");
-                StorageRootConfig.SetCustomDataDirectory(null);
-                TestRunner.Assert(StorageRootConfig.TryGetConfiguredDataDirectory() is null, "Reset root failed");
+                storageConfig.SetCustomDataDirectory(customDir);
+                TestRunner.Assert(string.Equals(storageConfig.TryGetConfiguredDataDirectory(), Path.GetFullPath(customDir), StringComparison.OrdinalIgnoreCase), "Custom root did not persist");
+                storageConfig.SetCustomDataDirectory(null);
+                TestRunner.Assert(storageConfig.TryGetConfiguredDataDirectory() is null, "Reset root failed");
             });
 
             // 18. JVM normalization (low-mem experimental flag, ZGC Java-version guards, GC/heap deduplication)
@@ -1173,7 +1174,7 @@ internal static class CoreLauncherTests
                     artifacts.SetValue(Activator.CreateInstance(artifactType,
                         filename, $"https://libraries.minecraft.net/{filename}", i == 0 ? null : hash, null, null, null, null, null, false), 0);
                     await (Task)downloaderType.GetMethod("DownloadAllAsync")!.Invoke(
-                        downloader, [Guid.NewGuid(), root, artifacts, null, CancellationToken.None, false])!;
+                        downloader, [Guid.NewGuid(), root, artifacts, null, CancellationToken.None, false, InstallationDownloadKind.GameFiles])!;
                     TestRunner.Assert((await File.ReadAllBytesAsync(Path.Combine(root, filename))).SequenceEqual(payload),
                         "Only the verified bytes or official unmirrored bytes may be stored.");
                 }
@@ -1688,7 +1689,10 @@ internal static class CoreLauncherTests
                     [$"https://piston-meta.mojang.com/v1/packages/{v164Sha1}/1.6.4.json"] = v164Json
                 }));
                 var metaClient = new MojangMetadataClient(metaHttp, legRoot);
-                var javaMgr = new MojangJavaRuntimeManager(metaHttp, legRoot);
+                var javaMgr = new MojangJavaRuntimeManager(metaHttp, legRoot)
+                {
+                    ProbeOverride = (path, _) => Task.FromResult<JavaInstallation?>(new JavaInstallation("1.8.0_412", 8, path))
+                };
                 var planner = new MinecraftLaunchPlanner(legRoot, metaClient, javaMgr);
 
                 var session = new MinecraftAccountSession("PlayerOne", "01234567-89ab-cdef-0123-456789abcdef", "secret-jwt-token", "00000000-0000-0000-0000-000000000001", "msa");
@@ -1803,7 +1807,11 @@ internal static class CoreLauncherTests
                     [MojangMetadataClient.VersionManifestUrl] = manifestJson,
                     [$"https://piston-meta.mojang.com/v1/packages/{v121Sha1}/1.21.1.json"] = v121Json
                 }));
-                var planner = new MinecraftLaunchPlanner(utfRoot, new MojangMetadataClient(metaHttp, utfRoot), new MojangJavaRuntimeManager(metaHttp, utfRoot));
+                var utfJavaMgr = new MojangJavaRuntimeManager(metaHttp, utfRoot)
+                {
+                    ProbeOverride = (path, _) => Task.FromResult<JavaInstallation?>(new JavaInstallation("21.0.4", 21, path))
+                };
+                var planner = new MinecraftLaunchPlanner(utfRoot, new MojangMetadataClient(metaHttp, utfRoot), utfJavaMgr);
                 var session = new MinecraftAccountSession("PlayerOne", "01234567-89ab-cdef-0123-456789abcdef", "tok", "00000000-0000-0000-0000-000000000001", "msa");
                 var plan = await planner.CreatePlanAsync(utfProfile, session);
 
@@ -1829,6 +1837,29 @@ internal static class CoreLauncherTests
                 var cleanedPua = (string)stripMethod.Invoke(null, [puaInput])!;
                 TestRunner.Assert(cleanedPua == "Custom Icon Pack · Line Two",
                     $"Expected PUA/block/hex codes stripped cleanly, got: '{cleanedPua}'");
+                return Task.CompletedTask;
+            });
+
+            await runner.CheckAsync("Interface sounds are off for new and legacy settings and remember the user's choice", () =>
+            {
+                var prefDir = Path.Combine(tempRoot, "ui-prefs-sounds");
+                TestRunner.Assert(!UiPreferencesStore.Load(prefDir).InteractionSoundsEnabled,
+                    "A new install should start with interface sounds off");
+
+                Directory.CreateDirectory(prefDir);
+                File.WriteAllText(Path.Combine(prefDir, "ui-preferences.json"), """{"AppLanguageId":"zh-TW","WindowWidth":1280}""");
+                var legacyPrefs = UiPreferencesStore.Load(prefDir);
+                TestRunner.Assert(!legacyPrefs.InteractionSoundsEnabled && legacyPrefs.AppLanguageId == "zh-TW" && legacyPrefs.WindowWidth == 1280,
+                    "Loading older preferences must keep them and leave interface sounds off");
+
+                UiPreferencesStore.Save(prefDir, legacyPrefs with { InteractionSoundsEnabled = true });
+                var enabledPrefs = UiPreferencesStore.Load(prefDir);
+                TestRunner.Assert(enabledPrefs.InteractionSoundsEnabled && enabledPrefs.AppLanguageId == "zh-TW" && enabledPrefs.WindowWidth == 1280,
+                    "Enabling sounds must persist without changing other preferences");
+
+                UiPreferencesStore.Save(prefDir, enabledPrefs with { InteractionSoundsEnabled = false });
+                TestRunner.Assert(!UiPreferencesStore.Load(prefDir).InteractionSoundsEnabled,
+                    "Disabling sounds must also persist");
                 return Task.CompletedTask;
             });
 

@@ -1014,6 +1014,7 @@ public sealed partial class SkinsPage : Page
             FileName = _wardrobeService.SkinsDirectory,
             UseShellExecute = true
         });
+        InteractionSounds.PlayFolder();
     }
 
     private async void Refresh_Click(object sender, RoutedEventArgs e)

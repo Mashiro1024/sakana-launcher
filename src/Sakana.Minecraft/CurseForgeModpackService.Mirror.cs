@@ -42,12 +42,13 @@ public sealed partial class CurseForgeModpackService
         EnsureDirectoryNotReparsePoint(gameDirectory, modsDirectory);
         Directory.CreateDirectory(modsDirectory);
         EnsureDirectoryNotReparsePoint(gameDirectory, modsDirectory);
+        var fileTracker = progress as InstallationFileTracker;
         var complete = new bool[files.Count];
         var progressGate = new object();
         var considered = 0;
 
         void Report(string? currentFile) => progress?.Report(
-            new InstallationProgress(profileId, InstallationStage.Downloading, 0, 0, considered, files.Count, currentFile));
+            new InstallationProgress(profileId, InstallationStage.Downloading, 0, 0, considered, files.Count, currentFile, InstallationDownloadKind.Mods));
 
         Report(null);
         await Parallel.ForEachAsync(Enumerable.Range(0, files.Count), new ParallelOptions
@@ -67,6 +68,7 @@ public sealed partial class CurseForgeModpackService
 
             lock (progressGate)
             {
+                if (complete[index]) fileTracker?.Complete(TrackFile(file));
                 considered++;
                 Report(candidate?.FileName);
             }
@@ -86,7 +88,9 @@ public sealed partial class CurseForgeModpackService
         }
 
         if (await CurseForgeMirrorMetadata.TryGetAsync(httpClient, requested.ProjectId, requested.FileId, cancellationToken, reportNetworkFailures: true) is not { } file ||
+            CurseForgeMirrorMetadata.ReadInteger(file, "id") != requested.FileId ||
             CurseForgeMirrorMetadata.ReadInteger(file, "modId") != requested.ProjectId ||
+            (file.TryGetProperty("checked_at", out _) && !SakanaNetworkHandler.HasFreshMcimTimestamp(file)) ||
             !CurseForgeMirrorMetadata.ReadTrue(file, "isAvailable") ||
             CurseForgeMirrorMetadata.ReadInteger(file, "fileLength") is not long size ||
             size is <= 0 or > MaximumSingleOverrideBytes ||
@@ -96,8 +100,7 @@ public sealed partial class CurseForgeModpackService
             !Uri.TryCreate(CurseForgeMirrorMetadata.ReadString(file, "downloadUrl"), UriKind.Absolute, out var download) ||
             download.Scheme != Uri.UriSchemeHttps || !download.IsDefaultPort || download.UserInfo.Length != 0 ||
             download.IdnHost is not (CurseForgeEdgeHost or CurseForgeMediaHost) ||
-            !download.AbsolutePath.StartsWith("/files/", StringComparison.Ordinal) ||
-            !string.Equals(Uri.UnescapeDataString(download.Segments[^1]), fileName, StringComparison.OrdinalIgnoreCase) ||
+            !MatchesCurseForgeCdnFilePath(download, requested.FileId, fileName) ||
             download.Query.Length != 0 || download.Fragment.Length != 0 ||
             !file.TryGetProperty("hashes", out var hashes) || hashes.ValueKind != JsonValueKind.Array)
         {
@@ -117,6 +120,32 @@ public sealed partial class CurseForgeModpackService
             ? new Uri($"https://{SakanaNetworkHandler.McimHost}{download.AbsolutePath}")
             : download;
         return new MirroredMod(fileName, sha1, size, mirror, download);
+    }
+
+    private static bool MatchesCurseForgeCdnFilePath(Uri download, long expectedFileId, string expectedFileName)
+    {
+        if (expectedFileId <= 0 || download.Segments.Length != 5)
+        {
+            return false;
+        }
+
+        if (!string.Equals(download.Segments[0], "/", StringComparison.Ordinal) ||
+            !string.Equals(download.Segments[1], "files/", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var highSegment = download.Segments[2].TrimEnd('/');
+        var lowSegment = download.Segments[3].TrimEnd('/');
+        if (!long.TryParse(highSegment, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var high) ||
+            !long.TryParse(lowSegment, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var low) ||
+            low >= 1000 || high > long.MaxValue / 1000)
+        {
+            return false;
+        }
+
+        return (high * 1000L) + low == expectedFileId &&
+               string.Equals(Uri.UnescapeDataString(download.Segments[4]), expectedFileName, StringComparison.OrdinalIgnoreCase);
     }
 
     private static async Task<bool> TryInstallMirroredModAsync(

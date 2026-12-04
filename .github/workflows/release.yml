@@ -59,6 +59,7 @@ jobs:
           subject-path: |
             artifacts/releases/${{ matrix.runtime }}/*_Setup.exe
             artifacts/releases/${{ matrix.runtime }}/*_win-*.zip
+            artifacts/releases/${{ matrix.runtime }}/*.nupkg
 
       - name: Upload Build Artifacts
         uses: actions/upload-artifact@v4

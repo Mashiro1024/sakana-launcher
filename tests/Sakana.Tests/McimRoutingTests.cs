@@ -19,6 +19,21 @@ internal static class McimRoutingTests
 
     public static async Task RunAllAsync(TestRunner runner)
     {
+        await runner.CheckAsync("Discover advances by the catalog page size and respects the supported offset range", () =>
+        {
+            var firstPage = new ModrinthProjectSearchPage([], Offset: 0, Limit: 25, TotalHits: 72);
+            var secondPage = firstPage with { Offset = firstPage.NextOffset!.Value };
+            var thirdPage = secondPage with { Offset = secondPage.NextOffset!.Value };
+            TestRunner.Assert(firstPage is { PreviousOffset: null, NextOffset: 25, PageNumber: 1, PageCount: 3 } &&
+                secondPage is { PreviousOffset: 0, NextOffset: 50, PageNumber: 2 } &&
+                thirdPage is { PreviousOffset: 25, NextOffset: null, PageNumber: 3 },
+                "A 25-result page must never reuse offsets from an earlier page.");
+            var capped = firstPage with { Offset = ModrinthProjectSearchPage.MaximumOffset, TotalHits = 19_403 };
+            TestRunner.Assert(capped.PageNumber == capped.PageCount && capped.NextOffset is null,
+                "Next page must disable at the catalog's maximum offset.");
+            return Task.CompletedTask;
+        });
+
         await runner.CheckAsync("BMCLAPI setting routes eligible Modrinth metadata to MCIM with a short user agent", async () =>
         {
             var stamp = DateTimeOffset.UtcNow.ToString("O");

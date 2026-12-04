@@ -33,7 +33,7 @@ internal static class ForgeFamilyInstallerProcess
             if (!process.HasExited)
             {
                 try { process.Kill(entireProcessTree: true); }
-                catch (InvalidOperationException) when (process.HasExited) { }
+                catch (Exception ex) when (ex is InvalidOperationException or Win32Exception) { }
                 throw new Win32Exception(error, "Could not track the loader installer process for recovery.");
             }
         }
@@ -93,9 +93,9 @@ internal static class ForgeFamilyInstallerProcess
                 {
                     process.Kill(entireProcessTree: true);
                 }
-                catch (InvalidOperationException) when (process.HasExited)
+                catch (Exception ex) when (ex is InvalidOperationException or Win32Exception)
                 {
-                    // The process exited before it could be killed.
+                    // The process exited or denied termination before it could be killed.
                 }
 
                 try
@@ -180,11 +180,8 @@ internal static class ForgeFamilyInstallerProcess
                 }
 
                 var redacted = SensitiveDataRedactor.Redact(line.ToString());
-                lock (tail)
-                {
-                    AddToTail(redacted);
-                    reportLine?.Invoke(redacted.Length <= TailLength ? redacted : redacted[..TailLength]);
-                }
+                AddToTail(redacted);
+                reportLine?.Invoke(redacted.Length <= TailLength ? redacted : redacted[..TailLength]);
             }
         }
 

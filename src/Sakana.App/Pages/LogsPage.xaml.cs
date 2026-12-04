@@ -170,6 +170,7 @@ public sealed partial class LogsPage : Page
 
         _dispatcherQueue.TryEnqueue(() =>
         {
+            if (_isUnloaded) return;
             if (!_batchFlushTimer.IsRunning)
             {
                 _batchFlushTimer.Start();
@@ -179,6 +180,7 @@ public sealed partial class LogsPage : Page
 
     private void FlushPendingIncomingEntries()
     {
+        if (_isUnloaded) return;
         List<MinecraftGameProcessOutput> batch;
         lock (_pendingIncoming)
         {
@@ -266,6 +268,7 @@ public sealed partial class LogsPage : Page
     {
         _dispatcherQueue.TryEnqueue(() =>
         {
+            if (_isUnloaded) return;
             if (InstancePicker.SelectedItem is not InstanceProfile profile || profile.Id != status.InstanceId)
             {
                 return;
@@ -459,5 +462,6 @@ public sealed partial class LogsPage : Page
         var directory = Path.Combine(_launcherService.DataDirectory, "instances", InstanceDirectoryName.ForProfile(profile), "logs");
         Directory.CreateDirectory(directory);
         Process.Start(new ProcessStartInfo("explorer.exe", $"\"{directory}\"") { UseShellExecute = true });
+        InteractionSounds.PlayFolder();
     }
 }

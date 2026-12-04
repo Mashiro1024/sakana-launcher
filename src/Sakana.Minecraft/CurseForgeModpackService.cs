@@ -35,8 +35,16 @@ public sealed partial class CurseForgeModpackService : ICurseForgeModpackService
         IProgress<InstallationProgress>? progress = null,
         CancellationToken cancellationToken = default)
     {
+        var plan = await PlanInstallAsync(profile, dataDirectory, cancellationToken);
+        return plan is null ? [] : await InstallAsync(profile, plan, progress, cancellationToken);
+    }
+
+    internal sealed record InstallationPlan(string DataRoot, string ArchivePath, string OverridesPrefix, CurseForgeManualDownload[] RequestedDownloads);
+
+    internal static async Task<InstallationPlan?> PlanInstallAsync(InstanceProfile profile, string dataDirectory, CancellationToken cancellationToken)
+    {
         ArgumentNullException.ThrowIfNull(profile);
-        if (string.IsNullOrWhiteSpace(profile.CurseForgePackPath)) return Array.Empty<CurseForgeManualDownload>();
+        if (string.IsNullOrWhiteSpace(profile.CurseForgePackPath)) return null;
 
         var dataRoot = Path.GetFullPath(dataDirectory);
         var archivePath = ResolveDataPath(dataRoot, profile.CurseForgePackPath);
@@ -50,9 +58,18 @@ public sealed partial class CurseForgeModpackService : ICurseForgeModpackService
 
         var requestedDownloads = selectedFiles
             .Select(file => new CurseForgeManualDownload(file.ProjectId, file.FileId))
+            .Distinct()
             .ToArray();
 
-        var overridesPrefix = manifest.NormalizedOverridesPrefix;
+        return new InstallationPlan(dataRoot, archivePath, manifest.NormalizedOverridesPrefix, requestedDownloads);
+    }
+
+    internal static string TrackFile(CurseForgeManualDownload file) => $"curseforge:{file.ProjectId}:{file.FileId}";
+
+    internal async Task<IReadOnlyList<CurseForgeManualDownload>> InstallAsync(
+        InstanceProfile profile, InstallationPlan plan, IProgress<InstallationProgress>? progress, CancellationToken cancellationToken)
+    {
+        var (dataRoot, archivePath, overridesPrefix, requestedDownloads) = plan;
         var overrideEntries = GetOverrideEntries(archivePath, overridesPrefix);
         var downloadsRoot = Path.Combine(dataRoot, "downloads");
         EnsureDirectoryNotReparsePoint(dataRoot, downloadsRoot);

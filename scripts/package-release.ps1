@@ -96,10 +96,37 @@ try {
         --nologo
     if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with exit code $LASTEXITCODE." }
 
+    $frameworkCompiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+    if (-not (Test-Path -LiteralPath $frameworkCompiler -PathType Leaf)) {
+        $frameworkCompiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319\csc.exe'
+    }
+    $setupManifestPath = Join-Path $runDir 'setup.manifest'
+    [IO.File]::WriteAllText($setupManifestPath, @'
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <assemblyIdentity version="1.0.0.0" processorArchitecture="*" name="Sakana.Launcher.Setup" type="win32" />
+  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
+    <security><requestedPrivileges><requestedExecutionLevel level="asInvoker" uiAccess="false" /></requestedPrivileges></security>
+  </trustInfo>
+</assembly>
+'@)
+    $lifecycleSource = Join-Path $PSScriptRoot 'SakanaInstallLifecycle.cs'
+    $setupDataSource = Join-Path $PSScriptRoot 'SakanaSetupData.cs'
+    $uninstallerPath = Join-Path $stageDir 'SakanaUninstall.exe'
+    $uninstallerArguments = @(
+        '/nologo', '/target:winexe', '/platform:anycpu', '/optimize+', '/reference:System.Xml.Linq.dll'
+        "/win32icon:$iconPath", "/win32manifest:$setupManifestPath", "/out:$uninstallerPath"
+        '/reference:System.Runtime.Serialization.dll'
+        (Join-Path $PSScriptRoot 'SakanaUninstall.cs'), $lifecycleSource, $setupDataSource
+    )
+    & $frameworkCompiler @uninstallerArguments
+    if ($LASTEXITCODE -ne 0) { throw "Sakana uninstaller compilation failed with exit code $LASTEXITCODE." }
+
     # Verify mandatory self-contained runtime binaries & bundled assets are present
     $requiredFiles = @(
         "Sakana_Launcher.exe",
         "Sakana_Launcher.pri",
+        "SakanaUninstall.exe",
         "coreclr.dll",
         "hostfxr.dll",
         "Microsoft.ui.xaml.dll",
@@ -107,6 +134,9 @@ try {
         "e_sqlite3.dll",
         "Assets\AppIcon.ico",
         "Assets\AppLogo.png",
+        "Assets\Sounds\back.wav",
+        "Assets\Sounds\folder.wav",
+        "Assets\Sounds\forward.wav",
         "Assets\Fonts\IBMPlexSans-VF.ttf",
         "Assets\Fonts\Inter-VF.ttf",
         "Assets\Fonts\NotoSans-VF.ttf",
@@ -139,11 +169,10 @@ try {
         --channel $channel
     if ($LASTEXITCODE -ne 0) { throw "vpk pack failed with exit code $LASTEXITCODE." }
 
-    # Rename user-facing installer & portable zip to clean versioned GitHub Release names.
+    # Use versioned names for the user-facing Setup and Portable ZIP.
     # Keep releases.<channel>.json and *.nupkg names untouched so Velopack auto-update works seamlessly.
     $setupName = "Sakana_Launcher_${Version}_${archTag}_Setup.exe"
     $portableName = "Sakana_Launcher_${Version}_${Runtime}.zip"
-    Rename-Item -LiteralPath (Join-Path $packDir "Sakana_Launcher-$channel-Setup.exe") -NewName $setupName
     Rename-Item -LiteralPath (Join-Path $packDir "Sakana_Launcher-$channel-Portable.zip") -NewName $portableName
 
     $feedName = "releases.$channel.json"
@@ -152,6 +181,35 @@ try {
     if ($fullPackages.Count -ne 1 -or $feed.Assets.FileName -notcontains $fullPackages[0].Name) {
         throw "The Velopack update feed does not reference the expected full package."
     }
+    # Keep the stock installer for clean installs. The outer Setup uses the embedded full
+    # package to update existing installs in place, preserving Games beside current.
+    $innerSetup = Join-Path $packDir "Sakana_Launcher-$channel-Setup.exe"
+    $fullPackage = $fullPackages[0]
+    $innerStream = [IO.File]::OpenRead($innerSetup)
+    $sha256 = [Security.Cryptography.SHA256]::Create()
+    try {
+        if ($innerStream.Length -le $fullPackage.Length) { throw 'Velopack Setup does not contain the expected package.' }
+        $innerStream.Position = $innerStream.Length - $fullPackage.Length
+        $payloadHash = [BitConverter]::ToString($sha256.ComputeHash($innerStream)).Replace('-', '')
+        if ($payloadHash -ne (Get-FileHash -LiteralPath $fullPackage.FullName -Algorithm SHA256).Hash) {
+            throw 'The embedded full package does not match the update feed package.'
+        }
+    }
+    finally {
+        $sha256.Dispose()
+        $innerStream.Dispose()
+    }
+    $packageSizePath = Join-Path $runDir 'package-size.txt'
+    [IO.File]::WriteAllText($packageSizePath, $fullPackage.Length.ToString([Globalization.CultureInfo]::InvariantCulture))
+    $compilerArguments = @(
+        '/nologo', '/target:winexe', '/platform:anycpu', '/optimize+', '/reference:System.Xml.Linq.dll'
+        "/win32icon:$iconPath", "/win32manifest:$setupManifestPath", "/out:$(Join-Path $packDir $setupName)"
+        "/resource:$innerSetup,VelopackSetup", "/resource:$packageSizePath,FullPackageSize"
+        '/reference:System.Runtime.Serialization.dll'
+        (Join-Path $PSScriptRoot 'SakanaSetup.cs'), $lifecycleSource, $setupDataSource
+    )
+    & $frameworkCompiler @compilerArguments
+    if ($LASTEXITCODE -ne 0) { throw "Sakana Setup compilation failed with exit code $LASTEXITCODE." }
     $artifactNames = @($setupName, $portableName, $fullPackages[0].Name, $feedName)
     Write-Host "`n[4/4] Generating SHA-256 checksums..."
     $sumName = "SHA256SUMS-$Runtime.txt"

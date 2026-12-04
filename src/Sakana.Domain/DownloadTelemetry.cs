@@ -124,7 +124,7 @@ public sealed class DownloadTelemetryTracker
 
         internal ConnectionScope(DownloadTelemetryTracker tracker) => _tracker = tracker;
 
-        public void SetSource(DownloadConnectionSource source)
+        public void SetSource(DownloadConnectionSource? source)
         {
             lock (_tracker._sync)
             {

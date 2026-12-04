@@ -21,7 +21,17 @@ public sealed record ModrinthProjectSearchPage(
     IReadOnlyList<ModrinthModProject> Projects,
     int Offset,
     int Limit,
-    int TotalHits);
+    int TotalHits)
+{
+    public const int MaximumOffset = 10_000;
+
+    public int PageNumber => Limit > 0 ? Offset / Limit + 1 : 1;
+    public int PageCount => Limit > 0 && TotalHits > 0
+        ? Math.Min((TotalHits - 1) / Limit, MaximumOffset / Limit) + 1
+        : 1;
+    public int? PreviousOffset => Limit > 0 && Offset >= Limit ? Offset - Limit : null;
+    public int? NextOffset => PageNumber < PageCount ? Offset + Limit : null;
+}
 
 public sealed record ModrinthModRelease(
     string VersionId,

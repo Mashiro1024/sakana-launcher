@@ -89,7 +89,7 @@ public sealed class ModrinthModpackService(HttpClient httpClient, DownloadConcur
             {
                 (null, not null) => ModrinthPackChangeKind.Added,
                 (not null, null) => ModrinthPackChangeKind.Removed,
-                (not null, not null) when !string.Equals(oldFile.Sha1, newFile.Sha1, StringComparison.OrdinalIgnoreCase) => ModrinthPackChangeKind.Updated,
+                (not null, not null) when !oldFile.Matches(newFile) => ModrinthPackChangeKind.Updated,
                 _ => (ModrinthPackChangeKind?)null
             };
 
@@ -100,7 +100,7 @@ public sealed class ModrinthModpackService(HttpClient httpClient, DownloadConcur
             {
                 EnsureNoReparsePoint(localPath!);
                 var localHashes = await ComputeFileHashesAsync(localPath!, cancellationToken);
-                hasLocalChanges = oldFile is null || !string.Equals(localHashes.Sha1, oldFile.Sha1, StringComparison.OrdinalIgnoreCase);
+                hasLocalChanges = oldFile is null || !oldFile.Matches(localHashes);
             }
             else if (Directory.Exists(ResolveDataPathForGame(gameDirectory, relativePath)))
             {
@@ -231,11 +231,11 @@ public sealed class ModrinthModpackService(HttpClient httpClient, DownloadConcur
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var stagedPath = ResolveDataPathForGame(stagedRoot, relativePath);
-                var stagedHash = (await ComputeFileHashesAsync(stagedPath, cancellationToken)).Sha1;
+                var stagedHashes = await ComputeFileHashesAsync(stagedPath, cancellationToken);
                 if (!newFiles.TryGetValue(relativePath, out var expectedFile) ||
-                    !string.Equals(stagedHash, expectedFile.Sha1, StringComparison.OrdinalIgnoreCase))
+                    !expectedFile.Matches(stagedHashes))
                 {
-                    throw new InvalidDataException($"The staged override failed its SHA-1 check: {relativePath}");
+                    throw new InvalidDataException($"The staged override failed its hash check: {relativePath}");
                 }
             }
 
@@ -261,16 +261,17 @@ public sealed class ModrinthModpackService(HttpClient httpClient, DownloadConcur
                 var targetPath = currentPath ?? canonicalPath;
                 EnsureSafeGameTarget(gameDirectory, targetPath);
                 var hasCurrentFile = File.Exists(targetPath);
-                var localHash = hasCurrentFile
-                    ? (await ComputeFileHashesAsync(targetPath, cancellationToken)).Sha1
+                var localHashes = hasCurrentFile
+                    ? await ComputeFileHashesAsync(targetPath, cancellationToken)
                     : null;
+                var localHash = localHashes?.Sha1;
                 var oldFileExists = oldFiles.TryGetValue(relativePath, out var oldFile);
-                var expectedNewHash = newFiles.TryGetValue(relativePath, out var newFile) ? newFile.Sha1 : null;
+                newFiles.TryGetValue(relativePath, out var newFile);
                 var changedByUser = hasCurrentFile && (!oldFileExists ||
-                    !string.Equals(localHash, oldFile!.Sha1, StringComparison.OrdinalIgnoreCase) ||
+                    !oldFile!.Matches(localHashes!) ||
                     IsPersonalDataPath(relativePath));
 
-                if (hasCurrentFile && string.Equals(localHash, expectedNewHash, StringComparison.OrdinalIgnoreCase))
+                if (hasCurrentFile && newFile is not null && newFile.Matches(localHashes!))
                 {
                     continue;
                 }
@@ -402,10 +403,20 @@ public sealed class ModrinthModpackService(HttpClient httpClient, DownloadConcur
         IProgress<InstallationProgress>? progress = null,
         CancellationToken cancellationToken = default)
     {
+        if (await PlanInstallAsync(profile, dataDirectory, cancellationToken) is { } plan)
+        {
+            await InstallAsync(plan, progress, cancellationToken);
+        }
+    }
+
+    internal sealed record InstallationPlan(Guid ProfileId, string SourcePath, string GameDirectory, InstallArtifact[] ClientFiles);
+
+    internal static async Task<InstallationPlan?> PlanInstallAsync(InstanceProfile profile, string dataDirectory, CancellationToken cancellationToken)
+    {
         ArgumentNullException.ThrowIfNull(profile);
         if (string.IsNullOrWhiteSpace(profile.ModrinthPackPath))
         {
-            return;
+            return null;
         }
 
         var sourcePath = ResolveDataPath(dataDirectory, profile.ModrinthPackPath);
@@ -427,9 +438,6 @@ public sealed class ModrinthModpackService(HttpClient httpClient, DownloadConcur
 
         var instanceDirectory = Path.Combine(dataDirectory, "instances", InstanceDirectoryName.ForProfile(profile));
         var gameDirectory = Path.Combine(instanceDirectory, "game");
-        Directory.CreateDirectory(gameDirectory);
-        await ApplyOverridesAsync(profile.Id, sourcePath, gameDirectory, progress, cancellationToken);
-
         var clientFiles = manifest.Files
             .Where(file => GetClientEnvironment(file) == PackEnvironment.Required ||
                 (GetClientEnvironment(file) == PackEnvironment.Optional && selectedOptionalFiles.Contains(file.Path, StringComparer.Ordinal)))
@@ -443,9 +451,17 @@ public sealed class ModrinthModpackService(HttpClient httpClient, DownloadConcur
                 AllowedHosts: AllowedDownloadDomains))
             .ToArray();
 
-        if (clientFiles.Length > 0)
+        return new InstallationPlan(profile.Id, sourcePath, gameDirectory, clientFiles);
+    }
+
+    internal async Task InstallAsync(InstallationPlan plan, IProgress<InstallationProgress>? progress, CancellationToken cancellationToken)
+    {
+        Directory.CreateDirectory(plan.GameDirectory);
+        await ApplyOverridesAsync(plan.ProfileId, plan.SourcePath, plan.GameDirectory, progress, cancellationToken);
+        if (plan.ClientFiles.Length > 0)
         {
-            await _downloader.DownloadAllAsync(profile.Id, gameDirectory, clientFiles, progress, cancellationToken);
+            await _downloader.DownloadAllAsync(plan.ProfileId, plan.GameDirectory, plan.ClientFiles, progress, cancellationToken,
+                downloadKind: InstallationDownloadKind.ModpackFiles);
         }
     }
 
@@ -505,8 +521,11 @@ public sealed class ModrinthModpackService(HttpClient httpClient, DownloadConcur
 
                 EnsureNoReparsePoint(localPath);
                 var hashes = await ComputeFileHashesAsync(localPath, cancellationToken);
-                if (!string.Equals(hashes.Sha1, remoteFile.Hashes.Sha1, StringComparison.OrdinalIgnoreCase) ||
-                    !string.Equals(hashes.Sha512, remoteFile.Hashes.Sha512, StringComparison.OrdinalIgnoreCase))
+                var hasRemoteSha1 = !string.IsNullOrWhiteSpace(remoteFile.Hashes.Sha1);
+                var hasRemoteSha512 = !string.IsNullOrWhiteSpace(remoteFile.Hashes.Sha512);
+                if ((!hasRemoteSha1 && !hasRemoteSha512) ||
+                    (hasRemoteSha1 && !string.Equals(hashes.Sha1, remoteFile.Hashes.Sha1, StringComparison.OrdinalIgnoreCase)) ||
+                    (hasRemoteSha512 && !string.Equals(hashes.Sha512, remoteFile.Hashes.Sha512, StringComparison.OrdinalIgnoreCase)))
                 {
                     continue;
                 }
@@ -983,15 +1002,17 @@ public sealed class ModrinthModpackService(HttpClient httpClient, DownloadConcur
                 continue;
             }
 
-            files[file.Path] = new PackFileSnapshot(file.Hashes.Sha1);
+            files[file.Path] = new PackFileSnapshot(
+                string.IsNullOrWhiteSpace(file.Hashes.Sha1) ? null : file.Hashes.Sha1.Trim(),
+                string.IsNullOrWhiteSpace(file.Hashes.Sha512) ? null : file.Hashes.Sha512.Trim());
         }
 
         await using var archiveFile = new FileStream(archivePath, FileMode.Open, FileAccess.Read, FileShare.Read, 64 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
         using var archive = new ZipArchive(archiveFile, ZipArchiveMode.Read, leaveOpen: false);
         foreach (var (entry, relativePath) in EnumerateOverrideEntries(archive))
         {
-            var hash = await ComputeEntrySha1Async(entry, relativePath, cancellationToken);
-            files[relativePath] = new PackFileSnapshot(hash);
+            var hashes = await ComputeEntryHashesAsync(entry, relativePath, cancellationToken);
+            files[relativePath] = new PackFileSnapshot(hashes.Sha1, hashes.Sha512);
         }
 
         return files;
@@ -1188,9 +1209,10 @@ public sealed class ModrinthModpackService(HttpClient httpClient, DownloadConcur
         }
     }
 
-    private static async Task<string> ComputeEntrySha1Async(ZipArchiveEntry entry, string relativePath, CancellationToken cancellationToken)
+    private static async Task<(string Sha1, string Sha512)> ComputeEntryHashesAsync(ZipArchiveEntry entry, string relativePath, CancellationToken cancellationToken)
     {
         using var sha1 = IncrementalHash.CreateHash(HashAlgorithmName.SHA1);
+        using var sha512 = IncrementalHash.CreateHash(HashAlgorithmName.SHA512);
         await using var source = entry.Open();
         var buffer = new byte[64 * 1024];
         long totalBytes = 0;
@@ -1209,6 +1231,7 @@ public sealed class ModrinthModpackService(HttpClient httpClient, DownloadConcur
             }
 
             sha1.AppendData(buffer, 0, read);
+            sha512.AppendData(buffer, 0, read);
         }
 
         if (totalBytes != entry.Length)
@@ -1216,7 +1239,7 @@ public sealed class ModrinthModpackService(HttpClient httpClient, DownloadConcur
             throw new InvalidDataException($"The pack override size did not match its archive entry: {relativePath}");
         }
 
-        return Convert.ToHexString(sha1.GetHashAndReset());
+        return (Convert.ToHexString(sha1.GetHashAndReset()), Convert.ToHexString(sha512.GetHashAndReset()));
     }
 
     private static void ValidateManifest(PackManifest manifest)
@@ -1731,7 +1754,38 @@ public sealed class ModrinthModpackService(HttpClient httpClient, DownloadConcur
         public string? Sha512 { get; init; }
     }
 
-    private sealed record PackFileSnapshot(string Sha1);
+    private sealed record PackFileSnapshot(string? Sha1, string? Sha512)
+    {
+        public bool Matches(PackFileSnapshot other)
+        {
+            if (!string.IsNullOrWhiteSpace(Sha512) && !string.IsNullOrWhiteSpace(other.Sha512))
+            {
+                return string.Equals(Sha512, other.Sha512, StringComparison.OrdinalIgnoreCase);
+            }
+
+            if (!string.IsNullOrWhiteSpace(Sha1) && !string.IsNullOrWhiteSpace(other.Sha1))
+            {
+                return string.Equals(Sha1, other.Sha1, StringComparison.OrdinalIgnoreCase);
+            }
+
+            return false;
+        }
+
+        public bool Matches(FileHashes local)
+        {
+            if (!string.IsNullOrWhiteSpace(Sha512))
+            {
+                return string.Equals(Sha512, local.Sha512, StringComparison.OrdinalIgnoreCase);
+            }
+
+            if (!string.IsNullOrWhiteSpace(Sha1))
+            {
+                return string.Equals(Sha1, local.Sha1, StringComparison.OrdinalIgnoreCase);
+            }
+
+            return false;
+        }
+    }
 
     private sealed record FileUpdateJournalEntry(string TargetPath, string BackupPath, bool HadOriginal);
 

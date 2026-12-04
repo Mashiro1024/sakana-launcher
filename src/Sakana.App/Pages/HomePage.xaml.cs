@@ -1,4 +1,5 @@
 using Sakana.Application;
+using Sakana.App.Services;
 using Sakana.App.ViewModels;
 using Sakana.Domain;
 using System.Collections.Specialized;
@@ -213,6 +214,7 @@ public sealed partial class HomePage : Page
             FileName = dir,
             UseShellExecute = true
         });
+        InteractionSounds.PlayFolder();
     }
 
     private void QuickContinueDetail_Click(object sender, RoutedEventArgs e)

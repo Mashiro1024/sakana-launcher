@@ -224,6 +224,21 @@
                                     <ColumnDefinition Width="280" />
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Spacing="4" VerticalAlignment="Center">
+                                    <TextBlock x:Name="InteractionSoundsLabel" Text="界面音效" FontSize="16" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
+                                    <TextBlock Text="切换页面、翻页或打开文件夹时播放音效。" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource SakanaMutedBrush}" />
+                                </StackPanel>
+                                <ToggleSwitch x:Name="InteractionSoundsToggle" Grid.Column="1" OnContent="已开启" OffContent="已关闭"
+                                              AutomationProperties.LabeledBy="{Binding ElementName=InteractionSoundsLabel}"
+                                              HorizontalAlignment="Left" VerticalAlignment="Center" />
+                            </Grid>
+                        </Border>
+                        <Border Padding="18" CornerRadius="10" Background="{ThemeResource SakanaSurfaceBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
+                            <Grid ColumnSpacing="24">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="280" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Spacing="4" VerticalAlignment="Center">
                                     <TextBlock Text="启动 Minecraft 后" FontSize="16" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
                                     <TextBlock Text="设置游戏成功启动后 Sakana 主窗口的行为；如果游戏异常崩溃，窗口会自动还原并弹出崩溃诊断。" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource SakanaMutedBrush}" />
                                 </StackPanel>

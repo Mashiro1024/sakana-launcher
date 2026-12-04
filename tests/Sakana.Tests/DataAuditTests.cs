@@ -33,13 +33,12 @@ internal static class DataAuditTests
         });
 
         var temporary = Directory.CreateTempSubdirectory("SakanaAudit_");
-        var oldLocalAppData = Environment.GetEnvironmentVariable("LOCALAPPDATA");
-        Environment.SetEnvironmentVariable("LOCALAPPDATA", temporary.FullName);
+        var storageConfig = new StorageRootConfig(Path.Combine(temporary.FullName, "Launcher", "app"), localAppData: temporary.FullName);
         try
         {
             await runner.CheckAsync("Invalid or unavailable configured roots preserve the bootstrap and fall back", async () =>
             {
-                var bootstrap = StorageRootConfig.GetBootstrapConfigPath();
+                var bootstrap = storageConfig.BootstrapConfigPath;
                 Directory.CreateDirectory(Path.GetDirectoryName(bootstrap)!);
                 var invalidLocations = new List<string> { "relative-path", Path.GetPathRoot(temporary.FullName)! };
                 if (OperatingSystem.IsWindows())
@@ -59,17 +58,17 @@ internal static class DataAuditTests
                 {
                     var payload = System.Text.Json.JsonSerializer.Serialize(new { CustomDataDirectory = location });
                     await File.WriteAllTextAsync(bootstrap, payload);
-                    TestRunner.Assert(StorageRootConfig.TryGetConfiguredDataDirectory() is null &&
-                        new SqliteLauncherStore().DataDirectory == StorageRootConfig.GetDefaultDataDirectory() &&
+                    TestRunner.Assert(storageConfig.TryGetConfiguredDataDirectory() is null &&
+                        StorageRootMigration.Prepare(storageConfig).Store.DataDirectory == storageConfig.DefaultDataDirectory &&
                         await File.ReadAllTextAsync(bootstrap) == payload, "Invalid storage configuration did not fall back");
                 }
 
-                StorageRootConfig.SetCustomDataDirectory(null);
+                storageConfig.SetCustomDataDirectory(null);
             });
 
             await runner.CheckAsync("WAL snapshot is independent and keeps current settings and redacted instance state", async () =>
             {
-                var store = new SqliteLauncherStore();
+                var store = new SqliteLauncherStore(storageConfig.DefaultDataDirectory);
                 await store.InitializeAsync();
                 TestRunner.Assert((await store.GetSettingsAsync()).Theme == ThemePreference.System,
                     "New data directories should follow the Windows theme by default");
@@ -132,7 +131,6 @@ internal static class DataAuditTests
         }
         finally
         {
-            Environment.SetEnvironmentVariable("LOCALAPPDATA", oldLocalAppData);
             SqliteConnection.ClearAllPools();
             temporary.Delete(recursive: true);
         }

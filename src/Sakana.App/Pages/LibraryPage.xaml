@@ -68,7 +68,7 @@
                 Orientation="Horizontal"
                 ItemsStretch="Fill"
                 MinItemWidth="300"
-                MinItemHeight="184"
+                MinItemHeight="208"
                 MinColumnSpacing="14"
                 MinRowSpacing="14" />
 
@@ -90,7 +90,7 @@
                 RightTapped="InstanceCard_RightTapped"
                 PointerEntered="InstanceCard_PointerEntered"
                 PointerExited="InstanceCard_PointerExited">
-                <Grid RowSpacing="8">
+                <Grid RowSpacing="6">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" />
@@ -191,7 +191,7 @@
                     </Grid>
 
                     <!-- Card Body: Semantic Status + Metadata Chips + Progress / Error -->
-                    <StackPanel Grid.Row="1" Spacing="8" VerticalAlignment="Top">
+                    <StackPanel Grid.Row="1" Spacing="6" VerticalAlignment="Top">
                         <StackPanel Orientation="Horizontal" Spacing="6">
                             <!-- Ready Status Badge -->
                             <Border
@@ -279,12 +279,13 @@
                             ToolTipService.ToolTip="{x:Bind OrganizationLabel, Mode=OneWay}" />
 
                         <StackPanel Spacing="4" Visibility="{x:Bind ProgressVisibility, Mode=OneWay}">
-                            <ProgressBar Minimum="0" Maximum="100" Value="{x:Bind ProgressValue, Mode=OneWay}" />
+                            <ProgressBar Style="{StaticResource SakanaInstallProgressBarStyle}" Minimum="0" Maximum="100" Value="{x:Bind ProgressValue, Mode=OneWay}" IsIndeterminate="{x:Bind IsProgressIndeterminate, Mode=OneWay}" />
                             <TextBlock
                                 Text="{x:Bind ProgressStatus, Mode=OneWay}"
                                 FontSize="12"
                                 Foreground="{ThemeResource SakanaMutedBrush}"
-                                TextTrimming="CharacterEllipsis" />
+                                TextTrimming="CharacterEllipsis"
+                                ToolTipService.ToolTip="{x:Bind ProgressStatus, Mode=OneWay}" />
                         </StackPanel>
 
                         <TextBlock
@@ -547,7 +548,7 @@
                     </Grid>
 
                     <StackPanel Spacing="4" Visibility="{x:Bind ProgressVisibility, Mode=OneWay}">
-                        <ProgressBar Minimum="0" Maximum="100" Value="{x:Bind ProgressValue, Mode=OneWay}" />
+                        <ProgressBar Style="{StaticResource SakanaInstallProgressBarStyle}" Minimum="0" Maximum="100" Value="{x:Bind ProgressValue, Mode=OneWay}" IsIndeterminate="{x:Bind IsProgressIndeterminate, Mode=OneWay}" />
                         <TextBlock Text="{x:Bind ProgressStatus, Mode=OneWay}" FontSize="12" Foreground="{ThemeResource SakanaMutedBrush}" TextTrimming="CharacterEllipsis" />
                     </StackPanel>
 
@@ -805,10 +806,6 @@
                         </Border>
                         <TextBlock Text="实例库还是空的" FontSize="22" FontWeight="SemiBold" HorizontalAlignment="Center" Foreground="{ThemeResource SakanaTextBrush}" />
                         <TextBlock Text="创建一个实例，选择 Minecraft 版本，然后安装游戏文件；也可以直接浏览或导入整合包。" FontSize="13" TextWrapping="Wrap" TextAlignment="Center" Foreground="{ThemeResource SakanaMutedBrush}" />
-                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="8" Margin="0,4,0,0">
-                            <Button Content="创建第一个实例" Click="CreateProfile_Click" Padding="16,9" Style="{ThemeResource AccentButtonStyle}" FontWeight="SemiBold" />
-                            <Button Content="导入整合包" Click="ImportModpack_Click" Padding="16,9" />
-                        </StackPanel>
                     </StackPanel>
                 </Border>
 

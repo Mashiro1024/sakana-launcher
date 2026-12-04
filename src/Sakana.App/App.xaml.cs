@@ -3,6 +3,7 @@ using Sakana.Domain;
 using Sakana.Infrastructure;
 using Sakana.Minecraft;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
 
 namespace Sakana.App;
 
@@ -29,6 +30,8 @@ public partial class App : Microsoft.UI.Xaml.Application
 
     public ILauncherService LauncherService { get; private set; } = null!;
 
+    public StorageRootConfig StorageConfig { get; private set; } = null!;
+
     public ISakanaLogger Logger { get; private set; } = null!;
 
     public IMinecraftAccountService MinecraftAccountService { get; private set; } = null!;
@@ -44,6 +47,41 @@ public partial class App : Microsoft.UI.Xaml.Application
     public string? StartupLaunchTarget { get; private set; }
 
     public IntPtr WindowHandle => _window is null ? IntPtr.Zero : WinRT.Interop.WindowNative.GetWindowHandle(_window);
+
+    // Called on the UI thread while the launcher has exclusive access to game data.
+    // Keeps the exclusive data lock held until the main window has closed to prevent
+    // concurrent downloads or launches racing Velopack's exit-and-apply handoff.
+    internal Task ScheduleUpdateAndCloseAsync(Action scheduleUpdate)
+    {
+        var window = _window ?? throw new InvalidOperationException(Services.AppLanguageService.T("启动器窗口不可用，无法重启更新。"));
+        var closedTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void OnClosed(object sender, WindowEventArgs args)
+        {
+            window.Closed -= OnClosed;
+            closedTcs.TrySetResult();
+        }
+
+        window.Closed += OnClosed;
+        try
+        {
+            scheduleUpdate();
+            if (window is MainWindow mainWindow)
+            {
+                mainWindow.CloseForUpdate();
+            }
+            else
+            {
+                window.Close();
+            }
+        }
+        catch
+        {
+            window.Closed -= OnClosed;
+            throw;
+        }
+
+        return closedTcs.Task;
+    }
 
     public void BringMainWindowToForeground()
     {
@@ -110,24 +148,48 @@ public partial class App : Microsoft.UI.Xaml.Application
     {
         StartupLaunchTarget = ParseLaunchArgument(Environment.GetCommandLineArgs());
 
-        var store = new SqliteLauncherStore();
+        Window? startupWindow = null;
+        using var startupCancellation = new CancellationTokenSource();
+        StorageSelection selection;
         LauncherSettings settings;
         try
         {
+            uint packageNameLength = 0;
+            // An MSIX package's executable files are read-only. Use its writable local data folder.
+            const int insufficientBuffer = 122;
+            var packageData = GetCurrentPackageFullName(ref packageNameLength, IntPtr.Zero) == insufficientBuffer
+                ? Windows.Storage.ApplicationData.Current.LocalFolder.Path : null;
+            StorageConfig = new StorageRootConfig(AppContext.BaseDirectory, packageDataDirectory: packageData);
+            selection = await PrepareStorageAsync();
             try
             {
-                settings = await InitializeServicesAsync(store);
+                settings = await InitializeServicesAsync(selection.Store);
             }
-            catch (Exception exception) when (store.UsesCustomDataDirectory && IsStorageUnavailable(exception))
+            catch (Exception exception) when (selection.Store.UsesCustomDataDirectory && IsStorageUnavailable(exception))
             {
                 _httpClient?.Dispose();
-                store = new SqliteLauncherStore(useDefaultDataDirectory: true);
-                settings = await InitializeServicesAsync(store);
+                selection = await PrepareStorageAsync(useDefaultDataDirectory: true);
+                settings = await InitializeServicesAsync(selection.Store);
                 await Logger.ErrorAsync("app.custom_storage_unavailable", "Sakana started using its default data directory.", exception);
             }
+
+            if (selection.CustomStorageUnavailableError is { } customUnavailable)
+            {
+                await Logger.ErrorAsync("app.custom_storage_unavailable", "Sakana started using its default data directory because the configured custom storage root was unavailable.", customUnavailable);
+            }
+
+            if (selection.MigrationError is { } migrationError)
+            {
+                await Logger.ErrorAsync("app.storage_migration_failed", "Sakana started using its original data directory.", migrationError);
+            }
+        }
+        catch (OperationCanceledException) when (startupCancellation.IsCancellationRequested)
+        {
+            return;
         }
         catch (Exception exception)
         {
+            if (startupCancellation.IsCancellationRequested) return;
             if (Logger is not null)
             {
                 await Logger.ErrorAsync("app.startup_failed", "Sakana could not initialize its local data store.", exception);
@@ -136,7 +198,7 @@ public partial class App : Microsoft.UI.Xaml.Application
             _window = new Window
             {
                 Title = "Sakana Launcher",
-                Content = new Microsoft.UI.Xaml.Controls.TextBlock
+                Content = new TextBlock
                 {
                     Margin = new Thickness(24),
                     Text = Services.AppLanguageService.T("无法初始化 Sakana 数据目录。") + Environment.NewLine +
@@ -145,21 +207,109 @@ public partial class App : Microsoft.UI.Xaml.Application
                 }
             };
             _window.Activate();
+            CloseStartupWindow();
             return;
         }
 
+        if (startupCancellation.IsCancellationRequested) return;
+        var store = selection.Store;
         var uiPreferences = Services.UiPreferencesStore.Load(store.DataDirectory);
         Services.AppLanguageService.SetCurrentLanguage(uiPreferences.AppLanguageId);
         Services.AppFontService.ApplyToApplicationResources(uiPreferences.AppFontId);
+        Services.InteractionSounds.IsEnabled = uiPreferences.InteractionSoundsEnabled;
 
         _window = new MainWindow(settings.Theme);
         _window.Activate();
+        CloseStartupWindow();
+
+        if (selection.MigrationError is not null || selection.CustomStorageUnavailableError is not null)
+        {
+            var content = (FrameworkElement)_window.Content;
+            var customStorageUnavailable = selection.CustomStorageUnavailableError is not null;
+            if (content.IsLoaded)
+            {
+                _ = customStorageUnavailable
+                    ? ShowCustomStorageUnavailableWarningAsync(content, store.DataDirectory)
+                    : ShowMigrationWarningAsync(content, store.DataDirectory);
+            }
+            else
+            {
+                content.Loaded += ShowWarningOnLoad;
+                void ShowWarningOnLoad(object sender, RoutedEventArgs args)
+                {
+                    content.Loaded -= ShowWarningOnLoad;
+                    _ = customStorageUnavailable
+                        ? ShowCustomStorageUnavailableWarningAsync(content, store.DataDirectory)
+                        : ShowMigrationWarningAsync(content, store.DataDirectory);
+                }
+            }
+        }
 
         if (!string.IsNullOrWhiteSpace(StartupLaunchTarget))
         {
             _ = TryAutoLaunchFromShortcutAsync(StartupLaunchTarget);
         }
+
+        void CancelStartup(object sender, WindowEventArgs args) => startupCancellation.Cancel();
+
+        void CloseStartupWindow()
+        {
+            if (startupWindow is null) return;
+            startupWindow.Closed -= CancelStartup;
+            startupWindow.Close();
+        }
+
+        async Task<StorageSelection> PrepareStorageAsync(bool useDefaultDataDirectory = false)
+        {
+            var token = startupCancellation.Token;
+            var preparation = Task.Run(() => StorageRootMigration.Prepare(StorageConfig, useDefaultDataDirectory, token), token);
+            if (startupWindow is null && await Task.WhenAny(preparation, Task.Delay(450)) != preparation)
+            {
+                var panel = new StackPanel { Margin = new Thickness(24), Spacing = 16 };
+                panel.Children.Add(new TextBlock
+                {
+                    Text = Services.AppLanguageService.T("正在准备游戏数据，请稍候。"),
+                    TextWrapping = TextWrapping.Wrap
+                });
+                panel.Children.Add(new ProgressBar { IsIndeterminate = true });
+                startupWindow = new Window { Title = "Sakana Launcher", Content = panel };
+                startupWindow.AppWindow.Resize(new Windows.Graphics.SizeInt32(460, 180));
+                startupWindow.Closed += CancelStartup;
+                startupWindow.Activate();
+            }
+
+            var result = await preparation;
+            token.ThrowIfCancellationRequested();
+            return result;
+        }
     }
+
+    private static Task<ContentDialogResult?> ShowCustomStorageUnavailableWarningAsync(FrameworkElement content, string fallbackDirectory) =>
+        Services.DialogHelper.ShowSafeAsync(new ContentDialog
+        {
+            Title = Services.AppLanguageService.T("自定义数据目录不可用"),
+            Content = new TextBlock
+            {
+                Text = Services.AppLanguageService.Format("已配置的自定义数据目录当前无法访问（例如外置磁盘未连接）。本次已临时使用默认目录，原配置已保留：\n{0}", fallbackDirectory),
+                TextWrapping = TextWrapping.Wrap
+            },
+            CloseButtonText = Services.AppLanguageService.T("确定")
+        }, content.XamlRoot, waitIfBusy: true);
+
+    private static Task<ContentDialogResult?> ShowMigrationWarningAsync(FrameworkElement content, string originalDirectory) =>
+        Services.DialogHelper.ShowSafeAsync(new ContentDialog
+        {
+            Title = Services.AppLanguageService.T("未能迁移游戏数据"),
+            Content = new TextBlock
+            {
+                Text = Services.AppLanguageService.Format("本次继续使用原数据目录。下次启动时将重试。\n{0}", originalDirectory),
+                TextWrapping = TextWrapping.Wrap
+            },
+            CloseButtonText = Services.AppLanguageService.T("确定")
+        }, content.XamlRoot, waitIfBusy: true);
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", ExactSpelling = true)]
+    private static extern int GetCurrentPackageFullName(ref uint packageFullNameLength, IntPtr packageFullName);
 
     private static bool IsStorageUnavailable(Exception exception) =>
         exception is IOException or UnauthorizedAccessException ||

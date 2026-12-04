@@ -672,6 +672,19 @@ public sealed class ModrinthModCatalog(
             installPlan,
             depth: 0,
             cancellationToken);
+        var officialRoot = installPlan.FirstOrDefault(version =>
+            string.Equals(version.Id, targetRelease.VersionId, StringComparison.Ordinal));
+        if (officialRoot is null ||
+            !string.Equals(officialRoot.ProjectId, installedEntry.ProjectId, StringComparison.Ordinal))
+        {
+            throw new InvalidDataException("官方 Modrinth 返回的版本不属于当前模组项目，已中止更新。");
+        }
+
+        if (officialRoot.PublishedAt <= installedEntry.PublishedAt)
+        {
+            throw new InvalidOperationException("所选版本并不比当前安装版本更新。");
+        }
+
         ValidateNoSelectedIncompatibilities(installPlan);
         var plannedFiles = BuildInstallPlanFiles(installPlan);
         var affectedProjectIds = installPlan.Select(version => version.ProjectId).ToHashSet(StringComparer.Ordinal);
@@ -1301,7 +1314,7 @@ public sealed class ModrinthModCatalog(
             throw new ArgumentException("Choose a supported Modrinth sort order.", nameof(sortOrder));
         }
 
-        if (offset is < 0 or > 10000)
+        if (offset is < 0 or > ModrinthProjectSearchPage.MaximumOffset)
         {
             throw new ArgumentOutOfRangeException(nameof(offset), "The Modrinth search offset must be between 0 and 10,000.");
         }

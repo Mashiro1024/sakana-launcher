@@ -27,6 +27,8 @@ public sealed partial class SettingsPage : Page
     private bool _isLoading;
     private bool _isUnloaded;
     private string? _initialSection;
+    private string _activeSection = "home";
+    private readonly Stack<string> _sectionHistory = new();
     private CancellationTokenSource? _javaDownloadCancellation;
     private readonly List<Button> _javaDownloadButtons = [];
     private LocalStorageSummary? _lastStorageSummary;
@@ -40,6 +42,8 @@ public sealed partial class SettingsPage : Page
     {
         ViewModel = new SettingsViewModel(launcherService);
         InitializeComponent();
+        InteractionSoundsToggle.IsOn = InteractionSounds.IsEnabled;
+        InteractionSoundsToggle.Toggled += InteractionSoundsToggle_Toggled;
         Loaded += Page_Loaded;
         Unloaded += Page_Unloaded;
         ActualThemeChanged += Page_ActualThemeChanged;
@@ -149,6 +153,11 @@ public sealed partial class SettingsPage : Page
             return;
         }
 
+        if (!string.Equals(_activeSection, destination, StringComparison.Ordinal))
+        {
+            _sectionHistory.Push(_activeSection);
+            InteractionSounds.PlayNavigation(backward: false);
+        }
         ShowSettingsSection(destination);
         if (destination == "java-runtimes")
         {
@@ -172,17 +181,38 @@ public sealed partial class SettingsPage : Page
         }
     }
 
-    private void BackToSettings_Click(object sender, RoutedEventArgs e) => ShowSettingsSection("home");
+    internal bool TryGoBackWithinPage()
+    {
+        if (!_sectionHistory.TryPop(out var destination)) return false;
+        ShowSettingsSection(destination);
+        InteractionSounds.PlayNavigation(backward: true);
+        return true;
+    }
+
+    private void BackToSettings_Click(object sender, RoutedEventArgs e) => ReturnToSection("home");
+
+    private void ReturnToSection(string destination)
+    {
+        var changedSection = _activeSection != destination;
+        while (_sectionHistory.TryPop(out var previous) && previous != destination)
+        {
+        }
+        ShowSettingsSection(destination);
+        if (changedSection)
+        {
+            InteractionSounds.PlayNavigation(backward: true);
+        }
+    }
 
     private void SettingsBreadcrumb_ItemClicked(BreadcrumbBar sender, BreadcrumbBarItemClickedEventArgs args)
     {
         if (args.Index == 0)
         {
-            ShowSettingsSection("home");
+            ReturnToSection("home");
         }
         else if (ReferenceEquals(sender, JavaRuntimesBreadcrumb) && args.Index == 1)
         {
-            ShowSettingsSection("java-memory");
+            ReturnToSection("java-memory");
         }
     }
 
@@ -193,6 +223,7 @@ public sealed partial class SettingsPage : Page
             destination = "java-memory";
         }
 
+        _activeSection = destination;
         SettingsHomePanel.Visibility = destination == "home" ? Visibility.Visible : Visibility.Collapsed;
         AppearancePanel.Visibility = destination == "appearance" ? Visibility.Visible : Visibility.Collapsed;
         JavaMemoryPanel.Visibility = destination == "java-memory" ? Visibility.Visible : Visibility.Collapsed;
@@ -215,11 +246,16 @@ public sealed partial class SettingsPage : Page
         };
 
         var visual = ElementCompositionPreview.GetElementVisual(selectedPanel);
-        visual.Opacity = 0;
-        var fadeIn = visual.Compositor.CreateScalarKeyFrameAnimation();
-        fadeIn.InsertKeyFrame(1f, 1f);
-        fadeIn.Duration = TimeSpan.FromMilliseconds(160);
-        visual.StartAnimation("Opacity", fadeIn);
+        visual.StopAnimation("Opacity");
+        visual.Opacity = 1;
+        if (new Windows.UI.ViewManagement.UISettings().AnimationsEnabled)
+        {
+            var fadeIn = visual.Compositor.CreateScalarKeyFrameAnimation();
+            fadeIn.InsertKeyFrame(0f, 0.45f);
+            fadeIn.InsertKeyFrame(1f, 1f);
+            fadeIn.Duration = TimeSpan.FromMilliseconds(160);
+            visual.StartAnimation("Opacity", fadeIn);
+        }
 
         AppLanguageService.ApplyToElementTree(selectedPanel);
         if (!string.Equals(AppFontService.CurrentFontId, AppFontService.SystemFontId, StringComparison.Ordinal))
@@ -433,6 +469,16 @@ public sealed partial class SettingsPage : Page
         FontPreviewSample.FontFamily = family;
         FontPreviewDescription.Text = AppLanguageService.T(option.Description);
         FontPreviewLicenseText.Text = AppLanguageService.T(option.LicenseSummary);
+    }
+
+    private void InteractionSoundsToggle_Toggled(object sender, RoutedEventArgs e)
+    {
+        var isEnabled = InteractionSoundsToggle.IsOn;
+        if (InteractionSounds.IsEnabled == isEnabled) return;
+
+        InteractionSounds.IsEnabled = isEnabled;
+        var currentPrefs = UiPreferencesStore.Load(ViewModel.DataDirectory);
+        UiPreferencesStore.Save(ViewModel.DataDirectory, currentPrefs with { InteractionSoundsEnabled = isEnabled });
     }
 
     private async void AfterLaunchBehaviorCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -776,6 +822,7 @@ public sealed partial class SettingsPage : Page
             if (!string.IsNullOrWhiteSpace(dir) && Directory.Exists(dir))
             {
                 Process.Start(new ProcessStartInfo("explorer.exe", $"\"{dir}\"") { UseShellExecute = true });
+                InteractionSounds.PlayFolder();
             }
         };
         Grid.SetColumn(openFolderBtn, 1);
@@ -880,7 +927,7 @@ public sealed partial class SettingsPage : Page
         if (sender is not FrameworkElement { Tag: JavaInstallation installation }) return;
         GlobalJavaPathInput.Text = installation.ExecutablePath;
         GlobalAutoJavaToggle.IsOn = false;
-        ShowSettingsSection("java-memory");
+        ReturnToSection("java-memory");
         SavedInfoBar.Severity = InfoBarSeverity.Informational;
         SavedInfoBar.Message = AppLanguageService.Format("已选择 Java {0}（手动指定）。点击右上角「保存全局设置」立即生效。", installation.MajorVersion);
         SavedInfoBar.IsOpen = true;
@@ -1051,6 +1098,7 @@ public sealed partial class SettingsPage : Page
         {
             Directory.CreateDirectory(ViewModel.DataDirectory);
             Process.Start(new ProcessStartInfo("explorer.exe", $"\"{ViewModel.DataDirectory}\"") { UseShellExecute = true });
+            InteractionSounds.PlayFolder();
         }
         catch (Exception exception)
         {
@@ -1154,10 +1202,12 @@ public sealed partial class SettingsPage : Page
         {
             var windowId = Microsoft.UI.Win32Interop.GetWindowIdFromWindow(App.CurrentApp.WindowHandle);
             var picker = new FolderPicker(windowId);
+            InteractionSounds.PlayFolder();
             var folder = await picker.PickSingleFolderAsync();
             if (folder is null) return;
 
-            var targetDir = StorageRootConfig.ValidateCustomDataDirectory(folder.Path);
+            var storageConfig = App.CurrentApp.StorageConfig;
+            var targetDir = storageConfig.ValidateCustomDataDirectory(folder.Path);
             var currentDir = Path.GetFullPath(ViewModel.DataDirectory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
             if (string.Equals(targetDir, currentDir, StringComparison.OrdinalIgnoreCase))
             {
@@ -1206,10 +1256,10 @@ public sealed partial class SettingsPage : Page
             {
                 if (copyCurrentData)
                 {
-                    return CopyCoreDataToNewRootAsync(launcher, currentDir, targetDir);
+                    return CopyCoreDataToNewRootAsync(launcher, storageConfig, currentDir, targetDir);
                 }
 
-                StorageRootConfig.SetCustomDataDirectory(targetDir);
+                storageConfig.SetCustomDataDirectory(targetDir);
                 return Task.CompletedTask;
             });
             DataDirectoryText.Text = targetDir;
@@ -1233,10 +1283,11 @@ public sealed partial class SettingsPage : Page
     {
         try
         {
+            var storageConfig = App.CurrentApp.StorageConfig;
             var dialog = new ContentDialog
             {
                 Title = "恢复默认数据目录？",
-                Content = $"将恢复为默认路径：{Sakana.Infrastructure.StorageRootConfig.GetDefaultDataDirectory()}（不会删除原自定义目录中的文件）。重启后生效。",
+                Content = AppLanguageService.Format("重启后使用默认路径，原自定义目录中的文件会保留。\n{0}", storageConfig.DefaultDataDirectory),
                 PrimaryButtonText = "恢复默认",
                 CloseButtonText = "取消",
                 DefaultButton = ContentDialogButton.Close
@@ -1245,10 +1296,10 @@ public sealed partial class SettingsPage : Page
 
             await App.CurrentApp.LauncherService.RunDataDirectoryChangeAsync(() =>
             {
-                StorageRootConfig.SetCustomDataDirectory(null);
+                storageConfig.SetCustomDataDirectory(null);
                 return Task.CompletedTask;
             });
-            DataDirectoryText.Text = Sakana.Infrastructure.StorageRootConfig.GetDefaultDataDirectory();
+            DataDirectoryText.Text = storageConfig.DefaultDataDirectory;
             SavedInfoBar.Severity = InfoBarSeverity.Success;
             SavedInfoBar.Message = "已恢复默认数据目录，请重启 Sakana Launcher 以生效。";
             SavedInfoBar.IsOpen = true;
@@ -1261,10 +1312,11 @@ public sealed partial class SettingsPage : Page
         }
     }
 
-    private static Task CopyCoreDataToNewRootAsync(ILauncherService launcher, string sourceRoot, string targetRoot) =>
+    private static Task CopyCoreDataToNewRootAsync(
+        ILauncherService launcher, StorageRootConfig storageConfig, string sourceRoot, string targetRoot) =>
         Task.Run(async () =>
         {
-            string[] folders = ["instances", "skins", "backups", "credentials", "imports", "logs"];
+            string[] folders = ["instances", "runtimes", "skins", "backups", "credentials", "imports", "logs"];
             string[] files = ["ui-preferences.json", "Sakana.db", "Sakana.db-wal", "Sakana.db-shm"];
             if (folders.Concat(files).Any(item => Path.Exists(Path.Combine(targetRoot, item))))
             {
@@ -1279,7 +1331,7 @@ public sealed partial class SettingsPage : Page
                 var preferences = Path.Combine(sourceRoot, "ui-preferences.json");
                 if (File.Exists(preferences) && (File.GetAttributes(preferences) & FileAttributes.ReparsePoint) == 0)
                 {
-                    File.Copy(preferences, Path.Combine(stagingPath, "ui-preferences.json"));
+                    CopyRegularFileWithoutAttributes(preferences, Path.Combine(stagingPath, "ui-preferences.json"));
                 }
 
                 foreach (var name in folders)
@@ -1297,7 +1349,10 @@ public sealed partial class SettingsPage : Page
                     CopyDirectoryRecursive(source, destination);
                 }
 
-                await launcher.BackupDatabaseToAsync(Path.Combine(stagingPath, "Sakana.db"));
+                var stagedDb = Path.Combine(stagingPath, "Sakana.db");
+                await launcher.BackupDatabaseToAsync(stagedDb);
+                SqliteLauncherStore.RelocateMigratedPaths(stagedDb, sourceRoot, stagingPath, targetRoot);
+
                 var movedItems = new List<(string Staged, string Target, bool Directory)>();
                 try
                 {
@@ -1310,14 +1365,19 @@ public sealed partial class SettingsPage : Page
                         movedItems.Add((item, destination, isDirectory));
                     }
 
-                    StorageRootConfig.SetCustomDataDirectory(targetRoot);
+                    storageConfig.SetCustomDataDirectory(targetRoot);
                 }
                 catch
                 {
                     foreach (var item in movedItems.AsEnumerable().Reverse())
                     {
-                        if (item.Directory) Directory.Move(item.Target, item.Staged);
-                        else File.Move(item.Target, item.Staged);
+                        try
+                        {
+                            if (item.Directory) Directory.Move(item.Target, item.Staged);
+                            else File.Move(item.Target, item.Staged);
+                        }
+                        catch (IOException) { }
+                        catch (UnauthorizedAccessException) { }
                     }
 
                     throw;
@@ -1325,9 +1385,7 @@ public sealed partial class SettingsPage : Page
             }
             finally
             {
-                try { Directory.Delete(stagingPath, recursive: true); }
-                catch (IOException) { }
-                catch (UnauthorizedAccessException) { }
+                DeleteDirectoryClearingReadOnly(stagingPath);
             }
         });
 
@@ -1336,9 +1394,11 @@ public sealed partial class SettingsPage : Page
         Directory.CreateDirectory(destDir);
         foreach (var file in Directory.EnumerateFiles(sourceDir))
         {
+            var fileName = Path.GetFileName(file);
+            if (fileName.Equals("session.lock", StringComparison.OrdinalIgnoreCase)) continue;
             var attrs = File.GetAttributes(file);
             if ((attrs & FileAttributes.ReparsePoint) != 0) continue;
-            File.Copy(file, Path.Combine(destDir, Path.GetFileName(file)), overwrite: true);
+            CopyRegularFileWithoutAttributes(file, Path.Combine(destDir, fileName));
         }
 
         foreach (var dir in Directory.EnumerateDirectories(sourceDir))
@@ -1347,6 +1407,38 @@ public sealed partial class SettingsPage : Page
             if ((attrs & FileAttributes.ReparsePoint) != 0) continue;
             CopyDirectoryRecursive(dir, Path.Combine(destDir, Path.GetFileName(dir)));
         }
+    }
+
+    private static void CopyRegularFileWithoutAttributes(string sourcePath, string destinationPath)
+    {
+        using var source = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read, 1024 * 1024, FileOptions.SequentialScan);
+        using var destination = new FileStream(destinationPath, FileMode.Create, FileAccess.Write, FileShare.None, 1024 * 1024, FileOptions.SequentialScan);
+        source.CopyTo(destination);
+    }
+
+    private static void DeleteDirectoryClearingReadOnly(string path)
+    {
+        if (!Directory.Exists(path)) return;
+        try
+        {
+            foreach (var file in Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories))
+            {
+                try
+                {
+                    var attrs = File.GetAttributes(file);
+                    if ((attrs & FileAttributes.ReadOnly) != 0)
+                    {
+                        File.SetAttributes(file, attrs & ~FileAttributes.ReadOnly);
+                    }
+                }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+
+            Directory.Delete(path, recursive: true);
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
     }
 
     private async void CleanupLocalData_Click(object sender, RoutedEventArgs e)
@@ -1399,6 +1491,7 @@ public sealed partial class SettingsPage : Page
 
             // Prefer Velopack delta/in-place updates when installed via Velopack Setup.exe or Portable bundle.
             var velopackCheck = await Services.AppUpdateService.TryCheckForUpdatesAsync();
+            if (_isUnloaded) return;
             if (velopackCheck is { Update: { } pendingUpdate } velo)
             {
                 var targetVer = pendingUpdate.TargetFullRelease.Version.ToString();
@@ -1409,6 +1502,7 @@ public sealed partial class SettingsPage : Page
                 var applyBtn = new Button { Content = AppLanguageService.T("立即下载并更新") };
                 applyBtn.Click += async (_, _) =>
                 {
+                    if (_isUnloaded) return;
                     try
                     {
                         applyBtn.IsEnabled = false;
@@ -1419,17 +1513,19 @@ public sealed partial class SettingsPage : Page
                             pendingUpdate,
                             pct => DispatcherQueue.TryEnqueue(() =>
                             {
+                                if (_isUnloaded) return;
                                 applyBtn.Content = $"{AppLanguageService.T("正在下载更新…")} {pct}%";
                             }));
                     }
                     catch (Exception downloadEx)
                     {
+                        if (_isUnloaded) return;
                         applyBtn.IsEnabled = true;
                         CheckForUpdatesButton.IsEnabled = true;
                         applyBtn.Content = AppLanguageService.T("立即下载并更新");
                         UpdateCheckInfoBar.Severity = InfoBarSeverity.Warning;
-                        UpdateCheckInfoBar.Title = AppLanguageService.T("检查更新失败");
-                        UpdateCheckInfoBar.Message = downloadEx.Message;
+                        UpdateCheckInfoBar.Title = AppLanguageService.T("更新失败");
+                        UpdateCheckInfoBar.Message = AppLanguageService.T(downloadEx.Message);
                     }
                 };
                 UpdateCheckInfoBar.ActionButton = applyBtn;
@@ -1444,6 +1540,7 @@ public sealed partial class SettingsPage : Page
                 "Mashiro1024",
                 "sakana-launcher",
                 currentVersion);
+            if (_isUnloaded) return;
 
             if (!result.HasRelease)
             {

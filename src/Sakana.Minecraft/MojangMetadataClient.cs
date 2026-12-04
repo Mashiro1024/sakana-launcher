@@ -56,6 +56,10 @@ public sealed class MojangMetadataClient : IMinecraftVersionCatalog
         var manifest = await GetManifestAsync(cancellationToken);
         var entry = manifest.Versions.FirstOrDefault(version => string.Equals(version.Id, versionId, StringComparison.Ordinal))
             ?? throw new InvalidOperationException($"Minecraft release {versionId} is not present in the official version manifest.");
+        if (!MojangVerifiedMetadata.IsValidSha1(entry.Sha1) || !PublisherMetadata.IsApprovedUrl(entry.Url, PublisherMetadata.MojangHosts))
+        {
+            throw new InvalidDataException($"The version manifest entry for Minecraft {versionId} has an invalid metadata URL or SHA-1 checksum.");
+        }
 
         var cachePath = Path.Combine(_cacheDirectory, "versions", $"{GetSafeSegment(versionId)}.json");
         if (File.Exists(cachePath))
@@ -165,7 +169,8 @@ public sealed class MojangMetadataClient : IMinecraftVersionCatalog
                 return _manifest;
             }
 
-            var cachePath = Path.Combine(_cacheDirectory, "version_manifest_v2.json");
+            // Legacy version_manifest_v2.json may have been supplied by a mirror.
+            var cachePath = Path.Combine(_cacheDirectory, "version_manifest_v2.official.json");
             if (_manifest is null && File.Exists(cachePath))
             {
                 try
@@ -191,7 +196,7 @@ public sealed class MojangMetadataClient : IMinecraftVersionCatalog
                 return _manifest;
             }
 
-            var bytes = await _httpClient.GetByteArrayAsync(VersionManifestUrl, cancellationToken);
+            var bytes = await FetchManifestBytesAsync(cancellationToken);
             var fetched = JsonSerializer.Deserialize<MojangVersionManifest>(bytes, JsonOptions)
                 ?? throw new InvalidDataException("The official Minecraft version manifest was empty.");
             await WriteAtomicallyAsync(cachePath, bytes, cancellationToken);
@@ -204,6 +209,9 @@ public sealed class MojangMetadataClient : IMinecraftVersionCatalog
             _manifestGate.Release();
         }
     }
+
+    private Task<byte[]> FetchManifestBytesAsync(CancellationToken cancellationToken) =>
+        PublisherMetadata.GetBytesAsync(_httpClient, VersionManifestUrl, PublisherMetadata.MojangHosts, cancellationToken);
 
     private void StartManifestRefresh(string cachePath)
     {
@@ -229,7 +237,7 @@ public sealed class MojangMetadataClient : IMinecraftVersionCatalog
                 }
 
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-                var bytes = await _httpClient.GetByteArrayAsync(VersionManifestUrl, timeout.Token);
+                var bytes = await FetchManifestBytesAsync(timeout.Token);
                 var refreshed = JsonSerializer.Deserialize<MojangVersionManifest>(bytes, JsonOptions)
                     ?? throw new InvalidDataException("The official Minecraft version manifest was empty.");
                 await WriteAtomicallyAsync(cachePath, bytes, timeout.Token);

@@ -41,7 +41,7 @@ public sealed partial class LauncherService
             }
 
             if (_contentReservations.ContainsKey(profileId) || _launchReservations.ContainsKey(profileId) ||
-                (_activeLaunches.TryGetValue(profileId, out var runningProcess) && !runningProcess.HasExited))
+                _activeLaunches.ContainsKey(profileId))
             {
                 throw new InvalidOperationException("Stop the running Minecraft game before installing or repairing this instance.");
             }
@@ -62,7 +62,7 @@ public sealed partial class LauncherService
             }
 
             if (_contentReservations.ContainsKey(profileId) || _launchReservations.ContainsKey(profileId) ||
-                (_activeLaunches.TryGetValue(profileId, out runningProcess) && !runningProcess.HasExited))
+                _activeLaunches.ContainsKey(profileId))
             {
                 throw new InvalidOperationException("Stop the running Minecraft game before installing or repairing this instance.");
             }
@@ -92,15 +92,20 @@ public sealed partial class LauncherService
                 null,
                 null,
                 downloadStartedAt,
-                CanCancel: true);
+                CanCancel: true,
+                FileTotalPending: true);
             UpsertDownloadTask(runningTask);
 
             var lastProgressEmitTicks = 0L;
             var lastProgressStage = (InstallationStage)(-1);
+            var lastDownloadKind = (InstallationDownloadKind)(-1);
+            var lastFileCounts = (Completed: 0, Total: 0, Pending: true);
             var progress = new SynchronousProgress<InstallationProgress>(update =>
             {
                 var nowTicks = Environment.TickCount64;
-                var stageChanged = update.Stage != lastProgressStage;
+                var stageChanged = update.Stage != lastProgressStage || update.DownloadKind != lastDownloadKind ||
+                    update.InstallFilesTotal != lastFileCounts.Total || update.InstallFileTotalPending != lastFileCounts.Pending;
+                lastFileCounts = (update.InstallFilesCompleted, update.InstallFilesTotal, update.InstallFileTotalPending);
                 var isFinalFile = update.FilesTotal > 0 && update.FilesCompleted >= update.FilesTotal;
                 if (!stageChanged && !isFinalFile && update.Stage != InstallationStage.Completed &&
                     nowTicks - lastProgressEmitTicks < 100)
@@ -110,23 +115,13 @@ public sealed partial class LauncherService
 
                 lastProgressEmitTicks = nowTicks;
                 lastProgressStage = update.Stage;
+                lastDownloadKind = update.DownloadKind;
                 InstallationProgressChanged?.Invoke(update);
                 if (Volatile.Read(ref taskFinished) != 0 || update.Stage == InstallationStage.Completed)
                 {
                     return;
                 }
 
-                var stageLabel = update.Stage switch
-                {
-                    InstallationStage.Resolving when update.CurrentFile?.StartsWith("安装 ", StringComparison.Ordinal) == true => "正在运行安装器",
-                    InstallationStage.Resolving => "正在解析版本",
-                    InstallationStage.Verifying => $"正在校验 · {update.FilesCompleted}/{update.FilesTotal}",
-                    InstallationStage.Extracting when update.FilesTotal > 0 && !string.IsNullOrWhiteSpace(update.CurrentFile) =>
-                        $"正在解压文件 · {update.FilesCompleted}/{update.FilesTotal}",
-                    InstallationStage.Extracting => "正在准备原生库",
-                    InstallationStage.Completed => "安装完成",
-                    _ => $"正在下载 · {update.FilesCompleted}/{update.FilesTotal}"
-                };
                 var isDownloading = update.Stage == InstallationStage.Downloading;
                 var liveBps = isDownloading
                     ? (downloadConcurrencyOptions?.Telemetry.GetCurrentBytesPerSecond() ?? 0d)
@@ -134,16 +129,20 @@ public sealed partial class LauncherService
                 int? etaSec = isDownloading && liveBps > 512 && update.TotalBytes > update.BytesDownloaded
                     ? (int)Math.Clamp((update.TotalBytes - update.BytesDownloaded) / liveBps, 1, 86400)
                     : null;
-                UpsertDownloadTask(runningTask with
+                runningTask = runningTask with
                 {
-                    PercentComplete = update.PercentComplete,
-                    StageText = stageLabel,
+                    PercentComplete = update.OverallPercentComplete,
+                    StageText = update.StageLabel,
+                    FilesCompleted = update.InstallFilesCompleted,
+                    FilesTotal = update.InstallFilesTotal,
+                    FileTotalPending = update.InstallFileTotalPending,
                     CurrentFile = update.CurrentFile,
                     BytesDownloaded = isDownloading ? update.BytesDownloaded : 0,
                     TotalBytes = isDownloading ? update.TotalBytes : 0,
                     BytesPerSecond = liveBps,
                     EstimatedRemainingSeconds = etaSec
-                });
+                };
+                UpsertDownloadTask(runningTask);
             });
 
             var manualDownloads = await installer.InstallAsync(effectiveProfile, progress, installCancellation.Token, forceRevalidation: requireInstalled);
@@ -161,9 +160,13 @@ public sealed partial class LauncherService
                 State = pending.Length > 0 ? LauncherDownloadTaskState.AwaitingManualDownloads : LauncherDownloadTaskState.Completed,
                 PercentComplete = 100,
                 StageText = requireInstalled ? "校验与修复完成" : "游戏文件与 Java 已就绪",
+                CurrentFile = null,
                 CompletedAtUtc = DateTimeOffset.UtcNow,
                 CanCancel = false,
-                PendingManualDownloadCount = pending.Length
+                PendingManualDownloadCount = pending.Length,
+                FilesTotal = lastFileCounts.Total,
+                FileTotalPending = false,
+                FilesCompleted = Math.Min(lastFileCounts.Total, lastFileCounts.Completed + manualDownloads.Distinct().Count() - pending.Length)
             });
             return pending;
         }

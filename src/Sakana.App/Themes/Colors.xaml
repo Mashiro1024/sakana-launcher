@@ -3,6 +3,7 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <ResourceDictionary.ThemeDictionaries>
         <ResourceDictionary x:Key="Dark">
+            <SolidColorBrush x:Key="SakanaPagerSurfaceBrush" Color="#F2292929" />
             <SolidColorBrush x:Key="SakanaCanvasBrush" Color="#FF141414" />
             <SolidColorBrush x:Key="SakanaSurfaceBrush" Color="#FF1E1E1E" />
             <SolidColorBrush x:Key="SakanaSurfaceRaisedBrush" Color="#FF272727" />
@@ -23,6 +24,7 @@
         </ResourceDictionary>
 
         <ResourceDictionary x:Key="Light">
+            <SolidColorBrush x:Key="SakanaPagerSurfaceBrush" Color="#F5FFFFFF" />
             <SolidColorBrush x:Key="SakanaCanvasBrush" Color="#FFF7F7F7" />
             <SolidColorBrush x:Key="SakanaSurfaceBrush" Color="#FFFFFFFF" />
             <SolidColorBrush x:Key="SakanaSurfaceRaisedBrush" Color="#FFF2F2F2" />
@@ -43,6 +45,7 @@
         </ResourceDictionary>
 
         <ResourceDictionary x:Key="Default">
+            <SolidColorBrush x:Key="SakanaPagerSurfaceBrush" Color="#F2292929" />
             <SolidColorBrush x:Key="SakanaCanvasBrush" Color="#FF141414" />
             <SolidColorBrush x:Key="SakanaSurfaceBrush" Color="#FF1E1E1E" />
             <SolidColorBrush x:Key="SakanaSurfaceRaisedBrush" Color="#FF272727" />
@@ -60,6 +63,9 @@
             <SolidColorBrush x:Key="SakanaWarningSoftBrush" Color="#FF332912" />
             <SolidColorBrush x:Key="SakanaErrorBrush" Color="#FFFF8C8C" />
             <SolidColorBrush x:Key="SakanaErrorSoftBrush" Color="#FF381A1E" />
+        </ResourceDictionary>
+        <ResourceDictionary x:Key="HighContrast">
+            <SolidColorBrush x:Key="SakanaPagerSurfaceBrush" Color="{ThemeResource SystemColorWindowColor}" />
         </ResourceDictionary>
     </ResourceDictionary.ThemeDictionaries>
 </ResourceDictionary>

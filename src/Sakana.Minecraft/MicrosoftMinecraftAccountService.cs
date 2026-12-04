@@ -1016,14 +1016,36 @@ public sealed class MicrosoftMinecraftAccountService(
         timeout.CancelAfter(TimeSpan.FromSeconds(12));
         try
         {
-            using var response = await httpClient.GetAsync(safeUrl, timeout.Token);
+            using var request = new HttpRequestMessage(HttpMethod.Get, safeUrl);
+            request.Options.Set(SakanaNetworkHandler.AllowedRedirectHostsOptionKey, ["textures.minecraft.net"]);
+            using var response = await httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
             if (!response.IsSuccessStatusCode)
             {
                 return null;
             }
 
-            var bytes = await response.Content.ReadAsByteArrayAsync(timeout.Token);
-            if (bytes.Length == 0 || bytes.Length > 2 * 1024 * 1024)
+            if (response.Content.Headers.ContentLength is > 2 * 1024 * 1024)
+            {
+                return null;
+            }
+
+            await using var stream = await response.Content.ReadAsStreamAsync(timeout.Token);
+            using var memory = new MemoryStream();
+            var buffer = new byte[16 * 1024];
+            while (true)
+            {
+                var read = await stream.ReadAsync(buffer, timeout.Token);
+                if (read == 0) break;
+                if (memory.Length + read > 2 * 1024 * 1024)
+                {
+                    return null;
+                }
+
+                memory.Write(buffer, 0, read);
+            }
+
+            var bytes = memory.ToArray();
+            if (bytes.Length == 0)
             {
                 return null;
             }
@@ -1051,9 +1073,20 @@ public sealed class MicrosoftMinecraftAccountService(
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(pngFilePath);
         var fullPath = Path.GetFullPath(pngFilePath.Trim());
-        if (!File.Exists(fullPath))
+        var fileInfo = new FileInfo(fullPath);
+        if (!fileInfo.Exists)
         {
             throw new FileNotFoundException("找不到所选的皮肤 PNG 文件。", fullPath);
+        }
+
+        if ((fileInfo.Attributes & FileAttributes.ReparsePoint) != 0)
+        {
+            throw new IOException("Sakana refused to read a redirected skin file.");
+        }
+
+        if (fileInfo.Length is <= 0 or > 1024 * 1024)
+        {
+            throw new InvalidDataException("皮肤 PNG 文件超过 1 MB 限制。");
         }
 
         var bytes = await File.ReadAllBytesAsync(fullPath, cancellationToken);
@@ -1136,14 +1169,18 @@ public sealed class MicrosoftMinecraftAccountService(
     {
         var trimmed = url?.Trim() ?? string.Empty;
         if (!Uri.TryCreate(trimmed, UriKind.Absolute, out var uri) ||
-            (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp))
+            uri.Scheme != Uri.UriSchemeHttps || !uri.IsDefaultPort || uri.IsLoopback ||
+            !string.IsNullOrEmpty(uri.UserInfo))
         {
-            throw new ArgumentException("请输入有效的 HTTP/HTTPS 皮肤图片链接（PNG，64×64 或 64×32）。", nameof(url));
+            throw new ArgumentException("请输入有效的 HTTPS 皮肤图片链接（PNG，64×64 或 64×32）。", nameof(url));
         }
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(15));
-        using var response = await httpClient.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+        await SakanaNetworkHandler.ResolvePublicHostAsync(uri, timeout.Token);
+        using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+        request.Options.Set(SakanaNetworkHandler.BypassMirrorOptionKey, true);
+        using var response = await httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
         if (!response.IsSuccessStatusCode)
         {
             throw new InvalidOperationException($"下载皮肤图片失败（HTTP {(int)response.StatusCode}）。");

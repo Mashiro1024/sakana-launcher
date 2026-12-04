@@ -70,6 +70,8 @@ public sealed class MinecraftInstaller : IMinecraftInstaller
         Directory.CreateDirectory(librariesDirectory);
         Directory.CreateDirectory(assetsDirectory);
 
+        var fileTracker = new InstallationFileTracker(progress);
+        progress = fileTracker;
         Report(InstallationStage.Resolving, 0, 0, 0, 0, safeVersionId);
         var (vanillaMetadata, metadataJson) = await _metadataClient.GetVersionMetadataAsync(safeVersionId, cancellationToken);
         var metadata = vanillaMetadata;
@@ -110,12 +112,22 @@ public sealed class MinecraftInstaller : IMinecraftInstaller
         var assetIndex = metadata.AssetIndex
             ?? throw new InvalidDataException($"Minecraft {safeVersionId} does not provide an asset index.");
         var assetIndexId = GetSafeSegment(assetIndex.Id ?? metadata.Assets ?? safeVersionId);
+        var modrinthPlan = _modrinthModpackService is ModrinthModpackService
+            ? await ModrinthModpackService.PlanInstallAsync(profile, _dataDirectory, cancellationToken)
+            : null;
+        if (modrinthPlan is not null) fileTracker.Plan(modrinthPlan.GameDirectory, modrinthPlan.ClientFiles);
+
+        var curseForgePlan = _curseForgeModpackService is CurseForgeModpackService
+            ? await CurseForgeModpackService.PlanInstallAsync(profile, _dataDirectory, cancellationToken)
+            : null;
+        if (curseForgePlan is not null) fileTracker.Plan(curseForgePlan.RequestedDownloads.Select(CurseForgeModpackService.TrackFile));
+
         var assetIndexPath = Path.Combine(assetsDirectory, "indexes", $"{assetIndexId}.json");
         await _downloader.DownloadAllAsync(
             profile.Id,
             _dataDirectory,
             [ToArtifact(assetIndex, Path.GetRelativePath(_dataDirectory, assetIndexPath))],
-            progress: null,
+            progress,
             cancellationToken);
 
         var assetIndexBytes = await File.ReadAllBytesAsync(assetIndexPath, cancellationToken);
@@ -163,7 +175,17 @@ public sealed class MinecraftInstaller : IMinecraftInstaller
                 IsContentAddressed: true));
         }
 
-        Report(InstallationStage.Downloading, 0, artifacts.Where(item => item.Size.HasValue).Sum(item => item.Size!.Value), 0, artifacts.Count, null);
+        fileTracker.Plan(_dataDirectory, artifacts);
+
+        var requiredJavaMajor = metadata.JavaVersion?.MajorVersion ?? 8;
+        MojangJavaRuntimeManager.RuntimePlan? javaPlan = null;
+        if (!isForgeFamily)
+        {
+            javaPlan = await PlanInitialJavaAsync();
+            fileTracker.Plan(_dataDirectory, javaPlan.Files);
+            fileTracker.CompletePlanning();
+        }
+
         await _downloader.DownloadAllAsync(
             profile.Id,
             _dataDirectory,
@@ -172,16 +194,9 @@ public sealed class MinecraftInstaller : IMinecraftInstaller
             cancellationToken,
             forceRevalidation);
 
-        var requiredJavaMajor = metadata.JavaVersion?.MajorVersion ?? 8;
-        Report(InstallationStage.Resolving, 0, 0, 0, 0, $"Java {requiredJavaMajor}");
-        var javaExecutablePath = await _javaRuntimeManager.EnsureRuntimeAsync(
-            profile.Id,
-            metadata.JavaVersion,
-            progress,
-            cancellationToken,
-            forceRevalidation,
-            profile.JavaExecutablePath,
-            allowFallbackOnVersionMismatch: profile.UseGlobalLaunchSettings);
+        javaPlan ??= await PlanInitialJavaAsync();
+        var javaExecutablePath = await _javaRuntimeManager.InstallRuntimeAsync(
+            profile.Id, javaPlan, progress, cancellationToken, forceRevalidation);
 
         if (nativeArtifacts.Count > 0)
         {
@@ -217,13 +232,16 @@ public sealed class MinecraftInstaller : IMinecraftInstaller
             var loaderArtifacts = new List<InstallArtifact>();
             var loaderNativeArtifacts = new List<InstallArtifact>();
             AddLibraryArtifacts(loaderProfile.Libraries, loaderArtifacts, loaderNativeArtifacts, instanceDirectoryName);
+            fileTracker.Plan(_dataDirectory, loaderArtifacts);
+            fileTracker.CompletePlanning();
             await _downloader.DownloadAllAsync(
                 profile.Id,
                 _dataDirectory,
                 loaderArtifacts,
                 progress,
                 cancellationToken,
-                forceRevalidation);
+                forceRevalidation,
+                InstallationDownloadKind.LoaderFiles);
             if (loaderNativeArtifacts.Count > 0)
             {
                 Directory.CreateDirectory(nativesDirectory);
@@ -237,11 +255,29 @@ public sealed class MinecraftInstaller : IMinecraftInstaller
             artifacts.AddRange(loaderArtifacts);
         }
 
-        await _modrinthModpackService.InstallAsync(profile, _dataDirectory, progress, cancellationToken);
-        var manualDownloads = await _curseForgeModpackService.InstallAsync(profile, _dataDirectory, progress, cancellationToken);
+        if (_modrinthModpackService is ModrinthModpackService modrinth && modrinthPlan is not null)
+        {
+            await modrinth.InstallAsync(modrinthPlan, progress, cancellationToken);
+        }
+        else if (_modrinthModpackService is not ModrinthModpackService)
+        {
+            await _modrinthModpackService.InstallAsync(profile, _dataDirectory, progress, cancellationToken);
+        }
 
+        var manualDownloads = _curseForgeModpackService is CurseForgeModpackService curseForge
+            ? curseForgePlan is null ? [] : await curseForge.InstallAsync(profile, curseForgePlan, progress, cancellationToken)
+            : await _curseForgeModpackService.InstallAsync(profile, _dataDirectory, progress, cancellationToken);
+
+        fileTracker.CompletePlanning();
         Report(InstallationStage.Completed, 1, 1, artifacts.Count, artifacts.Count, null);
         return manualDownloads;
+
+        Task<MojangJavaRuntimeManager.RuntimePlan> PlanInitialJavaAsync()
+        {
+            Report(InstallationStage.Resolving, 0, 0, 0, 0, $"Java {requiredJavaMajor}");
+            return _javaRuntimeManager.PlanRuntimeAsync(metadata.JavaVersion, cancellationToken, forceRevalidation,
+                profile.JavaExecutablePath, allowFallbackOnVersionMismatch: profile.UseGlobalLaunchSettings);
+        }
 
         void Report(InstallationStage stage, long bytes, long totalBytes, int completedFiles, int totalFiles, string? currentFile) =>
             progress?.Report(new InstallationProgress(profile.Id, stage, bytes, totalBytes, completedFiles, totalFiles, currentFile));
@@ -318,7 +354,7 @@ public sealed class MinecraftInstaller : IMinecraftInstaller
         if (offlineInputs is not null)
         {
             await _downloader.DownloadAllAsync(
-                profile.Id, _dataDirectory, offlineInputs.Artifacts, progress, cancellationToken, forceRevalidation);
+                profile.Id, _dataDirectory, offlineInputs.Artifacts, progress, cancellationToken, forceRevalidation, InstallationDownloadKind.LoaderFiles);
         }
 
         var installerLabel = $"安装 {loaderType} {loaderVersion}";
@@ -398,6 +434,11 @@ public sealed class MinecraftInstaller : IMinecraftInstaller
                         NeoForgeInstallerSignature.VerifyAsync(path, signature, minecraftVersionId, loaderVersion, token, releaseKey)
                 };
             }
+            else if (isMirroredNeoForge)
+            {
+                // Never downgrade a mirrored NeoForge installer to an unsigned mirror sidecar digest.
+                throw new InvalidDataException("无法获取经 NeoForge 官方发布密钥认证的 PGP 签名，已拒绝执行未签名镜像安装器。");
+            }
             else
             {
                 var checksums = useBmclMirror
@@ -412,26 +453,47 @@ public sealed class MinecraftInstaller : IMinecraftInstaller
             try
             {
                 await _downloader.DownloadAllAsync(
-                    profile.Id, _dataDirectory, [artifact], progress, cancellationToken, forceRevalidation);
+                    profile.Id, _dataDirectory, [artifact], progress, cancellationToken, forceRevalidation, InstallationDownloadKind.LoaderFiles);
             }
-            catch (IOException mirrorFailure) when (archivedDigest is not null && !cancellationToken.IsCancellationRequested)
+            catch (Exception mirrorFailure) when (isMirroredNeoForge && !cancellationToken.IsCancellationRequested &&
+                mirrorFailure is IOException or HttpRequestException or InvalidDataException)
             {
-                // Older BMCLAPI copies can predate a publisher rebuild. Try a second public repository
-                // only when the exact expected SHA-512 is bundled, with redirects confined to that repository.
-                const string archiveHost = "repo.stellardrift.ca";
-                var mirroredPath = uri.AbsolutePath["/releases/".Length..];
-                var backupArtifact = new InstallArtifact(relativePath,
-                    $"https://{archiveHost}/maven/internal/{mirroredPath}",
-                    Sha1: null, Size: null, Sha512: archivedDigest, AllowedHosts: [archiveHost]);
+                // Fall back to NeoForged's ForgeCDN mirror (accessible from Mainland China) only when
+                // the downloaded installer is authenticated by our bundled Ed25519 release key or pinned SHA-512.
+                const string forgeCdnHost = "neoforged.forgecdn.net";
+                var forgeCdnArtifact = new InstallArtifact(relativePath,
+                    $"https://{forgeCdnHost}{uri.AbsolutePath}",
+                    Sha1: null, Size: null,
+                    Sha512: null,
+                    AllowedHosts: [forgeCdnHost])
+                {
+                    VerifyFileAsync = artifact.VerifyFileAsync
+                };
                 try
                 {
                     await _downloader.DownloadAllAsync(
-                        profile.Id, _dataDirectory, [backupArtifact], progress, cancellationToken, forceRevalidation);
+                        profile.Id, _dataDirectory, [forgeCdnArtifact], progress, cancellationToken, forceRevalidation, InstallationDownloadKind.LoaderFiles);
                 }
-                catch (IOException archiveFailure) when (!cancellationToken.IsCancellationRequested)
+                catch (Exception forgeCdnFailure) when (archivedDigest is not null && !cancellationToken.IsCancellationRequested &&
+                    forgeCdnFailure is IOException or HttpRequestException or InvalidDataException)
                 {
-                    throw new IOException("Neither mirror supplied an authenticated historical NeoForge installer.",
-                        new AggregateException(mirrorFailure, archiveFailure));
+                    // Older BMCLAPI copies can predate a publisher rebuild. Try a second public repository
+                    // only when the exact expected SHA-512 is bundled, with redirects confined to that repository.
+                    const string archiveHost = "repo.stellardrift.ca";
+                    var mirroredPath = uri.AbsolutePath["/releases/".Length..];
+                    var backupArtifact = new InstallArtifact(relativePath,
+                        $"https://{archiveHost}/maven/internal/{mirroredPath}",
+                        Sha1: null, Size: null, Sha512: archivedDigest, AllowedHosts: [archiveHost]);
+                    try
+                    {
+                        await _downloader.DownloadAllAsync(
+                            profile.Id, _dataDirectory, [backupArtifact], progress, cancellationToken, forceRevalidation, InstallationDownloadKind.LoaderFiles);
+                    }
+                    catch (IOException archiveFailure) when (!cancellationToken.IsCancellationRequested)
+                    {
+                        throw new IOException("Neither mirror supplied an authenticated historical NeoForge installer.",
+                            new AggregateException(mirrorFailure, forgeCdnFailure, archiveFailure));
+                    }
                 }
             }
         }
@@ -473,8 +535,53 @@ public sealed class MinecraftInstaller : IMinecraftInstaller
 
     private async Task<byte[]?> TryFetchMirrorSignatureAsync(Uri installerUri, CancellationToken cancellationToken)
     {
-        using var request = new HttpRequestMessage(HttpMethod.Get, $"{installerUri.AbsoluteUri}.asc");
-        request.Options.Set(SakanaNetworkHandler.MirrorOnlyOptionKey, true);
+        var bmclSignature = await TryFetchSingleSignatureAsync(
+            $"{installerUri.AbsoluteUri}.asc",
+            mirrorOnly: true,
+            allowedRedirectHosts: null,
+            cancellationToken);
+        if (bmclSignature is not null)
+        {
+            return bmclSignature;
+        }
+
+        // If BMCLAPI has not synced the .asc signature sidecar, fetch it from NeoForged's ForgeCDN mirror.
+        // Because the signature is verified locally against our bundled Ed25519 release key, this adds no trust surface.
+        if (installerUri.IdnHost.Equals("maven.neoforged.net", StringComparison.OrdinalIgnoreCase) &&
+            installerUri.AbsolutePath.StartsWith("/releases/", StringComparison.OrdinalIgnoreCase))
+        {
+            const string forgeCdnHost = "neoforged.forgecdn.net";
+            return await TryFetchSingleSignatureAsync(
+                $"https://{forgeCdnHost}{installerUri.AbsolutePath}.asc",
+                mirrorOnly: false,
+                allowedRedirectHosts: [forgeCdnHost],
+                cancellationToken);
+        }
+
+        return null;
+    }
+
+    private async Task<byte[]?> TryFetchSingleSignatureAsync(
+        string signatureUrl,
+        bool mirrorOnly,
+        IReadOnlyList<string>? allowedRedirectHosts,
+        CancellationToken cancellationToken)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, signatureUrl);
+        if (mirrorOnly)
+        {
+            request.Options.Set(SakanaNetworkHandler.MirrorOnlyOptionKey, true);
+        }
+        else
+        {
+            request.Options.Set(SakanaNetworkHandler.BypassMirrorOptionKey, true);
+        }
+
+        if (allowedRedirectHosts is not null)
+        {
+            request.Options.Set(SakanaNetworkHandler.AllowedRedirectHostsOptionKey, allowedRedirectHosts);
+        }
+
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(22));
         try
@@ -740,7 +847,9 @@ public sealed class MinecraftInstaller : IMinecraftInstaller
         {
             if (profileResources is not null)
             {
-                File.Delete(profileResources);
+                try { File.Delete(profileResources); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
             }
         }
     }

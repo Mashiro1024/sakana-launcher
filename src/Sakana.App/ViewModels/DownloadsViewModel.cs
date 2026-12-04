@@ -22,7 +22,21 @@ public sealed class DownloadTaskItemViewModel : ViewModelBase
     public string Title => _task.Title;
     public string Subtitle => _task.Subtitle;
     public double PercentComplete => _task.PercentComplete;
-    public bool IsIndeterminate => _task.State == LauncherDownloadTaskState.Running && _task.PercentComplete <= 0.1;
+    public bool IsIndeterminate => IsUnknownProgress(_task);
+    private static bool IsUnknownProgress(LauncherDownloadTask task) =>
+        task.State == LauncherDownloadTaskState.Running &&
+        (task.FileTotalPending || (task.FilesTotal == 0 && task.PercentComplete <= 0.1));
+
+    public string FilesText => _task.FileTotalPending
+        ? _task.State == LauncherDownloadTaskState.Running
+            ? Services.AppLanguageService.Format("已完成 {0:N0} 个文件 · 正在统计总数", _task.FilesCompleted)
+            : _task.FilesCompleted > 0 ? Services.AppLanguageService.Format("已完成 {0:N0} 个文件", _task.FilesCompleted) : string.Empty
+        : _task.FilesTotal > 0
+            ? Services.AppLanguageService.Format("总文件数 {0:N0}/{1:N0}", _task.FilesCompleted, _task.FilesTotal)
+            : string.Empty;
+    public Visibility FilesVisibility => (_task.FileTotalPending
+        ? _task.State == LauncherDownloadTaskState.Running || _task.FilesCompleted > 0
+        : _task.FilesTotal > 0) ? Visibility.Visible : Visibility.Collapsed;
     public string StageText => _task.State == LauncherDownloadTaskState.AwaitingManualDownloads
         ? Services.AppLanguageService.Format("还需手动导入 {0} 个文件", _task.PendingManualDownloadCount)
         : Services.AppLanguageService.T(_task.StageText);
@@ -171,12 +185,13 @@ public sealed class DownloadTaskItemViewModel : ViewModelBase
 
         if (previous.Title != task.Title) OnPropertyChanged(nameof(Title));
         if (previous.Subtitle != task.Subtitle) OnPropertyChanged(nameof(Subtitle));
-        if (Math.Abs(previous.PercentComplete - task.PercentComplete) >= 0.05 || stateChanged)
+        if (previous.PercentComplete != task.PercentComplete) OnPropertyChanged(nameof(PercentComplete));
+        if (IsUnknownProgress(previous) != IsUnknownProgress(task)) OnPropertyChanged(nameof(IsIndeterminate));
+        if (stateChanged || previous.FilesCompleted != task.FilesCompleted || previous.FilesTotal != task.FilesTotal ||
+            previous.FileTotalPending != task.FileTotalPending)
         {
-            OnPropertyChanged(nameof(PercentComplete));
-            var prevIndet = previous.State == LauncherDownloadTaskState.Running && previous.PercentComplete <= 0.1;
-            var nextIndet = task.State == LauncherDownloadTaskState.Running && task.PercentComplete <= 0.1;
-            if (prevIndet != nextIndet || stateChanged) OnPropertyChanged(nameof(IsIndeterminate));
+            OnPropertyChanged(nameof(FilesText));
+            OnPropertyChanged(nameof(FilesVisibility));
         }
 
         if (stateChanged || previous.StageText != task.StageText || previous.PendingManualDownloadCount != task.PendingManualDownloadCount)
@@ -228,7 +243,7 @@ public sealed class DownloadsViewModel : ViewModelBase, IDisposable
     private string _liveSpeedText = "0 B/s";
     private string _activeDownloadConnectionsText = Services.AppLanguageService.Format(
         "{0} / {1} 个连接", 0, LauncherSettings.Default.MaxConcurrentDownloads);
-    private string _downloadSourceStatusText = Services.AppLanguageService.T("下载源");
+    private string _downloadSourceStatusText = Services.AppLanguageService.T("暂无活跃下载");
     private string _downloadSourceToolTip = string.Empty;
     private bool _disposed;
 
@@ -394,14 +409,10 @@ public sealed class DownloadsViewModel : ViewModelBase, IDisposable
                 (true, true) => "官方源 + 镜像源",
                 (true, false) => "官方源",
                 (false, true) => "镜像源",
-                _ => null
+                _ => snap.ActiveConnections > 0 ? "正在建立下载连接…" : "暂无活跃下载"
             };
             var showsBmclCooldown = net.DownloadSource is not DownloadSourcePreference.Official && net.IsMirrorCircuitOpen;
-            DownloadSourceStatusText = activeSource is not null
-                ? Services.AppLanguageService.T(activeSource)
-                : showsBmclCooldown
-                    ? Services.AppLanguageService.Format("{0} · BMCLAPI 冷却中", sourcePreference)
-                    : sourcePreference;
+            DownloadSourceStatusText = Services.AppLanguageService.T(activeSource);
             DownloadSourceToolTip = showsBmclCooldown
                 ? $"{sourcePreference}\n{Services.AppLanguageService.T("BMCLAPI 连续异常，正在冷却。")}"
                 : sourcePreference;

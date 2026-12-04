@@ -7,6 +7,7 @@ using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
 using Microsoft.UI.Xaml.Navigation;
 using Windows.ApplicationModel.DataTransfer;
@@ -18,9 +19,11 @@ public sealed partial class MainWindow : Window
 {
     private readonly DispatcherQueue _dispatcherQueue;
     private readonly WindowsTrayIconService _trayIconService;
-    private string? _currentDestination;
+    private object? _currentNavigationParameter;
     private bool _suppressNavSelection;
+    private bool _hasNavigated;
     private bool _allowCloseImmediately;
+    private bool _confirmingExit;
     private bool _showingCrashDialog;
     private bool _isHiddenInTray;
     private Func<string>? _trayTooltip;
@@ -42,21 +45,7 @@ public sealed partial class MainWindow : Window
         _trayIconService.RestoreRequested += () => _dispatcherQueue.TryEnqueue(RestoreFromTray);
         _trayIconService.HideToTrayRequested += () => _dispatcherQueue.TryEnqueue(() => MinimizeToTray());
         _trayIconService.QuickLaunchRequested += () => _dispatcherQueue.TryEnqueue(() => _ = QuickLaunchFromTrayAsync());
-        _trayIconService.ExitRequested += () => _dispatcherQueue.TryEnqueue(() =>
-        {
-            var runningDownloads = App.CurrentApp.LauncherService
-                .GetDownloadTasks()
-                .Count(task => task.State == LauncherDownloadTaskState.Running);
-            if (runningDownloads > 0)
-            {
-                RestoreFromTray();
-                Close();
-                return;
-            }
-
-            _allowCloseImmediately = true;
-            Close();
-        });
+        _trayIconService.ExitRequested += () => _dispatcherQueue.TryEnqueue(() => _ = RequestGracefulExitAsync());
         _trayIconService.Show("Sakana Launcher");
         _ = RefreshTrayQuickLaunchTargetAsync();
 
@@ -260,6 +249,36 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    internal void CloseForUpdate()
+    {
+        _allowCloseImmediately = true;
+        SaveWindowBounds();
+        Close();
+    }
+
+    private async Task RequestGracefulExitAsync()
+    {
+        if (_allowCloseImmediately)
+        {
+            SaveWindowBounds();
+            Close();
+            return;
+        }
+
+        var runningDownloads = App.CurrentApp.LauncherService
+            .GetDownloadTasks()
+            .Count(task => task.State == LauncherDownloadTaskState.Running);
+        if (runningDownloads == 0)
+        {
+            _allowCloseImmediately = true;
+            SaveWindowBounds();
+            Close();
+            return;
+        }
+
+        await ConfirmAndCloseIfDownloadingAsync(runningDownloads);
+    }
+
     private async void AppWindow_Closing(AppWindow sender, AppWindowClosingEventArgs args)
     {
         if (_allowCloseImmediately)
@@ -278,18 +297,29 @@ public sealed partial class MainWindow : Window
         }
 
         args.Cancel = true;
-        if (_isHiddenInTray)
-        {
-            RestoreFromTray();
-        }
+        await ConfirmAndCloseIfDownloadingAsync(runningDownloads);
+    }
 
-        if (RootGrid.XamlRoot is null)
+    private async Task ConfirmAndCloseIfDownloadingAsync(int runningDownloads)
+    {
+        if (_confirmingExit)
         {
             return;
         }
 
+        _confirmingExit = true;
         try
         {
+            if (_isHiddenInTray)
+            {
+                RestoreFromTray();
+            }
+
+            if (RootGrid.XamlRoot is null)
+            {
+                return;
+            }
+
             var dialog = new ContentDialog
             {
                 Title = "仍有下载任务正在进行",
@@ -309,6 +339,10 @@ public sealed partial class MainWindow : Window
         catch
         {
         }
+        finally
+        {
+            _confirmingExit = false;
+        }
     }
 
     private void TitleBar_PaneToggleRequested(TitleBar sender, object args)
@@ -316,18 +350,42 @@ public sealed partial class MainWindow : Window
         NavView.IsPaneOpen = !NavView.IsPaneOpen;
     }
 
-    private void TitleBar_BackRequested(TitleBar sender, object args)
+    private void TitleBar_BackRequested(TitleBar sender, object args) => TryNavigateBack();
+
+    private bool TryNavigateBack()
     {
-        if (NavFrame.CanGoBack)
+        if (!NavFrame.CanGoBack || RootGrid.XamlRoot is not { } root ||
+            VisualTreeHelper.GetOpenPopupsForXamlRoot(root).Any(popup => popup.Child is ContentDialog))
         {
-            NavFrame.GoBack();
+            return false;
         }
+
+        if (NavFrame.Content is SettingsPage settings && settings.TryGoBackWithinPage())
+        {
+            return true;
+        }
+
+        NavigationTransitionInfo transition = new Windows.UI.ViewManagement.UISettings().AnimationsEnabled
+            ? new SlideNavigationTransitionInfo { Effect = SlideNavigationTransitionEffect.FromLeft }
+            : new SuppressNavigationTransitionInfo();
+        NavFrame.GoBack(transition);
+        return true;
     }
 
     private void NavFrame_Navigated(object sender, NavigationEventArgs e)
     {
-        AppTitleBar.IsBackButtonVisible = NavFrame.CanGoBack;
+        if (_hasNavigated && (e.NavigationMode is NavigationMode.New or NavigationMode.Back or NavigationMode.Forward))
+        {
+            InteractionSounds.PlayNavigation(backward: e.NavigationMode == NavigationMode.Back);
+        }
+        _hasNavigated = true;
+
+        _currentNavigationParameter = e.Parameter is DiscoverPage.HistoryEntry entry ? entry.Args : e.Parameter;
         SyncNavigationSelectionForPageType(e.SourcePageType);
+        if (e.SourcePageType == typeof(LogsPage))
+        {
+            LogsCrashBadge.Visibility = Visibility.Collapsed;
+        }
 
         if (NavFrame.Content is DependencyObject page)
         {
@@ -377,11 +435,6 @@ public sealed partial class MainWindow : Window
         if (destination is null)
         {
             return;
-        }
-
-        if (pageType != typeof(InstanceDetailPage))
-        {
-            _currentDestination = destination;
         }
 
         _suppressNavSelection = true;
@@ -547,19 +600,6 @@ public sealed partial class MainWindow : Window
     private void ShowPage(string destination, object? parameter)
     {
         _ = RefreshAccountFooterAsync();
-        if (string.Equals(destination, "logs", StringComparison.Ordinal))
-        {
-            LogsCrashBadge.Visibility = Visibility.Collapsed;
-        }
-
-        var isDetailPage = string.Equals(destination, "instance-detail", StringComparison.Ordinal);
-        if (!isDetailPage && parameter is null &&
-            string.Equals(_currentDestination, destination, StringComparison.Ordinal) &&
-            NavFrame.CurrentSourcePageType != typeof(InstanceDetailPage))
-        {
-            return;
-        }
-
         var pageType = destination switch
         {
             "home" => typeof(HomePage),
@@ -575,20 +615,18 @@ public sealed partial class MainWindow : Window
             _ => typeof(HomePage)
         };
 
-        NavigationTransitionInfo transition = isDetailPage
+        if (NavFrame.CurrentSourcePageType == pageType && Equals(_currentNavigationParameter, parameter))
+        {
+            return;
+        }
+
+        NavigationTransitionInfo transition = pageType == typeof(InstanceDetailPage)
             ? new DrillInNavigationTransitionInfo()
             : new EntranceNavigationTransitionInfo();
-
-        if (NavFrame.Navigate(pageType, parameter, transition))
-        {
-            _currentDestination = destination;
-            if (!isDetailPage)
-            {
-                NavFrame.BackStack.Clear();
-            }
-
-            AppTitleBar.IsBackButtonVisible = NavFrame.CanGoBack;
-        }
+        var frameParameter = pageType == typeof(DiscoverPage)
+            ? new DiscoverPage.HistoryEntry(parameter as DiscoverNavArgs)
+            : parameter;
+        NavFrame.Navigate(pageType, frameParameter, transition);
     }
 
     private void OnDownloadTaskChanged(LauncherDownloadTask task)
@@ -627,7 +665,7 @@ public sealed partial class MainWindow : Window
                 }
                 else if (status.State == MinecraftGameProcessState.Exited && status.ExitCode is int exitCode && exitCode != 0)
                 {
-                    if (!string.Equals(_currentDestination, "logs", StringComparison.Ordinal))
+                    if (NavFrame.CurrentSourcePageType != typeof(LogsPage))
                     {
                         LogsCrashBadge.Visibility = Visibility.Visible;
                     }

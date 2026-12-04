@@ -110,8 +110,9 @@ public sealed partial class LauncherService
             throw new FileNotFoundException("找不到所选的整合包压缩包。", fullArchivePath);
         }
 
-        var normalizedName = InstanceDirectoryName.Validate(InstanceLaunchSettingsValidator.NormalizeRequired(instanceName, "实例名称", 64));
+        var normalizedName = InstanceDirectoryName.ValidateNewName(InstanceLaunchSettingsValidator.NormalizeRequired(instanceName, "实例名称", 64));
         var normalizedVersion = InstanceLaunchSettingsValidator.NormalizeRequired(minecraftVersion, "Minecraft 版本", 80);
+        using var storageScope = ReserveStorageActivityScope();
         await EnsureUniqueProfileNameAsync(normalizedName, exceptProfileId: null, cancellationToken: cancellationToken);
         EnsureInstanceDirectoryAvailable(normalizedName);
 
@@ -141,14 +142,17 @@ public sealed partial class LauncherService
         }
 
         var instanceRoot = Path.GetFullPath(Path.Combine(DataDirectory, "instances"));
+        Directory.CreateDirectory(instanceRoot);
         EnsureNotReparsePoint(instanceRoot);
         var destinationDir = Path.GetFullPath(Path.Combine(instanceRoot, normalizedName));
         EnsureSafeInstanceDirectory(instanceRoot, destinationDir);
+        var stagingDir = Path.GetFullPath(Path.Combine(instanceRoot, $".staging-{Guid.NewGuid():N}"));
 
+        var published = false;
         var profileSaved = false;
         try
         {
-            var gameDestDir = Path.Combine(destinationDir, "game");
+            var gameDestDir = Path.Combine(stagingDir, "game");
             Directory.CreateDirectory(gameDestDir);
 
             await Task.Run(() =>
@@ -212,6 +216,10 @@ public sealed partial class LauncherService
                 modrinthPackPath: null, modrinthSelectedOptionalFilesJson: "[]",
                 cancellationToken, validateLoaderAvailability: false);
 
+            EnsureInstanceDirectoryAvailable(normalizedName);
+            Directory.Move(stagingDir, destinationDir);
+            published = true;
+
             if (!await store.TryCreateProfileAsync(profile, cancellationToken))
             {
                 throw new ProfileNameInUseException(normalizedName);
@@ -224,12 +232,19 @@ public sealed partial class LauncherService
         }
         catch
         {
-            if (!profileSaved && Directory.Exists(destinationDir))
+            if (published && !profileSaved && Directory.Exists(destinationDir))
             {
                 await Task.Run(() => DeleteDirectoryTreeWithoutFollowingLinks(destinationDir), CancellationToken.None);
             }
 
             throw;
+        }
+        finally
+        {
+            if (Directory.Exists(stagingDir))
+            {
+                await Task.Run(() => DeleteDirectoryTreeWithoutFollowingLinks(stagingDir), CancellationToken.None);
+            }
         }
     }
 
@@ -258,7 +273,8 @@ public sealed partial class LauncherService
         ArgumentException.ThrowIfNullOrWhiteSpace(archivePath);
         ArgumentException.ThrowIfNullOrWhiteSpace(instanceName);
         var fullArchivePath = Path.GetFullPath(archivePath.Trim());
-        var normalizedName = InstanceDirectoryName.Validate(InstanceLaunchSettingsValidator.NormalizeRequired(instanceName, "实例名称", 64));
+        var normalizedName = InstanceDirectoryName.ValidateNewName(InstanceLaunchSettingsValidator.NormalizeRequired(instanceName, "实例名称", 64));
+        using var storageScope = ReserveStorageActivityScope();
         await EnsureUniqueProfileNameAsync(normalizedName, exceptProfileId: null, cancellationToken: cancellationToken);
         EnsureInstanceDirectoryAvailable(normalizedName);
 
@@ -269,14 +285,17 @@ public sealed partial class LauncherService
         }
 
         var instanceRoot = Path.GetFullPath(Path.Combine(DataDirectory, "instances"));
+        Directory.CreateDirectory(instanceRoot);
         EnsureNotReparsePoint(instanceRoot);
         var destinationDir = Path.GetFullPath(Path.Combine(instanceRoot, normalizedName));
         EnsureSafeInstanceDirectory(instanceRoot, destinationDir);
+        var stagingDir = Path.GetFullPath(Path.Combine(instanceRoot, $".staging-{Guid.NewGuid():N}"));
 
+        var published = false;
         var profileSaved = false;
         try
         {
-            var gameDestDir = Path.Combine(destinationDir, "game");
+            var gameDestDir = Path.Combine(stagingDir, "game");
             Directory.CreateDirectory(gameDestDir);
 
             await Task.Run(() =>
@@ -350,6 +369,15 @@ public sealed partial class LauncherService
                 UseGlobalLaunchSettings = !hasCustomLaunch
             };
 
+            if (!string.IsNullOrWhiteSpace(desc.Notes))
+            {
+                try { await File.WriteAllTextAsync(Path.Combine(stagingDir, "notes.txt"), desc.Notes, cancellationToken); } catch { }
+            }
+
+            EnsureInstanceDirectoryAvailable(normalizedName);
+            Directory.Move(stagingDir, destinationDir);
+            published = true;
+
             if (!await store.TryCreateProfileAsync(profile, cancellationToken))
             {
                 throw new ProfileNameInUseException(normalizedName);
@@ -357,23 +385,24 @@ public sealed partial class LauncherService
 
             profileSaved = true;
             _instanceDirectoryNames[profile.Id] = normalizedName;
-
-            if (!string.IsNullOrWhiteSpace(desc.Notes))
-            {
-                try { await File.WriteAllTextAsync(Path.Combine(destinationDir, "notes.txt"), desc.Notes, cancellationToken); } catch { }
-            }
-
             WriteInstanceMetadataSidecar(profile, normalizedName);
             return profile;
         }
         catch
         {
-            if (!profileSaved && Directory.Exists(destinationDir))
+            if (published && !profileSaved && Directory.Exists(destinationDir))
             {
                 await Task.Run(() => DeleteDirectoryTreeWithoutFollowingLinks(destinationDir), CancellationToken.None);
             }
 
             throw;
+        }
+        finally
+        {
+            if (Directory.Exists(stagingDir))
+            {
+                await Task.Run(() => DeleteDirectoryTreeWithoutFollowingLinks(stagingDir), CancellationToken.None);
+            }
         }
     }
 
@@ -459,19 +488,23 @@ public sealed partial class LauncherService
         ArgumentNullException.ThrowIfNull(candidate);
         ArgumentException.ThrowIfNullOrWhiteSpace(instanceName);
 
-        var normalizedName = InstanceDirectoryName.Validate(InstanceLaunchSettingsValidator.NormalizeRequired(instanceName, "实例名称", 64));
+        var normalizedName = InstanceDirectoryName.ValidateNewName(InstanceLaunchSettingsValidator.NormalizeRequired(instanceName, "实例名称", 64));
+        using var storageScope = ReserveStorageActivityScope();
         await EnsureUniqueProfileNameAsync(normalizedName, exceptProfileId: null, cancellationToken: cancellationToken);
         EnsureInstanceDirectoryAvailable(normalizedName);
 
         var instanceRoot = Path.GetFullPath(Path.Combine(DataDirectory, "instances"));
+        Directory.CreateDirectory(instanceRoot);
         EnsureNotReparsePoint(instanceRoot);
         var destinationDir = Path.GetFullPath(Path.Combine(instanceRoot, normalizedName));
         EnsureSafeInstanceDirectory(instanceRoot, destinationDir);
+        var stagingDir = Path.GetFullPath(Path.Combine(instanceRoot, $".staging-{Guid.NewGuid():N}"));
 
+        var published = false;
         var profileSaved = false;
         try
         {
-            var gameDestDir = Path.Combine(destinationDir, "game");
+            var gameDestDir = Path.Combine(stagingDir, "game");
             Directory.CreateDirectory(gameDestDir);
 
             await Task.Run(() =>
@@ -505,6 +538,10 @@ public sealed partial class LauncherService
                 modrinthPackPath: null, modrinthSelectedOptionalFilesJson: "[]",
                 cancellationToken, validateLoaderAvailability: false);
 
+            EnsureInstanceDirectoryAvailable(normalizedName);
+            Directory.Move(stagingDir, destinationDir);
+            published = true;
+
             if (!await store.TryCreateProfileAsync(profile, cancellationToken))
             {
                 throw new ProfileNameInUseException(normalizedName);
@@ -517,12 +554,19 @@ public sealed partial class LauncherService
         }
         catch
         {
-            if (!profileSaved && Directory.Exists(destinationDir))
+            if (published && !profileSaved && Directory.Exists(destinationDir))
             {
                 await Task.Run(() => DeleteDirectoryTreeWithoutFollowingLinks(destinationDir), CancellationToken.None);
             }
 
             throw;
+        }
+        finally
+        {
+            if (Directory.Exists(stagingDir))
+            {
+                await Task.Run(() => DeleteDirectoryTreeWithoutFollowingLinks(stagingDir), CancellationToken.None);
+            }
         }
     }
 }

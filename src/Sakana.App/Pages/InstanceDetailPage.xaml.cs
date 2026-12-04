@@ -881,6 +881,9 @@ public sealed partial class InstanceDetailPage : Page
             InstallProgressCard.Visibility = Visibility.Visible;
             InstallStageText.Text = "正在准备安装任务…";
             InstallProgressBar.Value = 0;
+            InstallProgressBar.IsIndeterminate = true;
+            InstallFilesText.Text = string.Empty;
+            InstallCurrentFileText.Text = string.Empty;
             await _launcherService.InstallProfileAsync(_profile.Id);
             await ReloadProfileAsync();
             ShowInfoBar(InfoBarSeverity.Success, "安装完成", AppLanguageService.Format("「{0}」已就绪，现在可以直接启动游戏。", _profile.Name));
@@ -910,11 +913,18 @@ public sealed partial class InstanceDetailPage : Page
         if (progress.InstanceId != _profileId) return;
         _dispatcherQueue.TryEnqueue(() =>
         {
+            if (_isUnloaded) return;
             InstallProgressCard.Visibility = Visibility.Visible;
-            InstallProgressBar.Value = progress.PercentComplete;
-            InstallStageText.Text = string.IsNullOrWhiteSpace(progress.CurrentFile)
-                ? $"{progress.Stage} · {progress.PercentComplete:0}%"
-                : $"{progress.Stage} · {progress.CurrentFile} ({progress.FilesCompleted}/{progress.FilesTotal})";
+            InstallProgressBar.Value = progress.OverallPercentComplete;
+            InstallProgressBar.IsIndeterminate = progress.Stage != InstallationStage.Completed &&
+                (progress.InstallFileTotalPending || progress.InstallFilesTotal <= 0);
+            InstallStageText.Text = AppLanguageService.T(progress.StageLabel);
+            InstallCurrentFileText.Text = progress.CurrentFile ?? string.Empty;
+            InstallFilesText.Text = progress.InstallFileTotalPending
+                ? AppLanguageService.Format("已完成 {0:N0} 个文件 · 正在统计总数", progress.InstallFilesCompleted)
+                : progress.InstallFilesTotal > 0
+                    ? AppLanguageService.Format("总文件数 {0:N0}/{1:N0}", progress.InstallFilesCompleted, progress.InstallFilesTotal)
+                    : string.Empty;
         });
     }
 
@@ -1016,6 +1026,7 @@ public sealed partial class InstanceDetailPage : Page
         };
         Directory.CreateDirectory(target);
         Process.Start(new ProcessStartInfo { FileName = target, UseShellExecute = true });
+        InteractionSounds.PlayFolder();
     }
 
     private void CreateShortcut_Click(object sender, RoutedEventArgs e)
@@ -1423,6 +1434,7 @@ public sealed partial class InstanceDetailPage : Page
         var dir = Path.Combine(_launcherService.DataDirectory, "instances", InstanceDirectoryName.ForProfile(_profile), "game", "crash-reports");
         Directory.CreateDirectory(dir);
         Process.Start(new ProcessStartInfo { FileName = dir, UseShellExecute = true });
+        InteractionSounds.PlayFolder();
     }
 
     private async void RefreshCrashReports_Click(object sender, RoutedEventArgs e) => await LoadCrashReportsTabAsync();

@@ -10,7 +10,8 @@ public sealed record UiPreferences(
     int? WindowX = null,
     int? WindowY = null,
     string AppFontId = "system",
-    string AppLanguageId = "system");
+    string AppLanguageId = "system",
+    bool InteractionSoundsEnabled = false);
 
 public static class UiPreferencesStore
 {

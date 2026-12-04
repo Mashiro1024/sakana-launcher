@@ -147,7 +147,7 @@ public sealed partial class ScreenshotsPage : Page
         {
             if (generation == Volatile.Read(ref _refreshGeneration))
             {
-                EmptyTitle.Text = "无法读取截图";
+                EmptyTitle.Text = AppLanguageService.T("无法读取截图");
                 EmptyDescription.Text = exception.Message;
                 EmptyState.Visibility = Visibility.Visible;
             }
@@ -194,9 +194,9 @@ public sealed partial class ScreenshotsPage : Page
             }
         }
 
-        ScreenshotCountText.Text = AppLanguageService.T(_allLoadedScreenshots.Count == 0
-            ? "按实例与时间浏览游戏截图，可一键设为实例图标。"
-            : $"共 {Screenshots.Count} 张截图（点击可查看大图、重命名或设为实例图标）");
+        ScreenshotCountText.Text = _allLoadedScreenshots.Count == 0
+            ? AppLanguageService.T("按实例与时间浏览游戏截图，可一键设为实例图标。")
+            : AppLanguageService.Format("共 {0} 张截图（点击可查看大图、重命名或设为实例图标）", Screenshots.Count);
 
         EmptyState.Visibility = Screenshots.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         EmptyTitle.Text = AppLanguageService.T(_allLoadedScreenshots.Count == 0 ? "暂无截图" : "没有匹配的截图");
@@ -414,6 +414,7 @@ public sealed partial class ScreenshotsPage : Page
             if (currentIndex < 0 || currentIndex >= Screenshots.Count) return;
             var item = Screenshots[currentIndex];
             Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{Path.GetFullPath(item.Path)}\"") { UseShellExecute = true });
+            InteractionSounds.PlayFolder();
         };
 
         renameToggleButton.Click += (_, _) =>
@@ -499,8 +500,8 @@ public sealed partial class ScreenshotsPage : Page
                 Screenshots.RemoveAt(currentIndex);
                 _allLoadedScreenshots.Remove(item);
                 ScreenshotCountText.Text = _allLoadedScreenshots.Count == 0
-                    ? "按实例与时间浏览游戏截图，可一键设为实例图标。"
-                    : $"共 {Screenshots.Count} 张截图（点击可查看大图、重命名或设为实例图标）";
+                    ? AppLanguageService.T("按实例与时间浏览游戏截图，可一键设为实例图标。")
+                    : AppLanguageService.Format("共 {0} 张截图（点击可查看大图、重命名或设为实例图标）", Screenshots.Count);
                 EmptyState.Visibility = Screenshots.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
                 ActionInfoBar.Severity = InfoBarSeverity.Success;
                 ActionInfoBar.Message = AppLanguageService.Format("已删除截图：{0}。", item.FileName);
@@ -555,5 +556,6 @@ public sealed partial class ScreenshotsPage : Page
 
         Directory.CreateDirectory(directory);
         Process.Start(new ProcessStartInfo("explorer.exe", $"\"{directory}\"") { UseShellExecute = true });
+        InteractionSounds.PlayFolder();
     }
 }

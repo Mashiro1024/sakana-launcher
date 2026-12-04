@@ -14,6 +14,46 @@ internal static class WorldServerAndImportTests
 {
     public static async Task RunAllAsync(TestRunner runner)
     {
+        await runner.CheckAsync("Modpack name suggestions preserve readable titles and are safe Windows folder names", () =>
+        {
+            var cases = new (string? Title, string Expected)[]
+            {
+                ("  生存: 海底/群岛...  ", "生存： 海底／群岛"),
+                ("<Pack> \"A\"\\B | C?*", "＜Pack＞ ＂A＂＼B ｜ C？＊"),
+                ("Pack\nEdition", "Pack Edition"),
+                ("旧版本：原名 🐟", "旧版本：原名 🐟"),
+                ("CON.zip", "_CON.zip"),
+                ("com¹ .zip", "_com¹ .zip"),
+                ("LPT9", "_LPT9"),
+                ("CONOUT$", "_CONOUT$"),
+                (".deleting", "_.deleting"),
+                ("..", "Minecraft"),
+                ("  \0 ", "Minecraft"),
+                (null, "Minecraft"),
+                (new string('A', 63) + "🐟?", new string('A', 63)),
+                ("CON." + new string('A', 58) + "🐟", "_CON." + new string('A', 58))
+            };
+
+            foreach (var (title, expected) in cases)
+            {
+                var suggested = InstanceDirectoryName.SuggestForModpack(title);
+                TestRunner.Assert(suggested == expected, $"Expected '{expected}' but received '{suggested}'");
+                TestRunner.Assert(InstanceDirectoryName.GetNewNameValidationError(suggested) is null,
+                    "A suggestion must pass new instance name validation");
+                TestRunner.Assert(Path.GetFileName(suggested) == suggested, "A suggestion must be a single path component");
+            }
+
+            foreach (var invalidName in new[] { "Pack: Edition", "COM¹", "LPT².zip", "AUX .zip", "CONIN$" })
+            {
+                TestRunner.Assert(InstanceDirectoryName.GetNewNameValidationError(invalidName) is not null,
+                    $"A manually entered invalid name '{invalidName}' must report a validation error");
+            }
+
+            TestRunner.Assert(InstanceDirectoryName.ForName("COM¹", Guid.NewGuid()) == "COM¹",
+                "Existing instances must keep resolving to their saved directory name");
+            return Task.CompletedTask;
+        });
+
         await runner.CheckAsync("CurseForge manual file lookup opens the exact file on the official website", async () =>
         {
             using var http = new HttpClient(new StaticJsonHandler(HttpStatusCode.OK,
@@ -211,7 +251,7 @@ internal static class WorldServerAndImportTests
         Environment.SetEnvironmentVariable("LOCALAPPDATA", impRoot);
         try
         {
-            var store = new SqliteLauncherStore();
+            var store = new SqliteLauncherStore(Path.Combine(impRoot, "Games"));
             await store.InitializeAsync();
             var conc = new DownloadConcurrencyOptions(8);
             using var dummyHttp = new HttpClient(new StaticJsonHandler(HttpStatusCode.NotFound, "{}"));

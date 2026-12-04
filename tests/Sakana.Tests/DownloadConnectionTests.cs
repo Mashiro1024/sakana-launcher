@@ -22,6 +22,44 @@ internal static class DownloadConnectionTests
         Directory.CreateDirectory(root);
         try
         {
+            await runner.CheckAsync("Install file totals accumulate across game and mod batches without recounting cached files", async () =>
+            {
+                using var transport = new HeldResponseTransport(body);
+                transport.ReleaseBodies();
+                using var client = new HttpClient(transport);
+                var trackerType = typeof(SakanaNetworkHandler).Assembly.GetType("Sakana.Minecraft.InstallationFileTracker", throwOnError: true)!;
+                var updates = new List<InstallationProgress>();
+                var tracker = (IProgress<InstallationProgress>)Activator.CreateInstance(trackerType, new ProgressSink(updates))!;
+                var manualFile = new[] { "curseforge:1:2" };
+                trackerType.GetMethod("Plan", [typeof(IEnumerable<string>)])!.Invoke(tracker, [manualFile]);
+                var installRoot = Path.Combine(root, "combined-files");
+                var options = new DownloadConcurrencyOptions { MaxConnectionsPerFile = 1 };
+                await DownloadAsync(client, options, installRoot, body.Length, sha1, CancellationToken.None,
+                    ["game.jar", "game.jar"], tracker, InstallationDownloadKind.GameFiles);
+                TestRunner.Assert(updates[^1] is { InstallFilesCompleted: 1, InstallFilesTotal: 2, InstallFileTotalPending: true, OverallPercentComplete: 0 },
+                    "The first batch should count the unique game file and pre-planned manual mod.");
+                updates.Clear();
+                trackerType.GetMethod("Plan", [typeof(IEnumerable<string>)])!.Invoke(tracker, [new[] { Path.Combine(installRoot, "mod.jar") }]);
+                trackerType.GetMethod("CompletePlanning")!.Invoke(tracker, null);
+                await DownloadAsync(client, options, installRoot, body.Length, sha1, CancellationToken.None,
+                    ["game.jar", "mod.jar"], tracker, InstallationDownloadKind.Mods);
+                TestRunner.Assert(updates.All(update => !update.InstallFileTotalPending),
+                    "A planned batch should keep the final total while downloading or verifying its files.");
+                TestRunner.Assert(updates[^1] is { InstallFilesCompleted: 2, InstallFilesTotal: 3, DownloadKind: InstallationDownloadKind.Mods },
+                    "The mod batch should add one file and leave the manual mod pending.");
+                var firstDownload = updates.FindIndex(update => update.Stage == InstallationStage.Downloading);
+                TestRunner.Assert(firstDownload > 0 && updates.Skip(firstDownload).All(update => update.Stage == InstallationStage.Downloading),
+                    "Validation of cached and newly downloaded files must not replace the active batch's download stage.");
+                TestRunner.Assert(updates[^1].BytesDownloaded == body.Length * 2L,
+                    "The batch should reconcile cached and streamed bytes exactly once.");
+
+                updates.Clear();
+                await DownloadAsync(client, options, installRoot, body.Length, sha1, CancellationToken.None,
+                    ["game.jar", "mod.jar"], tracker, InstallationDownloadKind.Mods);
+                TestRunner.Assert(updates.All(update => update.Stage == InstallationStage.Verifying),
+                    "A cached-only batch should remain in verification.");
+            });
+
             await runner.CheckAsync("Download sources follow live official and mirror requests through fallback and cancellation", async () =>
             {
                 byte[] payload = [7, 25, 88, 34];
@@ -39,12 +77,12 @@ internal static class DownloadConnectionTests
                     TestRunner.Assert(options.GetTelemetrySnapshot() is { ActiveConnections: 1, OfficialConnections: 1, MirrorConnections: 0 },
                         "The default route should report the official source while connecting.");
                     transport.FailOfficialAttempt();
-                    await transport.MirrorAttempt.WaitAsync(timeout.Token);
+                    await transport.MirrorBodyRead.WaitAsync(timeout.Token);
                     TestRunner.Assert(options.GetTelemetrySnapshot() is { ActiveConnections: 1, OfficialConnections: 0, MirrorConnections: 1 },
-                        "Fallback should replace the official count for the same connection with a mirror count.");
+                        "A mirror providing the fallback body should replace the failed official source.");
 
                     parallel = DownloadAsync(client, options, root, payload.Length, hash, stopParallel.Token, "source-parallel.jar");
-                    await transport.ParallelAttempt.WaitAsync(timeout.Token);
+                    await transport.ParallelBodyRead.WaitAsync(timeout.Token);
                     TestRunner.Assert(options.GetTelemetrySnapshot() is { ActiveConnections: 2, OfficialConnections: 1, MirrorConnections: 1 },
                         "Parallel requests should report both active sources together.");
 
@@ -157,7 +195,12 @@ internal static class DownloadConnectionTests
 
     private static Task DownloadAsync(
         HttpClient client, DownloadConcurrencyOptions options, string root, int size, string sha1,
-        CancellationToken cancellationToken, params string[] names)
+        CancellationToken cancellationToken, params string[] names) =>
+        DownloadAsync(client, options, root, size, sha1, cancellationToken, names, null, InstallationDownloadKind.GameFiles);
+
+    private static Task DownloadAsync(HttpClient client, DownloadConcurrencyOptions options, string root,
+        int size, string sha1, CancellationToken cancellationToken, string[] names,
+        IProgress<InstallationProgress>? progress, InstallationDownloadKind kind)
     {
         var downloader = Activator.CreateInstance(DownloaderType, client, options)!;
         var artifacts = Array.CreateInstance(ArtifactType, names.Length);
@@ -170,20 +213,25 @@ internal static class DownloadConnectionTests
         }
 
         return (Task)DownloaderType.GetMethod("DownloadAllAsync")!.Invoke(
-            downloader, [Guid.NewGuid(), root, artifacts, null, cancellationToken, false])!;
+            downloader, [Guid.NewGuid(), root, artifacts, progress, cancellationToken, false, kind])!;
+    }
+
+    private sealed class ProgressSink(List<InstallationProgress> updates) : IProgress<InstallationProgress>
+    {
+        public void Report(InstallationProgress value) => updates.Add(value);
     }
 
     private sealed class SourceSwitchTransport(byte[] body) : HttpMessageHandler
     {
         private readonly TaskCompletionSource _officialAttempt = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly TaskCompletionSource _failOfficial = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        private readonly TaskCompletionSource _mirrorAttempt = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        private readonly TaskCompletionSource _parallelAttempt = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _mirrorBodyRead = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _parallelBodyRead = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly TaskCompletionSource _releaseBodies = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public Task OfficialAttempt => _officialAttempt.Task;
-        public Task MirrorAttempt => _mirrorAttempt.Task;
-        public Task ParallelAttempt => _parallelAttempt.Task;
+        public Task MirrorBodyRead => _mirrorBodyRead.Task;
+        public Task ParallelBodyRead => _parallelBodyRead.Task;
         public void FailOfficialAttempt() => _failOfficial.TrySetResult();
         public void ReleaseBodies()
         {
@@ -193,6 +241,7 @@ internal static class DownloadConnectionTests
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
+            TaskCompletionSource bodyRead;
             switch (request.RequestUri)
             {
                 case { IdnHost: "libraries.minecraft.net", AbsolutePath: "/source-switch.jar" }:
@@ -200,10 +249,10 @@ internal static class DownloadConnectionTests
                     await _failOfficial.Task.WaitAsync(cancellationToken);
                     return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable) { RequestMessage = request };
                 case { IdnHost: "bmclapi2.bangbang93.com", AbsolutePath: "/maven/source-switch.jar" }:
-                    _mirrorAttempt.TrySetResult();
+                    bodyRead = _mirrorBodyRead;
                     break;
                 case { IdnHost: "libraries.minecraft.net", AbsolutePath: "/source-parallel.jar" }:
-                    _parallelAttempt.TrySetResult();
+                    bodyRead = _parallelBodyRead;
                     break;
                 default:
                     throw new InvalidOperationException($"Unexpected test request {request.RequestUri}");
@@ -212,7 +261,7 @@ internal static class DownloadConnectionTests
             return new HttpResponseMessage(HttpStatusCode.OK)
             {
                 RequestMessage = request,
-                Content = new StreamContent(new HeldBodyStream(body, 0, body.Length, _releaseBodies.Task, static () => { }))
+                Content = new StreamContent(new HeldBodyStream(body, 0, body.Length, _releaseBodies.Task, static () => { }, onRead: () => bodyRead.TrySetResult()))
             };
         }
     }
@@ -288,13 +337,14 @@ internal static class DownloadConnectionTests
         }
     }
 
-    private sealed class HeldBodyStream(byte[] body, int start, int length, Task firstRead, Action release)
+    private sealed class HeldBodyStream(byte[] body, int start, int length, Task firstRead, Action release, Action? onRead = null)
         : MemoryStream(body, start, length, writable: false)
     {
         private Action? _release = release;
 
         public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
         {
+            onRead?.Invoke();
             await firstRead.WaitAsync(cancellationToken);
             return await base.ReadAsync(buffer, cancellationToken);
         }

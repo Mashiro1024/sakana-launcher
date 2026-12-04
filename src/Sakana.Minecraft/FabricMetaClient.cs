@@ -38,7 +38,7 @@ public sealed class FabricMetaClient(HttpClient httpClient) : IFabricLoaderCatal
         var gameVersion = Uri.EscapeDataString(ValidateSegment(minecraftVersionId, "Minecraft version"));
         var safeLoaderVersion = Uri.EscapeDataString(ValidateSegment(loaderVersion, "Fabric loader version"));
         var url = $"{ApiRoot}/versions/loader/{gameVersion}/{safeLoaderVersion}/profile/json";
-        return await httpClient.GetByteArrayAsync(url, cancellationToken);
+        return await PublisherMetadata.GetBytesAsync(httpClient, url, ["meta.fabricmc.net"], cancellationToken);
     }
 
     private static string ValidateSegment(string value, string label)

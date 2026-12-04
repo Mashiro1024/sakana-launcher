@@ -141,8 +141,8 @@ public sealed partial class LibraryPage
         var nameInput = new TextBox
         {
             Header = "实例名称",
-            Text = desc.SuggestedName.Length > 64 ? desc.SuggestedName[..64] : desc.SuggestedName,
-            MaxLength = 64
+            Text = InstanceDirectoryName.SuggestForModpack(desc.SuggestedName),
+            MaxLength = InstanceDirectoryName.MaximumLength
         };
 
         var versionCombo = new ComboBox
@@ -420,28 +420,32 @@ public sealed partial class LibraryPage
             XamlRoot = XamlRoot
         };
 
-        dialog.Opened += (_, _) =>
+        void LoadInitialVersionOptions(ContentDialog sender, ContentDialogOpenedEventArgs args)
         {
+            sender.Opened -= LoadInitialVersionOptions;
             _ = LoadMcVersionsForGenericAsync();
             if (!string.IsNullOrWhiteSpace(desc.DetectedMinecraftVersion) && desc.DetectedLoaderType != MinecraftLoaderType.Vanilla)
             {
                 _ = RefreshLoaderVersionsForGenericAsync();
             }
-        };
+        }
+
+        dialog.Opened += LoadInitialVersionOptions;
 
         dialog.PrimaryButtonClick += (_, args) =>
         {
-            var chosenName = nameInput.Text.Trim();
+            if (InstanceDirectoryName.GetNewNameValidationError(nameInput.Text.Trim()) is not null)
+            {
+                // The shared form handles name errors in a separate dialog before other fields.
+                return;
+            }
+
             var chosenMc = GetSelectedMcVersion();
             var chosenLoader = GetSelectedLoaderType();
             var chosenLoaderVer = (loaderVersionCombo.SelectedItem as string ?? loaderVersionCombo.Text ?? string.Empty).Trim();
 
             string? errorMessage = null;
-            if (string.IsNullOrWhiteSpace(chosenName))
-            {
-                errorMessage = "请输入实例名称。";
-            }
-            else if (string.IsNullOrWhiteSpace(chosenMc))
+            if (string.IsNullOrWhiteSpace(chosenMc))
             {
                 errorMessage = "请选择或输入整合包对应的 Minecraft 版本。";
             }
@@ -459,10 +463,10 @@ public sealed partial class LibraryPage
             }
         };
 
-        ContentDialogResult? result;
+        bool confirmed;
         try
         {
-            result = await DialogHelper.ShowSafeAsync(dialog, XamlRoot);
+            confirmed = await DialogHelper.ShowInstanceNameFormAsync(dialog, this, nameInput);
         }
         finally
         {
@@ -472,7 +476,7 @@ public sealed partial class LibraryPage
             loadingCts.Dispose();
         }
 
-        if (result != ContentDialogResult.Primary)
+        if (!confirmed)
         {
             return;
         }

@@ -220,7 +220,7 @@ public sealed class WindowsSecureVault
             ?? throw new InvalidOperationException("Could not identify the current user for the vault lock.");
         var lockId = Convert.ToHexString(SHA256.HashData(
             Encoding.UTF8.GetBytes($"{userSid}:{_credentialManagerTarget.ToUpperInvariant()}")));
-        using var keyMutex = new Mutex(initiallyOwned: false, $@"Global\SakanaLauncher.Vault.{lockId}");
+        using var keyMutex = new Mutex(initiallyOwned: false, $@"Local\SakanaLauncher.Vault.{lockId}");
         try
         {
             if (!keyMutex.WaitOne(TimeSpan.FromSeconds(5)))

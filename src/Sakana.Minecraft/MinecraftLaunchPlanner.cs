@@ -122,16 +122,13 @@ public sealed class MinecraftLaunchPlanner : IMinecraftLaunchPlanner
         var requiredJava = MojangJavaRuntimeManager.SelectRequiredJavaVersion(metadata.JavaVersion, loaderProfile?.JavaVersion);
         var requiredJavaMajor = requiredJava?.MajorVersion ?? 8;
         string javaPath;
-        int resolvedJavaMajor = requiredJavaMajor;
+        int resolvedJavaMajor = 0;
         if (string.IsNullOrWhiteSpace(profile.JavaExecutablePath))
         {
-            var detectedJava = (await _javaRuntimeManager.GetCachedOrDetectInstalledJavaAsync(cancellationToken))
-                .FirstOrDefault(installation => installation.MajorVersion == requiredJavaMajor);
-            javaPath = detectedJava?.ExecutablePath ?? _javaRuntimeManager.GetInstalledRuntimeExecutablePath(requiredJava);
-            if (detectedJava is not null)
-            {
-                resolvedJavaMajor = detectedJava.MajorVersion;
-            }
+            var detectedJava = await _javaRuntimeManager.FindCompatibleInstalledJavaAsync(requiredJava, cancellationToken)
+                ?? throw new FileNotFoundException(MojangJavaRuntimeManager.IncompleteRuntimeMessage);
+            javaPath = detectedJava.ExecutablePath;
+            resolvedJavaMajor = detectedJava.MajorVersion;
         }
         else
         {
@@ -140,14 +137,12 @@ public sealed class MinecraftLaunchPlanner : IMinecraftLaunchPlanner
             if (profile.UseGlobalLaunchSettings &&
                 (matched is null || !MojangJavaRuntimeManager.IsCompatiblePreferredJava(matched.MajorVersion, requiredJavaMajor, useGlobalSettings: true)))
             {
-                var fallbackDetected = (await _javaRuntimeManager.GetCachedOrDetectInstalledJavaAsync(cancellationToken))
-                    .FirstOrDefault(installation => installation.MajorVersion == requiredJavaMajor);
-                var managedFallback = _javaRuntimeManager.GetInstalledRuntimeExecutablePath(requiredJava);
-                var candidatePath = fallbackDetected?.ExecutablePath ?? (File.Exists(managedFallback) ? managedFallback : null);
-                if (candidatePath is not null)
+                var fallback = await _javaRuntimeManager.FindCompatibleInstalledJavaAsync(requiredJava, cancellationToken);
+                if (fallback is not null)
                 {
-                    javaPath = candidatePath;
-                    resolvedJavaMajor = requiredJavaMajor;
+                    javaPath = fallback.ExecutablePath;
+                    matched = fallback;
+                    resolvedJavaMajor = fallback.MajorVersion;
                 }
                 else if (matched is not null)
                 {
@@ -157,6 +152,24 @@ public sealed class MinecraftLaunchPlanner : IMinecraftLaunchPlanner
             else if (matched is not null)
             {
                 resolvedJavaMajor = matched.MajorVersion;
+            }
+
+            if (matched is null)
+            {
+                if (_javaRuntimeManager.IsManagedRuntime(javaPath))
+                {
+                    throw new FileNotFoundException(MojangJavaRuntimeManager.IncompleteRuntimeMessage, javaPath);
+                }
+
+                if (!File.Exists(javaPath))
+                {
+                    throw new FileNotFoundException(
+                        "The custom Java executable was not found. Update the Java path in this instance's launch settings.",
+                        javaPath);
+                }
+
+                throw new InvalidOperationException(
+                    $"The selected Java executable could not be verified as a compatible 64-bit Java {requiredJavaMajor}+ runtime. Choose a valid 64-bit Java executable or switch to automatic selection.");
             }
         }
 
@@ -169,7 +182,7 @@ public sealed class MinecraftLaunchPlanner : IMinecraftLaunchPlanner
         {
             throw new FileNotFoundException(
                 string.IsNullOrWhiteSpace(profile.JavaExecutablePath)
-                    ? "The matching Java runtime is missing. Retry the instance installation before launching."
+                    ? MojangJavaRuntimeManager.IncompleteRuntimeMessage
                     : "The custom Java executable was not found. Update the Java path in this instance's launch settings.",
                 javaPath);
         }

@@ -10,8 +10,8 @@ public static partial class SensitiveDataRedactor
 {
     private const string Redacted = "[redacted]";
 
-    // Bearer <token>
-    [GeneratedRegex(@"(?i)\bBearer\s+[A-Za-z0-9\-._~+/]+=*", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 150)]
+    // Bearer / Basic <token>
+    [GeneratedRegex(@"(?i)\b(Bearer|Basic)\s+[A-Za-z0-9\-._~+/]+=*", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 150)]
     private static partial Regex BearerTokenRegex();
 
     // XBL3.0 x=<uhs>;<token>
@@ -38,8 +38,8 @@ public static partial class SensitiveDataRedactor
     [GeneratedRegex(@"(?i)(""(-D(?:https?\.proxyPassword|socksProxyPassword|java\.net\.socks\.password))=)(?:\\.|[^""\\])*("")", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 150)]
     private static partial Regex QuotedProxyPasswordRegex();
 
-    // Proxy or HTTP(S)/SOCKS URI embedded credentials: scheme://user:pass@host
-    [GeneratedRegex(@"(?i)\b((?:https?|socks4a?|socks5)://)([^/\s:@]+):([^/\s@]+)@", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 150)]
+    // Proxy or HTTP(S)/SOCKS URI embedded credentials: scheme://[user]:pass@host
+    [GeneratedRegex(@"(?i)\b((?:https?|socks4a?|socks5)://)([^/\s:@]*):([^/\s@]+)@", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 150)]
     private static partial Regex ProxyUriCredentialsRegex();
 
     // Minecraft CLI token flags
@@ -71,7 +71,7 @@ public static partial class SensitiveDataRedactor
         result = ReplaceSecret(ProxyPasswordRegex(), result, $"$1{Redacted}");
         result = ReplaceSecret(QuerySecretRegex(), result, $"$1{Redacted}");
         result = ReplaceSecret(ProxyUriCredentialsRegex(), result, $"$1{Redacted}@");
-        result = ReplaceSecret(BearerTokenRegex(), result, $"Bearer {Redacted}");
+        result = ReplaceSecret(BearerTokenRegex(), result, $"$1 {Redacted}");
         result = ReplaceSecret(XblHeaderRegex(), result, $"XBL3.0 x={Redacted};{Redacted}");
         result = ReplaceSecret(RpsTicketRegex(), result, $"$1{Redacted}");
         result = ReplaceSecret(JwtRegex(), result, "[redacted-jwt]");

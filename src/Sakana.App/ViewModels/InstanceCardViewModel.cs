@@ -13,6 +13,7 @@ public sealed class InstanceCardViewModel : ViewModelBase
     private GlobalLaunchSettings _globalLaunchSettings;
     private readonly string _dataDirectory;
     private double _progressValue;
+    private bool _isProgressIndeterminate = true;
     private string _progressStatus = string.Empty;
     private bool _isRunning;
     private bool _isLaunching;
@@ -188,6 +189,17 @@ public sealed class InstanceCardViewModel : ViewModelBase
         {
             if (Math.Abs(_progressValue - value) < 0.01) return;
             _progressValue = value;
+            OnPropertyChanged();
+        }
+    }
+
+    public bool IsProgressIndeterminate
+    {
+        get => _isProgressIndeterminate;
+        private set
+        {
+            if (_isProgressIndeterminate == value) return;
+            _isProgressIndeterminate = value;
             OnPropertyChanged();
         }
     }
@@ -444,11 +456,10 @@ public sealed class InstanceCardViewModel : ViewModelBase
             _profile = _profile with { State = InstanceProfileState.Installing, LastError = null };
         }
 
-        ProgressValue = progress.PercentComplete;
-        var stageLabel = StageLabel(progress);
-        ProgressStatus = progress.TotalBytes > 0
-            ? $"{stageLabel} · {progress.PercentComplete:0}% · {progress.FilesCompleted}/{progress.FilesTotal} 个文件"
-            : $"{stageLabel} · {progress.FilesCompleted}/{progress.FilesTotal} 个文件";
+        ProgressValue = progress.OverallPercentComplete;
+        IsProgressIndeterminate = progress.Stage != InstallationStage.Completed &&
+            (progress.InstallFileTotalPending || progress.InstallFilesTotal <= 0);
+        ProgressStatus = Services.AppLanguageService.T(progress.StageLabel);
         if (stateChanged)
         {
             NotifyStateProperties();
@@ -557,15 +568,4 @@ public sealed class InstanceCardViewModel : ViewModelBase
         OnPropertyChanged(nameof(ManageModsActionEnabled));
         OnPropertyChanged(nameof(RepairActionVisibility));
     }
-
-    private static string StageLabel(InstallationProgress progress) => progress.Stage switch
-    {
-        InstallationStage.Resolving when progress.CurrentFile?.StartsWith("安装 ", StringComparison.Ordinal) == true => "正在运行安装器",
-        InstallationStage.Resolving => "正在解析版本",
-        InstallationStage.Verifying => "正在校验文件",
-        InstallationStage.Extracting when progress.FilesTotal > 0 && !string.IsNullOrWhiteSpace(progress.CurrentFile) => "正在解压文件",
-        InstallationStage.Extracting => "正在准备原生库",
-        InstallationStage.Completed => "安装完成",
-        _ => "正在下载"
-    };
 }

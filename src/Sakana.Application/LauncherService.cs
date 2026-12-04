@@ -31,6 +31,7 @@ public sealed partial class LauncherService(
     private const int MaximumMemoryLimitMb = InstanceLaunchSettingsValidator.MaximumMemoryLimitMb;
     private readonly object _storageActivityLock = new();
     private bool _changingDataDirectory;
+    private int _activeStorageOperations;
     private readonly ConcurrentDictionary<Guid, CancellationTokenSource> _activeInstalls = new();
     private readonly DownloadTaskRegistry _downloadTaskRegistry = new();
     private readonly ConcurrentDictionary<Guid, string> _instanceDirectoryNames = new();
@@ -308,7 +309,7 @@ public sealed partial class LauncherService(
                 0,
                 "安装失败",
                 null,
-                exception.Message,
+                SensitiveDataRedactor.Redact(exception.Message),
                 startedAt,
                 DateTimeOffset.UtcNow));
             throw;
@@ -331,7 +332,7 @@ public sealed partial class LauncherService(
     {
         var copyOptions = options ?? InstanceCopyOptions.All;
         ArgumentNullException.ThrowIfNull(name);
-        var normalizedName = InstanceDirectoryName.Validate(NormalizeRequired(name, "Profile name", 64));
+        var normalizedName = InstanceDirectoryName.ValidateNewName(NormalizeRequired(name, "Profile name", 64));
         var sourceProfile = await store.GetProfileAsync(profileId, cancellationToken)
             ?? throw new KeyNotFoundException("The selected instance profile no longer exists.");
         if (sourceProfile.State == InstanceProfileState.Installing)
@@ -343,16 +344,19 @@ public sealed partial class LauncherService(
         EnsureInstanceDirectoryAvailable(normalizedName);
 
         var instanceRoot = Path.GetFullPath(Path.Combine(DataDirectory, "instances"));
+        Directory.CreateDirectory(instanceRoot);
         EnsureNotReparsePoint(instanceRoot);
         var sourceDirectoryName = _instanceDirectoryNames.GetValueOrDefault(profileId, InstanceDirectoryName.ForProfile(sourceProfile));
         var sourceDirectory = Path.GetFullPath(Path.Combine(instanceRoot, sourceDirectoryName));
         var destinationDirectory = Path.GetFullPath(Path.Combine(instanceRoot, normalizedName));
         EnsureSafeInstanceDirectory(instanceRoot, sourceDirectory);
         EnsureSafeInstanceDirectory(instanceRoot, destinationDirectory);
+        var stagingDirectory = Path.GetFullPath(Path.Combine(instanceRoot, $".staging-{Guid.NewGuid():N}"));
         ReserveContentChanges(profileId);
 
         string? copiedPackPath = null;
         var importedPackRelativePath = sourceProfile.CurseForgePackPath ?? sourceProfile.ModrinthPackPath;
+        var published = false;
         var profileSaved = false;
         try
         {
@@ -363,7 +367,7 @@ public sealed partial class LauncherService(
             {
                 progress?.Report(new InstanceCopyProgress("正在扫描实例文件…", 0, 0, 0, 0));
                 (directories, files) = await Task.Run(
-                    () => CollectInstanceFilesForCopy(sourceDirectory, destinationDirectory, copyOptions, cancellationToken),
+                    () => CollectInstanceFilesForCopy(sourceDirectory, stagingDirectory, copyOptions, cancellationToken),
                     cancellationToken);
             }
 
@@ -404,6 +408,7 @@ public sealed partial class LauncherService(
 
             if (sourceDirectoryExists)
             {
+                Directory.CreateDirectory(stagingDirectory);
                 foreach (var directory in directories)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
@@ -431,7 +436,7 @@ public sealed partial class LauncherService(
             }
             else
             {
-                Directory.CreateDirectory(destinationDirectory);
+                Directory.CreateDirectory(stagingDirectory);
             }
 
             if (importedPackSourcePath is not null)
@@ -465,6 +470,11 @@ public sealed partial class LauncherService(
                 ModrinthPackPath = sourceProfile.CurseForgePackPath is null ? importedPackRelativePath : null,
                 CurseForgePackPath = sourceProfile.CurseForgePackPath is null ? null : importedPackRelativePath
             };
+
+            EnsureInstanceDirectoryAvailable(normalizedName);
+            Directory.Move(stagingDirectory, destinationDirectory);
+            published = true;
+
             if (!await store.TryCreateProfileAsync(duplicateProfile, cancellationToken))
             {
                 throw new ProfileNameInUseException(normalizedName);
@@ -477,7 +487,7 @@ public sealed partial class LauncherService(
         }
         catch
         {
-            if (!profileSaved && Directory.Exists(destinationDirectory))
+            if (published && !profileSaved && Directory.Exists(destinationDirectory))
             {
                 await Task.Run(() => DeleteDirectoryTreeWithoutFollowingLinks(destinationDirectory), CancellationToken.None);
             }
@@ -491,6 +501,11 @@ public sealed partial class LauncherService(
         }
         finally
         {
+            if (Directory.Exists(stagingDirectory))
+            {
+                await Task.Run(() => DeleteDirectoryTreeWithoutFollowingLinks(stagingDirectory), CancellationToken.None);
+            }
+
             _contentReservations.TryRemove(profileId, out _);
         }
     }
@@ -498,7 +513,7 @@ public sealed partial class LauncherService(
     public async Task<InstanceProfile> RenameProfileAsync(Guid profileId, string name, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(name);
-        var normalizedName = InstanceDirectoryName.Validate(name.Trim());
+        var normalizedName = InstanceDirectoryName.ValidateNewName(name.Trim());
         if (normalizedName.Length is < 1 or > 64)
         {
             throw new ArgumentException("实例名称必须为 1–64 个字符，且不能包含控制字符。", nameof(name));
@@ -519,7 +534,7 @@ public sealed partial class LauncherService(
             if (profile.State == InstanceProfileState.Installing || _activeInstalls.ContainsKey(profileId) ||
                 _launchReservations.ContainsKey(profileId) ||
                 _deletingProfiles.ContainsKey(profileId) ||
-                (_activeLaunches.TryGetValue(profileId, out var activeProcess) && !activeProcess.HasExited))
+                _activeLaunches.ContainsKey(profileId))
             {
                 throw new InvalidOperationException("请等待实例安装或游戏进程结束后再重命名。");
             }
@@ -761,7 +776,7 @@ public sealed partial class LauncherService(
 
             if (profile.State == InstanceProfileState.Installing || _activeInstalls.ContainsKey(profileId) ||
                 _launchReservations.ContainsKey(profileId) || _contentReservations.ContainsKey(profileId) ||
-                (_activeLaunches.TryGetValue(profileId, out var activeProcess) && !activeProcess.HasExited))
+                _activeLaunches.ContainsKey(profileId))
             {
                 throw new InvalidOperationException("Cancel the installation or stop Minecraft, then wait for the instance operation to finish before deleting it.");
             }
@@ -1444,7 +1459,7 @@ public sealed partial class LauncherService(
         string? loaderVersion,
         CancellationToken cancellationToken = default)
     {
-        var normalizedName = InstanceDirectoryName.Validate(name.Trim());
+        var normalizedName = InstanceDirectoryName.ValidateNewName(name.Trim());
         await EnsureUniqueProfileNameAsync(normalizedName, exceptProfileId: null, cancellationToken: cancellationToken);
         EnsureInstanceDirectoryAvailable(normalizedName);
         var profile = await CreateProfileRecordAsync(
@@ -1495,7 +1510,7 @@ public sealed partial class LauncherService(
             throw new InvalidDataException("The selected modpack archive exceeds Sakana's 4 GB import limit.");
         }
 
-        var normalizedName = InstanceDirectoryName.Validate(instanceName.Trim());
+        var normalizedName = InstanceDirectoryName.ValidateNewName(instanceName.Trim());
         await EnsureUniqueProfileNameAsync(normalizedName, exceptProfileId: null, cancellationToken: cancellationToken);
         EnsureInstanceDirectoryAvailable(normalizedName);
 
@@ -1581,7 +1596,7 @@ public sealed partial class LauncherService(
             throw new IOException("Sakana refused to import a redirected CurseForge ZIP file.");
         }
 
-        var normalizedName = InstanceDirectoryName.Validate(instanceName.Trim());
+        var normalizedName = InstanceDirectoryName.ValidateNewName(instanceName.Trim());
         await EnsureUniqueProfileNameAsync(normalizedName, exceptProfileId: null, cancellationToken: cancellationToken);
         EnsureInstanceDirectoryAvailable(normalizedName);
 
@@ -1707,7 +1722,7 @@ public sealed partial class LauncherService(
             UpsertDownloadTask(new LauncherDownloadTask(
                 taskId, null, LauncherDownloadTaskKind.ModrinthModpack,
                 "Modrinth 整合包下载", $"版本 {versionId}",
-                LauncherDownloadTaskState.Failed, 0, "下载失败", null, exception.Message, startedAt, DateTimeOffset.UtcNow));
+                LauncherDownloadTaskState.Failed, 0, "下载失败", null, SensitiveDataRedactor.Redact(exception.Message), startedAt, DateTimeOffset.UtcNow));
             throw;
         }
         finally
@@ -1735,7 +1750,7 @@ public sealed partial class LauncherService(
         }
 
         if (_activeInstalls.ContainsKey(profileId) || _launchReservations.ContainsKey(profileId) ||
-            (_activeLaunches.TryGetValue(profileId, out var gameProcess) && !gameProcess.HasExited))
+            _activeLaunches.ContainsKey(profileId))
         {
             _contentReservations.TryRemove(profileId, out _);
             throw new InvalidOperationException("Stop Minecraft and wait for instance operations to finish before changing instance content.");
@@ -1755,7 +1770,7 @@ public sealed partial class LauncherService(
         string? modrinthVersionId = null,
         string? modrinthVersionNumber = null)
     {
-        var normalizedName = InstanceDirectoryName.Validate(NormalizeRequired(name, "Profile name", 64));
+        var normalizedName = InstanceDirectoryName.ValidateNewName(NormalizeRequired(name, "Profile name", 64));
         var normalizedVersion = NormalizeRequired(versionId, "Minecraft version", 80);
 
         if (normalizedVersion.Any(character =>
@@ -2009,7 +2024,7 @@ public sealed partial class LauncherService(
         }
 
         if (_activeInstalls.ContainsKey(profileId) || _launchReservations.ContainsKey(profileId) ||
-            (_activeLaunches.TryGetValue(profileId, out var runningProcess) && !runningProcess.HasExited))
+            _activeLaunches.ContainsKey(profileId))
         {
             throw new InvalidOperationException("Stop the current installation or Minecraft process before changing launch settings.");
         }
@@ -2050,7 +2065,7 @@ public sealed partial class LauncherService(
         var javaPath = NormalizeJavaPath(settings.JavaExecutablePath);
 
         if (_activeInstalls.ContainsKey(profileId) || _launchReservations.ContainsKey(profileId) ||
-            (_activeLaunches.TryGetValue(profileId, out var runningProcess) && !runningProcess.HasExited))
+            _activeLaunches.ContainsKey(profileId))
         {
             throw new InvalidOperationException("Stop the current installation or Minecraft process before changing launch settings.");
         }

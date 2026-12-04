@@ -94,7 +94,7 @@ internal static class SecurityHardeningTests
                     directProxy.Credentials is null, "ProxyMode.None must bypass proxy and suppress credentials");
 
                 // Full LauncherService + SQLite + encrypted proxy credential store integration
-                var store = new SqliteLauncherStore();
+                var store = new SqliteLauncherStore(Path.Combine(tempRoot, "Games"));
                 await store.InitializeAsync();
                 var proxyCredStore = new WindowsDpapiProxyCredentialStore(store.DataDirectory, testCredTarget);
                 var netOpts = new NetworkRuntimeOptions();
@@ -489,13 +489,13 @@ internal static class SecurityHardeningTests
                 var targetPath = Path.Combine(dataRoot, "test.jar");
                 await File.WriteAllTextAsync(targetPath, "tampered cache");
 
-                await (Task)downloadAll.Invoke(downloader, [Guid.NewGuid(), dataRoot, artifacts, null, CancellationToken.None, false])!;
+                await (Task)downloadAll.Invoke(downloader, [Guid.NewGuid(), dataRoot, artifacts, null, CancellationToken.None, false, InstallationDownloadKind.GameFiles])!;
                 TestRunner.Assert(await File.ReadAllTextAsync(targetPath) == "trusted" && verificationCount == 3 &&
                     transport.RequestedUrls.Select(uri => uri.Host).SequenceEqual(
                         [MirrorHost, "mirrors.cernet.edu.cn", MirrorHost, "mirrors.cernet.edu.cn"]) && options.IsMirrorCircuitOpen,
                     "The downloader must retry a corrupt mirror artifact within mirror-only routing and leave an unrelated open circuit intact.");
 
-                await (Task)downloadAll.Invoke(downloader, [Guid.NewGuid(), dataRoot, artifacts, null, CancellationToken.None, false])!;
+                await (Task)downloadAll.Invoke(downloader, [Guid.NewGuid(), dataRoot, artifacts, null, CancellationToken.None, false, InstallationDownloadKind.GameFiles])!;
                 TestRunner.Assert(verificationCount == 4 && transport.RequestedUrls.Count == 4,
                     "A cached mirror artifact must pass verification before it can be reused.");
             });
@@ -510,12 +510,12 @@ internal static class SecurityHardeningTests
                 const string wrongJson = """{"files":{"unexpected":{}}}""";
                 var versionSha1 = Convert.ToHexString(SHA1.HashData(Encoding.UTF8.GetBytes(versionJson)));
                 var javaSha1 = Convert.ToHexString(SHA1.HashData(Encoding.UTF8.GetBytes(javaJson)));
-                var mirrorManifestUrl = SakanaNetworkHandler.TryRewriteToBmclApi(new Uri(MojangMetadataClient.VersionManifestUrl))!.AbsoluteUri;
+                const string manifestUrl = MojangMetadataClient.VersionManifestUrl;
                 var mirrorVersionUrl = SakanaNetworkHandler.TryRewriteToBmclApi(new Uri(versionUrl))!.AbsoluteUri;
                 var mirrorJavaUrl = SakanaNetworkHandler.TryRewriteToBmclApi(new Uri(javaUrl))!.AbsoluteUri;
                 var routes = new Dictionary<string, string>
                 {
-                    [mirrorManifestUrl] = $$"""{"versions":[{"id":"{{version}}","type":"release","url":"{{versionUrl}}","sha1":"{{versionSha1}}"}]}""",
+                    [manifestUrl] = $$"""{"versions":[{"id":"{{version}}","type":"release","url":"{{versionUrl}}","sha1":"{{versionSha1}}"}]}""",
                     [mirrorVersionUrl] = wrongJson,
                     [versionUrl] = versionJson,
                     [mirrorJavaUrl] = wrongJson,
@@ -535,7 +535,7 @@ internal static class SecurityHardeningTests
                 TestRunner.Assert(Encoding.UTF8.GetString(verifiedJava) == javaJson &&
                     await File.ReadAllTextAsync(Path.Combine(dataRoot, "cache", "minecraft", "versions", version + ".json")) == versionJson,
                     "Both metadata clients must use the verified official bytes after the mirror mismatch.");
-                TestRunner.Assert(transport.RequestedUrls.SequenceEqual([mirrorManifestUrl, mirrorVersionUrl, versionUrl, mirrorJavaUrl, javaUrl]) &&
+                TestRunner.Assert(transport.RequestedUrls.SequenceEqual([manifestUrl, mirrorVersionUrl, versionUrl, mirrorJavaUrl, javaUrl]) &&
                     options.ConsecutiveMirrorFailures == 2,
                     "Each invalid mirrored body should count once and retry its original URL once.");
 

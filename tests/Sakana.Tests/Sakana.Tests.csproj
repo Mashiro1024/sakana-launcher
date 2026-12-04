@@ -12,6 +12,7 @@
     <ProjectReference Include="..\..\src\Sakana.Application\Sakana.Application.csproj" />
     <ProjectReference Include="..\..\src\Sakana.Infrastructure\Sakana.Infrastructure.csproj" />
     <ProjectReference Include="..\..\src\Sakana.Minecraft\Sakana.Minecraft.csproj" />
+    <Compile Include="..\..\scripts\SakanaInstallLifecycle.cs" Link="SakanaInstallLifecycle.cs" />
     <Compile Include="..\..\src\Sakana.App\Services\MinecraftLogFormatter.cs" Link="MinecraftLogFormatter.cs" />
     <Compile Include="..\..\src\Sakana.App\Services\UiPreferencesStore.cs" Link="UiPreferencesStore.cs" />
     <Compile Include="..\..\src\Sakana.App\Services\AppLocalizationCatalog.cs" Link="AppLocalizationCatalog.cs" />

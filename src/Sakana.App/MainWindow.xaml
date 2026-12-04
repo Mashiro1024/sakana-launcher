@@ -18,11 +18,13 @@
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
+
         <TitleBar
             x:Name="AppTitleBar"
             Title="Sakana Launcher"
             Subtitle="Java Edition"
-            IsBackButtonVisible="False"
+            IsBackButtonVisible="True"
+            IsBackButtonEnabled="{x:Bind NavFrame.CanGoBack, Mode=OneWay}"
             IsPaneToggleButtonVisible="True"
             BackRequested="TitleBar_BackRequested"
             PaneToggleRequested="TitleBar_PaneToggleRequested">

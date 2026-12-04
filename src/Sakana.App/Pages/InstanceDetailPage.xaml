@@ -141,7 +141,15 @@
                             <TextBlock x:Name="InstallStageText" Text="正在安装…" FontSize="13" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
                             <Button Grid.Column="1" Content="取消" Click="CancelInstall_Click" Padding="10,4" />
                         </Grid>
-                        <ProgressBar x:Name="InstallProgressBar" Minimum="0" Maximum="100" Value="0" />
+                        <ProgressBar x:Name="InstallProgressBar" Style="{StaticResource SakanaInstallProgressBarStyle}" Minimum="0" Maximum="100" Value="0" />
+                        <Grid ColumnSpacing="12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="InstallCurrentFileText" FontSize="11" Foreground="{ThemeResource SakanaMutedBrush}" TextTrimming="CharacterEllipsis" />
+                            <TextBlock x:Name="InstallFilesText" Grid.Column="1" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
+                        </Grid>
                     </StackPanel>
                 </Border>
 

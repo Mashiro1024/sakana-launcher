@@ -89,7 +89,7 @@ public sealed class SakanaDynamicWebProxy(NetworkRuntimeOptions options) : IWebP
 public sealed partial class SakanaNetworkHandler(NetworkRuntimeOptions options, HttpMessageHandler innerHandler)
     : DelegatingHandler(innerHandler)
 {
-    private const string BmclApiHost = "bmclapi2.bangbang93.com";
+    internal const string BmclApiHost = "bmclapi2.bangbang93.com";
     private const string BmclMavenPath = "/maven/";
     private const string CernetMirrorHost = "mirrors.cernet.edu.cn";
     private static readonly string[] OfficialDownloadDomains =
@@ -100,7 +100,7 @@ public sealed partial class SakanaNetworkHandler(NetworkRuntimeOptions options, 
     private static readonly Uri McimProbeUri = new($"https://{McimHost}/modrinth/v2/project/sodium");
 
     public static string UserAgentVersion =>
-        typeof(SakanaNetworkHandler).Assembly.GetName().Version?.ToString(3) ?? "26.1.3";
+        typeof(SakanaNetworkHandler).Assembly.GetName().Version?.ToString(3) ?? "26.1.4";
 
     public static void ApplyStandardUserAgent(HttpClient client) => ApplyStandardUserAgent(client.DefaultRequestHeaders);
 
@@ -208,6 +208,7 @@ public sealed partial class SakanaNetworkHandler(NetworkRuntimeOptions options, 
     public static readonly HttpRequestOptionsKey<bool> ServedFromMirrorOptionKey = new("Sakana.ServedFromMirror");
     public static readonly HttpRequestOptionsKey<Action> ReportMirrorFailureCallbackKey = new("Sakana.ReportMirrorFailureCallback");
     internal static readonly HttpRequestOptionsKey<IReadOnlyList<string>> AllowedRedirectHostsOptionKey = new("Sakana.AllowedRedirectHosts");
+    internal static readonly HttpRequestOptionsKey<IReadOnlyList<string>> ExactRedirectHostsOptionKey = new("Sakana.ExactRedirectHosts");
     internal static readonly HttpRequestOptionsKey<bool> MirrorOnlyOptionKey = new("Sakana.MirrorOnly");
     internal static readonly HttpRequestOptionsKey<bool> TrackMirrorTransferOptionKey = new("Sakana.TrackMirrorTransfer");
     internal static readonly HttpRequestOptionsKey<Action<bool?>> FinishMirrorTransferOptionKey = new("Sakana.FinishMirrorTransfer");
@@ -329,6 +330,11 @@ public sealed partial class SakanaNetworkHandler(NetworkRuntimeOptions options, 
         CancellationToken cancellationToken,
         bool requireMirror = false)
     {
+        if (!requireMirror && originalRequest.Headers.Range is not null && options.IsMirrorCircuitOpen)
+        {
+            return null;
+        }
+
         var admitted = options.TryBeginMirrorRequest(out var isProbe);
         if (!admitted && !requireMirror)
         {
@@ -528,7 +534,8 @@ public sealed partial class SakanaNetworkHandler(NetworkRuntimeOptions options, 
                 if (connection is not null && request.RequestUri is { } uri)
                 {
                     var host = uri.IdnHost;
-                    if (host is BmclApiHost or McimHost or CernetMirrorHost || host.EndsWith("." + CernetMirrorHost, StringComparison.OrdinalIgnoreCase))
+                    if (host is BmclApiHost or McimHost or CernetMirrorHost or "neoforged.forgecdn.net" ||
+                        host.EndsWith("." + CernetMirrorHost, StringComparison.OrdinalIgnoreCase))
                     {
                         source = DownloadConnectionSource.Mirror;
                     }
@@ -546,17 +553,21 @@ public sealed partial class SakanaNetworkHandler(NetworkRuntimeOptions options, 
                     (int)response.StatusCode is not (301 or 302 or 303 or 307 or 308) ||
                     response.Headers.Location is not Uri location)
                 {
+                    if (!response.IsSuccessStatusCode) connection?.SetSource(null);
                     response.RequestMessage ??= request;
                     return response;
                 }
 
                 var current = request.RequestUri!;
                 response.Dispose();
+                connection?.SetSource(null);
                 if (redirects >= 5 || !Uri.TryCreate(current, location, out var target) ||
                     target.Scheme != Uri.UriSchemeHttps || !target.IsDefaultPort || target.IsLoopback ||
                     !string.IsNullOrEmpty(target.UserInfo) ||
                     (original.Options.TryGetValue(MirrorOnlyOptionKey, out var mirrorOnly) && mirrorOnly &&
                      (target.HostNameType is UriHostNameType.IPv4 or UriHostNameType.IPv6 || IsOfficialDownloadHost(target.IdnHost))) ||
+                    (original.Options.TryGetValue(ExactRedirectHostsOptionKey, out var exactHosts) &&
+                     !exactHosts.Contains(target.IdnHost, StringComparer.OrdinalIgnoreCase)) ||
                     (original.Options.TryGetValue(AllowedRedirectHostsOptionKey, out var allowlist) &&
                      !allowlist.Any(host => target.IdnHost.Equals(host, StringComparison.OrdinalIgnoreCase) ||
                          target.IdnHost.EndsWith("." + host, StringComparison.OrdinalIgnoreCase))))
@@ -574,6 +585,11 @@ public sealed partial class SakanaNetworkHandler(NetworkRuntimeOptions options, 
                 request.Options.Set(ValidatedRedirectOptionKey, new ValidatedRedirect(target.IdnHost, target.Port, addresses));
             }
         }
+        catch
+        {
+            connection?.SetSource(null);
+            throw;
+        }
         finally
         {
             if (!ReferenceEquals(request, original))
@@ -582,6 +598,9 @@ public sealed partial class SakanaNetworkHandler(NetworkRuntimeOptions options, 
             }
         }
     }
+
+    internal static Task<IPAddress[]> ResolvePublicHostAsync(Uri target, CancellationToken cancellationToken) =>
+        ResolvePublicRedirectAsync(target, cancellationToken);
 
     private static async Task<IPAddress[]> ResolvePublicRedirectAsync(Uri target, CancellationToken cancellationToken)
     {

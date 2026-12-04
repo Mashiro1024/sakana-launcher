@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Sakana.Domain;
 
 namespace Sakana.App.Services;
 
@@ -32,9 +33,7 @@ public static class DialogHelper
 
         try
         {
-            AppLanguageService.ApplyToDialog(dialog);
-            AppFontService.ApplyToDialog(dialog);
-            dialog.XamlRoot = xamlRoot;
+            PrepareDialog(dialog, xamlRoot);
             return await dialog.ShowAsync();
         }
         catch (COMException)
@@ -55,6 +54,58 @@ public static class DialogHelper
         }
     }
 
+    public static async Task<bool> ShowInstanceNameFormAsync(
+        ContentDialog form,
+        FrameworkElement owner,
+        TextBox nameInput,
+        bool validateUntrimmedName = false)
+    {
+        var returningFromError = false;
+        void RestoreNameFocus(ContentDialog sender, ContentDialogOpenedEventArgs args)
+        {
+            if (returningFromError)
+            {
+                nameInput.Focus(FocusState.Programmatic);
+            }
+        }
+
+        form.Opened += RestoreNameFocus;
+        try
+        {
+            while (await ShowSafeAsync(form, owner.XamlRoot, waitIfBusy: returningFromError) == ContentDialogResult.Primary)
+            {
+                var name = nameInput.Text;
+                var error = validateUntrimmedName ? InstanceDirectoryName.GetNewNameValidationError(name) : null;
+                error ??= InstanceDirectoryName.GetNewNameValidationError(name.Trim());
+                if (error is null)
+                {
+                    return true;
+                }
+
+                // Only one ContentDialog can be open at a time. Reopen this same form after acknowledgement.
+                var errorDialog = new ContentDialog
+                {
+                    Title = "实例名称无效",
+                    Content = new TextBlock { Text = error, TextWrapping = TextWrapping.Wrap },
+                    CloseButtonText = "确定",
+                    DefaultButton = ContentDialogButton.Close
+                };
+                if (await ShowSafeAsync(errorDialog, owner.XamlRoot, waitIfBusy: true) is null)
+                {
+                    return false;
+                }
+
+                returningFromError = true;
+            }
+
+            return false;
+        }
+        finally
+        {
+            form.Opened -= RestoreNameFocus;
+        }
+    }
+
     public static async Task RunWithProgressDialogAsync(
         ContentDialog progressDialog,
         XamlRoot? xamlRoot,
@@ -70,9 +121,7 @@ public static class DialogHelper
         Task<ContentDialogResult>? dialogTask = null;
         try
         {
-            AppLanguageService.ApplyToDialog(progressDialog);
-            AppFontService.ApplyToDialog(progressDialog);
-            progressDialog.XamlRoot = xamlRoot;
+            PrepareDialog(progressDialog, xamlRoot);
             dialogTask = progressDialog.ShowAsync().AsTask();
             await work();
         }
@@ -86,6 +135,20 @@ public static class DialogHelper
 
             Gate.Release();
         }
+    }
+
+    private static void PrepareDialog(ContentDialog dialog, XamlRoot xamlRoot)
+    {
+        if (xamlRoot.Content is FrameworkElement windowRoot)
+        {
+            // Popup dialogs do not inherit the window's theme override. Copying Default
+            // leaves the dialog following Windows when the window does the same.
+            dialog.RequestedTheme = windowRoot.RequestedTheme;
+        }
+
+        AppLanguageService.ApplyToDialog(dialog);
+        AppFontService.ApplyToDialog(dialog);
+        dialog.XamlRoot = xamlRoot;
     }
 
     private static async Task<bool> WaitGateAsync()

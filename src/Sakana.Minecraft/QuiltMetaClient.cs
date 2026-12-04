@@ -40,9 +40,9 @@ public sealed class QuiltMetaClient(HttpClient httpClient) : IQuiltLoaderCatalog
     {
         var gameVersion = Uri.EscapeDataString(ValidateSegment(minecraftVersionId, "Minecraft version"));
         var safeLoaderVersion = Uri.EscapeDataString(ValidateSegment(loaderVersion, "Quilt loader version"));
-        return await httpClient.GetByteArrayAsync(
+        return await PublisherMetadata.GetBytesAsync(httpClient,
             $"{ApiRoot}/versions/loader/{gameVersion}/{safeLoaderVersion}/profile/json",
-            cancellationToken);
+            ["meta.quiltmc.org"], cancellationToken);
     }
 
     private static string ValidateSegment(string value, string label)

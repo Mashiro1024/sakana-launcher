@@ -658,12 +658,8 @@ internal static class ExternalArchiveAnalyzer
             cancellationToken.ThrowIfCancellationRequested();
             var name = Path.GetFileName(file);
             if (name.Equals("session.lock", StringComparison.OrdinalIgnoreCase)) continue;
-            try
-            {
-                if ((File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0) continue;
-                File.Copy(file, Path.Combine(destDir, name), overwrite: true);
-            }
-            catch (IOException) { }
+            if ((File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0) continue;
+            File.Copy(file, Path.Combine(destDir, name), overwrite: true);
         }
 
         foreach (var subDir in Directory.EnumerateDirectories(sourceDir))

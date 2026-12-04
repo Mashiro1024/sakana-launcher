@@ -95,18 +95,26 @@ internal sealed class ParallelArtifactDownloader(HttpClient httpClient, Download
         IReadOnlyCollection<InstallArtifact> artifacts,
         IProgress<InstallationProgress>? progress,
         CancellationToken cancellationToken,
-        bool forceRevalidation = false)
+        bool forceRevalidation = false,
+        InstallationDownloadKind downloadKind = InstallationDownloadKind.GameFiles)
     {
         var uniqueArtifacts = artifacts
             .GroupBy(artifact => artifact.RelativePath, StringComparer.OrdinalIgnoreCase)
             .Select(group => group.First())
             .ToArray();
 
+        var fileTracker = progress as InstallationFileTracker;
+        fileTracker?.Plan(rootDirectory, uniqueArtifacts);
+
         var totalBytes = uniqueArtifacts.Sum(artifact => Math.Max(artifact.Size ?? 0, 0));
-        var completedBytes = 0L;
-        var activeBytesTotal = 0L;
+        var batchBytes = 0L;
         var filesCompleted = 0;
+        var reportingGate = new object();
         var lastReportedAt = 0L;
+        var lastFileShownAt = 0L;
+        string? lastFileShown = null;
+        string? latestDownloadFile = null;
+        var hasDownloads = false;
 
         ReportProgress(force: true, currentFile: null);
 
@@ -129,7 +137,7 @@ internal sealed class ParallelArtifactDownloader(HttpClient httpClient, Download
                 await pathLockEntry.Gate.WaitAsync(ct);
                 pathGateAcquired = true;
 
-                ReportProgress(force: false, artifact.RelativePath, InstallationStage.Verifying);
+                ReportProgress(force: false, artifact.RelativePath);
                 var existingLength = await GetValidExistingLengthAsync(
                     targetPath,
                     artifact,
@@ -137,9 +145,10 @@ internal sealed class ParallelArtifactDownloader(HttpClient httpClient, Download
                     ct);
                 if (existingLength.HasValue)
                 {
-                    Interlocked.Add(ref completedBytes, existingLength.Value);
+                    Interlocked.Add(ref batchBytes, existingLength.Value);
+                    fileTracker?.Complete(targetPath);
                     var done = Interlocked.Increment(ref filesCompleted);
-                    ReportProgress(done == uniqueArtifacts.Length, artifact.RelativePath, InstallationStage.Verifying);
+                    ReportProgress(done == uniqueArtifacts.Length, artifact.RelativePath);
                     return;
                 }
 
@@ -147,29 +156,31 @@ internal sealed class ParallelArtifactDownloader(HttpClient httpClient, Download
                 await DownloadWithRetryAsync(
                     targetPath,
                     artifact,
-                    (bytes, stage) =>
+                    bytes =>
                     {
                         var delta = bytes - Interlocked.Exchange(ref fileActiveBytes, bytes);
                         if (delta != 0)
                         {
-                            Interlocked.Add(ref activeBytesTotal, delta);
+                            Interlocked.Add(ref batchBytes, delta);
                         }
 
-                        ReportProgress(force: false, artifact.RelativePath, stage);
+                        ReportProgress(force: false, artifact.RelativePath, downloading: true);
                     },
                     ct);
 
                 var downloadedLength = new FileInfo(targetPath).Length;
-                Interlocked.Add(ref completedBytes, downloadedLength);
+                // Reconcile the file's contribution without counting its active bytes twice.
+                Interlocked.Add(ref batchBytes, downloadedLength - Interlocked.Exchange(ref fileActiveBytes, 0));
+                fileTracker?.Complete(targetPath);
                 var completed = Interlocked.Increment(ref filesCompleted);
-                ReportProgress(completed == uniqueArtifacts.Length, artifact.RelativePath, InstallationStage.Verifying);
+                ReportProgress(completed == uniqueArtifacts.Length, artifact.RelativePath);
             }
             finally
             {
                 var leftover = Interlocked.Exchange(ref fileActiveBytes, 0);
                 if (leftover != 0)
                 {
-                    Interlocked.Add(ref activeBytesTotal, -leftover);
+                    Interlocked.Add(ref batchBytes, -leftover);
                 }
 
                 if (pathGateAcquired)
@@ -184,35 +195,50 @@ internal sealed class ParallelArtifactDownloader(HttpClient httpClient, Download
             }
         });
 
-        void ReportProgress(bool force, string? currentFile, InstallationStage stage = InstallationStage.Downloading)
+        void ReportProgress(bool force, string? currentFile, bool downloading = false)
         {
+            if (progress is null) return;
+            if (downloading) Volatile.Write(ref latestDownloadFile, currentFile);
+
             var now = Environment.TickCount64;
-            var previous = Interlocked.Read(ref lastReportedAt);
-            if (!force && now - previous < 150)
+            if (!force && !(downloading && !Volatile.Read(ref hasDownloads)) &&
+                now - Volatile.Read(ref lastReportedAt) < 300)
             {
                 return;
             }
 
-            if (!force && Interlocked.CompareExchange(ref lastReportedAt, now, previous) != previous)
+            lock (reportingGate)
             {
-                return;
-            }
+                var startingDownload = downloading && !hasDownloads;
+                if (!force && !startingDownload && now - lastReportedAt < 300) return;
 
-            if (force)
-            {
-                Interlocked.Exchange(ref lastReportedAt, now);
-            }
+                Volatile.Write(ref lastReportedAt, Math.Max(lastReportedAt, now));
+                if (startingDownload) Volatile.Write(ref hasDownloads, true);
+                var sample = hasDownloads ? Volatile.Read(ref latestDownloadFile) : currentFile;
+                if (sample is not null && (startingDownload || lastFileShown is null || now - lastFileShownAt >= 1_000))
+                {
+                    lastFileShownAt = now;
+                    lastFileShown = sample;
+                }
 
-            var active = Math.Max(0L, Interlocked.Read(ref activeBytesTotal));
-            var bytes = Math.Min(Interlocked.Read(ref completedBytes) + active, Math.Max(totalBytes, 0));
-            progress?.Report(new InstallationProgress(
-                instanceId,
-                stage,
-                bytes,
-                totalBytes,
-                Volatile.Read(ref filesCompleted),
-                uniqueArtifacts.Length,
-                currentFile));
+                // Workers verify individual files during a transfer. Only a batch with no
+                // downloads stays in verification, so its stage and transfer metrics stay stable.
+                var stage = hasDownloads ? InstallationStage.Downloading : InstallationStage.Verifying;
+                var bytes = Math.Clamp(Interlocked.Read(ref batchBytes), 0, totalBytes);
+                progress.Report(new InstallationProgress(
+                    instanceId,
+                    stage,
+                    bytes,
+                    totalBytes,
+                    Volatile.Read(ref filesCompleted),
+                    uniqueArtifacts.Length,
+                    lastFileShown,
+                    downloadKind == InstallationDownloadKind.ModpackFiles &&
+                        (lastFileShown?.StartsWith("mods/", StringComparison.OrdinalIgnoreCase) == true ||
+                         lastFileShown?.StartsWith("mods\\", StringComparison.OrdinalIgnoreCase) == true)
+                        ? InstallationDownloadKind.Mods
+                        : downloadKind));
+            }
         }
     }
 
@@ -278,11 +304,11 @@ internal sealed class ParallelArtifactDownloader(HttpClient httpClient, Download
     private async Task DownloadWithRetryAsync(
         string targetPath,
         InstallArtifact artifact,
-        Action<long, InstallationStage> progress,
+        Action<long> progress,
         CancellationToken cancellationToken)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(targetPath)!);
-        var temporaryPath = targetPath + ".part";
+        var temporaryPath = $"{targetPath}.{Guid.NewGuid():N}.part";
         Exception? lastFailure = null;
         var urls = new[] { artifact.Url }
             .Concat(artifact.FallbackUrls ?? [])
@@ -324,7 +350,7 @@ internal sealed class ParallelArtifactDownloader(HttpClient httpClient, Download
                 {
                     TryDeleteFile(temporaryPath);
 
-                    progress(0, InstallationStage.Downloading);
+                    progress(0);
                     // On retry after failure (e.g., hash mismatch or broken stream on mirror), bypass mirror to hit official upstream
                     // and fall back to reliable single-stream GET if segmented download failed on attempt 1.
                     var verifyHash = !string.IsNullOrWhiteSpace(artifact.Sha1) || !string.IsNullOrWhiteSpace(artifact.Sha512);
@@ -402,7 +428,7 @@ internal sealed class ParallelArtifactDownloader(HttpClient httpClient, Download
                                     sha1?.AppendData(buffer, 0, read);
                                     sha512?.AppendData(buffer, 0, read);
                                     await destination.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
-                                    progress(totalRead, InstallationStage.Downloading);
+                                    progress(totalRead);
                                 }
                             }
                         }
@@ -411,7 +437,7 @@ internal sealed class ParallelArtifactDownloader(HttpClient httpClient, Download
                             ArrayPool<byte>.Shared.Return(buffer);
                         }
 
-                        progress(totalRead, InstallationStage.Verifying);
+                        progress(totalRead);
                         if (artifact.Size is long expectedSingleSize && totalRead != expectedSingleSize)
                         {
                             throw new InvalidDataException($"Downloaded file size did not match the official metadata: {artifact.RelativePath}");
@@ -435,7 +461,7 @@ internal sealed class ParallelArtifactDownloader(HttpClient httpClient, Download
                     if (!hashesVerifiedInFlight)
                     {
                         var fileInfo = new FileInfo(temporaryPath);
-                        progress(fileInfo.Length, InstallationStage.Verifying);
+                        progress(fileInfo.Length);
                         if (artifact.Size is long expectedSize && fileInfo.Length != expectedSize)
                         {
                             throw new InvalidDataException($"Downloaded file size did not match the official metadata: {artifact.RelativePath}");
@@ -466,7 +492,7 @@ internal sealed class ParallelArtifactDownloader(HttpClient httpClient, Download
                 {
                     FinishMirrorTransfers(mirrorTransfers, false);
                     lastFailure = exception;
-                    progress(0, InstallationStage.Downloading);
+                    progress(0);
                     TryDeleteFile(temporaryPath);
 
                     if (attempt < artifact.AttemptsPerUrl)
@@ -495,7 +521,7 @@ internal sealed class ParallelArtifactDownloader(HttpClient httpClient, Download
         long expectedSize,
         InstallArtifact artifact,
         bool bypassMirror,
-        Action<long, InstallationStage> progress,
+        Action<long> progress,
         ConcurrentQueue<Action<bool?>> mirrorTransfers,
         CancellationToken cancellationToken)
     {
@@ -612,7 +638,7 @@ internal sealed class ParallelArtifactDownloader(HttpClient httpClient, Download
                             await RandomAccess.WriteAsync(handle, buffer.AsMemory(0, read), writeOffset, segToken);
                             writeOffset += read;
                             var aggregate = Interlocked.Add(ref totalRead, read);
-                            progress(aggregate, InstallationStage.Downloading);
+                            progress(aggregate);
                         }
 
                         if (segmentRead != expectedSegmentLen)
@@ -639,7 +665,7 @@ internal sealed class ParallelArtifactDownloader(HttpClient httpClient, Download
             exception is HttpRequestException or IOException or InvalidDataException or OperationCanceledException)
         {
             TryDeleteFile(temporaryPath);
-            progress(0, InstallationStage.Downloading);
+            progress(0);
             return false;
         }
         finally

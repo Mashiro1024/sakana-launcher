@@ -512,6 +512,7 @@ public sealed partial class InstanceDetailPage
         var dir = Path.Combine(_launcherService.DataDirectory, "instances", InstanceDirectoryName.ForProfile(_profile), "game", "mods");
         Directory.CreateDirectory(dir);
         Process.Start(new ProcessStartInfo { FileName = dir, UseShellExecute = true });
+        InteractionSounds.PlayFolder();
     }
 
     private async void EnableAllMods_Click(object sender, RoutedEventArgs e) => await SetAllModsEnabledAsync(true);
@@ -1056,6 +1057,7 @@ public sealed partial class InstanceDetailPage
         };
         Directory.CreateDirectory(folder);
         Process.Start(new ProcessStartInfo { FileName = folder, UseShellExecute = true });
+        InteractionSounds.PlayFolder();
     }
 
     private async void RefreshPacks_Click(object sender, RoutedEventArgs e) => await LoadPacksTabAsync();
@@ -1401,6 +1403,7 @@ public sealed partial class InstanceDetailPage
         var dir = Path.Combine(_launcherService.DataDirectory, "instances", InstanceDirectoryName.ForProfile(_profile), "game", "saves");
         Directory.CreateDirectory(dir);
         Process.Start(new ProcessStartInfo { FileName = dir, UseShellExecute = true });
+        InteractionSounds.PlayFolder();
     }
 
     private async void RefreshWorlds_Click(object sender, RoutedEventArgs e) => await LoadWorldsAndServersTabAsync();

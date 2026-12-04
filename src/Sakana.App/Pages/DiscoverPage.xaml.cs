@@ -1,6 +1,8 @@
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Microsoft.UI.Xaml.Navigation;
 using Sakana.Application;
@@ -11,18 +13,92 @@ namespace Sakana.App.Pages;
 
 public sealed partial class DiscoverPage : Page
 {
-    private const int PageSize = 12;
-
     private readonly ILauncherService _launcherService;
-    private IReadOnlyList<InstanceProfile> _profiles = [];
     private HashSet<string> _installedProjectIds = new(StringComparer.OrdinalIgnoreCase);
     private Guid? _requestedTargetProfileId;
     private string _activeCategory = "modpack";
-    private int _currentOffset;
-    private int _totalHits;
+    private SearchRequest? _currentSearch;
+    private ModrinthProjectSearchPage? _currentPage;
+    private SearchSession? _searchSession;
+    private Storyboard? _pageTransition;
+    private bool _isSearching;
+
+    private HistoryEntry? _historyEntry;
+
+    internal sealed record HistoryEntry(DiscoverNavArgs? Args)
+    {
+        internal SearchSnapshot? Snapshot { get; set; }
+    }
+
+    internal sealed record SearchRequest(string Query, string Sort, string Category, InstanceProfile? Target, string? GameVersion, string? Loader);
+    internal sealed record SearchSnapshot(SearchRequest Search, ModrinthProjectSearchPage Page, HashSet<string> InstalledProjects,
+        double ScrollOffset, string? TargetWorld);
     private bool _suppressEvents;
     private bool _isUnloaded;
-    private int _searchGeneration;
+    private int _worldPickerGeneration;
+
+    private InstanceProfile? SelectedTarget => (TargetInstanceComboBox.SelectedItem as ComboBoxItem)?.Tag as InstanceProfile;
+
+    private sealed class SearchSession(DiscoverPage owner, SearchRequest search) : IDisposable
+    {
+        private const int PreloadRadius = 2;
+        private readonly CancellationTokenSource _lifetime = new();
+        private readonly Dictionary<int, Task<ModrinthProjectSearchPage>> _pages = [];
+
+        public SearchRequest Search { get; } = search;
+        public CancellationToken Token => _lifetime.Token;
+
+        public void Seed(ModrinthProjectSearchPage page) => _pages[page.Offset] = Task.FromResult(page);
+
+        public Task<ModrinthProjectSearchPage> GetPageAsync(int offset)
+        {
+            if (_pages.TryGetValue(offset, out var page) && !page.IsFaulted && !page.IsCanceled)
+            {
+                return page;
+            }
+
+            return _pages[offset] = owner.FetchPageAsync(Search, offset, Token);
+        }
+
+        public void PreloadAround(ModrinthProjectSearchPage page)
+        {
+            if (page.Limit <= 0) return;
+
+            var first = Math.Max(0, page.Offset - PreloadRadius * page.Limit);
+            var last = Math.Min((page.PageCount - 1) * page.Limit, page.Offset + PreloadRadius * page.Limit);
+            foreach (var (offset, task) in _pages.ToArray())
+            {
+                // Keep in-flight requests until they finish so a click can reuse them.
+                if (task.IsCompleted && (offset < first || offset > last)) _pages.Remove(offset);
+            }
+
+            for (var distance = 1; distance <= PreloadRadius; distance++)
+            {
+                var next = page.Offset + distance * page.Limit;
+                var previous = page.Offset - distance * page.Limit;
+                if (next <= last) _ = PreloadAsync(next);
+                if (previous >= first) _ = PreloadAsync(previous);
+            }
+        }
+
+        private async Task PreloadAsync(int offset)
+        {
+            try
+            {
+                await GetPageAsync(offset);
+            }
+            catch (Exception)
+            {
+                // A speculative request is silent. The next explicit request can retry it.
+            }
+        }
+
+        public void Dispose()
+        {
+            _lifetime.Cancel();
+            _lifetime.Dispose();
+        }
+    }
 
     public DiscoverPage() : this(App.CurrentApp.LauncherService)
     {
@@ -40,47 +116,151 @@ public sealed partial class DiscoverPage : Page
     private void Page_Unloaded(object sender, RoutedEventArgs e)
     {
         _isUnloaded = true;
-        Interlocked.Increment(ref _searchGeneration);
+        _searchSession?.Dispose();
+        _searchSession = null;
+        _pageTransition?.Stop();
         ActualThemeChanged -= Page_ActualThemeChanged;
     }
 
-    private async void Page_ActualThemeChanged(FrameworkElement sender, object args)
+    private void Page_ActualThemeChanged(FrameworkElement sender, object args)
     {
-        if (_isUnloaded) return;
-        try
+        if (!_isUnloaded && _currentPage is { } page && _currentSearch is { } search)
         {
-            await ExecuteSearchAsync(resetOffset: false);
-        }
-        catch
-        {
+            RenderProjects(page, search.Target);
         }
     }
 
     protected override void OnNavigatedTo(NavigationEventArgs e)
     {
         base.OnNavigatedTo(e);
-        if (e.Parameter is DiscoverNavArgs args)
+        _historyEntry = e.Parameter as HistoryEntry;
+        if ((_historyEntry?.Args ?? e.Parameter as DiscoverNavArgs) is { } args)
         {
             _requestedTargetProfileId = args.TargetProfileId;
             _activeCategory = string.IsNullOrWhiteSpace(args.InitialCategory) ? "modpack" : args.InitialCategory;
         }
+        if (_historyEntry?.Snapshot is { } saved)
+        {
+            _activeCategory = saved.Search.Category;
+            _requestedTargetProfileId = saved.Search.Target?.Id;
+        }
+    }
+
+    protected override void OnNavigatingFrom(NavigatingCancelEventArgs e)
+    {
+        if (_historyEntry is not null && _currentSearch is { } search && _currentPage is { } page)
+        {
+            _historyEntry.Snapshot = new SearchSnapshot(search, page, _installedProjectIds, ResultsScrollViewer.VerticalOffset,
+                search.Category == "datapack" ? TargetWorldComboBox.SelectedItem as string : null);
+        }
+        base.OnNavigatingFrom(e);
     }
 
     private async void Page_Loaded(object sender, RoutedEventArgs e)
     {
-        _suppressEvents = true;
+        AutomationProperties.SetName(PrevPageButton, AppLanguageService.T("上一页"));
+        AutomationProperties.SetName(NextPageButton, AppLanguageService.T("下一页"));
+        AutomationProperties.SetName(TargetInstanceComboBox, AppLanguageService.T("目标实例"));
+        AutomationProperties.SetName(TargetWorldComboBox, AppLanguageService.T("目标世界"));
+        var saved = _historyEntry?.Snapshot;
+        var savedVersion = saved?.Search.GameVersion;
         try
         {
-            await LoadProfilesAndFiltersAsync();
-            SelectCategoryItem(_activeCategory);
-            UpdateFilterBarVisibility();
-        }
-        finally
-        {
-            _suppressEvents = false;
-        }
+            _suppressEvents = true;
+            try
+            {
+                SelectCategoryItem(_activeCategory);
+                if (saved is not null)
+                {
+                    SearchBox.Text = saved.Search.Query;
+                    SelectFilter(SortComboBox, saved.Search.Sort);
+                    SelectFilter(PackLoaderFilter, saved.Search.Loader);
+                    if (!string.IsNullOrEmpty(savedVersion))
+                    {
+                        PackVersionFilter.Items.Add(new ComboBoxItem { Content = savedVersion, Tag = savedVersion });
+                        SelectFilter(PackVersionFilter, savedVersion);
+                    }
+                }
 
-        await ExecuteSearchAsync(resetOffset: true);
+                await LoadTargetInstancesAsync(saved?.TargetWorld);
+                if (_isUnloaded) return;
+                UpdateFilterControls();
+
+                var target = SelectedTarget;
+                var canRestoreTarget = target is not null && saved?.Search.Target is { } previousTarget &&
+                    target.Id == previousTarget.Id && target.VersionId == previousTarget.VersionId &&
+                    target.LoaderType == previousTarget.LoaderType && target.State == previousTarget.State;
+                if (saved is not null && (saved.Search.Category == "modpack" || canRestoreTarget))
+                {
+                    var restoredSearch = saved.Search with { Target = target };
+                    _currentPage = saved.Page;
+                    _currentSearch = restoredSearch;
+                    _installedProjectIds = saved.InstalledProjects;
+                    _searchSession = new SearchSession(this, restoredSearch);
+                    _searchSession.Seed(saved.Page);
+                    ShowSearchResults(saved.Page, target);
+                    UpdatePaginationControls();
+                    ResultsScrollViewer.UpdateLayout();
+                    ResultsScrollViewer.ChangeView(null, saved.ScrollOffset, null, disableAnimation: true);
+                    _searchSession.PreloadAround(saved.Page);
+
+                    var restoredSession = _searchSession;
+                    var installed = await GetInstalledProjectIdsAsync(restoredSearch.Category, target, restoredSession.Token);
+                    if (!_isUnloaded && _searchSession == restoredSession && _currentPage is { } current &&
+                        !_installedProjectIds.SetEquals(installed))
+                    {
+                        _installedProjectIds = installed;
+                        RenderProjects(current, target);
+                    }
+                }
+            }
+            finally
+            {
+                _suppressEvents = false;
+            }
+
+            if (_isUnloaded) return;
+            await Task.WhenAll(LoadModpackVersionOptionsAsync(savedVersion),
+                _currentPage is null ? StartSearchAsync() : Task.CompletedTask);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception exception)
+        {
+            await App.CurrentApp.Logger.ErrorAsync("discover.page_load_failed", "Failed to initialize Discover page.", exception);
+            if (!_isUnloaded)
+            {
+                ShowInfoBar(InfoBarSeverity.Error, "无法加载 Modrinth 内容", exception.Message);
+            }
+        }
+    }
+
+    private void DiscoverHeader_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        var availableWidth = DiscoverHeader.ActualWidth;
+        if (availableWidth <= 0) return;
+
+        SearchTools.Width = Math.Min(344, availableWidth);
+        var twoRows = CategoryCapsule.ActualWidth + SearchTools.Width + 12 > availableWidth;
+        Grid.SetRow(SearchTools, twoRows ? 1 : 0);
+        SearchTools.Margin = new Thickness(0, twoRows ? 8 : 0, 0, 0);
+
+        var compact = availableWidth < 640;
+        Grid.SetRow(TargetPickers, compact ? 1 : 0);
+        Grid.SetColumn(TargetPickers, compact ? 0 : 1);
+        Grid.SetColumnSpan(TargetPickers, compact ? 2 : 1);
+        TargetPickers.Margin = new Thickness(0, compact ? 4 : 0, 0, 0);
+    }
+
+    private static string? SelectedFilter(ComboBox picker) => (picker.SelectedItem as ComboBoxItem)?.Tag as string;
+
+    private static void SelectFilter(ComboBox picker, string? value)
+    {
+        if (picker.Items.OfType<ComboBoxItem>().FirstOrDefault(item => Equals(item.Tag, value)) is { } option)
+        {
+            picker.SelectedItem = option;
+        }
     }
 
     private void SelectCategoryItem(string category)
@@ -95,17 +275,13 @@ public sealed partial class DiscoverPage : Page
         };
     }
 
-    private async Task LoadProfilesAndFiltersAsync()
+    private async Task LoadModpackVersionOptionsAsync(string? savedVersion)
     {
-        _profiles = await _launcherService.ListProfilesAsync();
-
-        // Populate Modpack Game Version filter
-        PackVersionFilter.Items.Clear();
-        PackVersionFilter.Items.Add(new ComboBoxItem { Content = AppLanguageService.T("全部版本"), Tag = string.Empty });
         try
         {
             var releases = await _launcherService.GetReleaseVersionsAsync();
-            foreach (var v in releases.Take(24))
+            if (_isUnloaded) return;
+            foreach (var v in releases.Take(24).Where(v => v.Id != savedVersion))
             {
                 PackVersionFilter.Items.Add(new ComboBoxItem { Content = v.Id, Tag = v.Id });
             }
@@ -113,18 +289,23 @@ public sealed partial class DiscoverPage : Page
         catch
         {
         }
+    }
 
-        PackVersionFilter.SelectedIndex = 0;
+    private async Task LoadTargetInstancesAsync(string? preferredWorld)
+    {
+        var profiles = await _launcherService.ListProfilesAsync();
+        if (_isUnloaded) return;
 
-        // Populate Target Instance picker
         TargetInstanceComboBox.Items.Clear();
+        var nameTemplate = (DataTemplate)Resources["DiscoverTargetNameTemplate"];
         ComboBoxItem? selected = null;
-        foreach (var profile in _profiles)
+        foreach (var profile in profiles)
         {
-            var loaderLabel = profile.LoaderType == MinecraftLoaderType.Vanilla ? "原版" : profile.LoaderType.ToString();
+            var loaderLabel = profile.LoaderType == MinecraftLoaderType.Vanilla ? AppLanguageService.T("原版") : profile.LoaderType.ToString();
             var item = new ComboBoxItem
             {
                 Content = $"{profile.Name}（{profile.VersionId} · {loaderLabel}）",
+                ContentTemplate = nameTemplate,
                 Tag = profile
             };
             TargetInstanceComboBox.Items.Add(item);
@@ -146,56 +327,68 @@ public sealed partial class DiscoverPage : Page
         {
             TargetInstanceComboBox.SelectedItem = selected;
         }
+        TargetInstanceComboBox.IsEnabled = selected is not null;
 
-        await UpdateTargetWorldPickerAsync();
+        await UpdateTargetWorldPickerAsync(selected is { Tag: InstanceProfile selectedProfile } && selectedProfile.Id == _requestedTargetProfileId
+            ? preferredWorld
+            : null);
     }
 
-    private async Task UpdateTargetWorldPickerAsync()
+    private async Task UpdateTargetWorldPickerAsync(string? preferredWorld = null)
     {
-        if (_activeCategory != "datapack" || TargetInstanceComboBox.SelectedItem is not ComboBoxItem { Tag: InstanceProfile profile })
+        var generation = ++_worldPickerGeneration;
+        TargetWorldComboBox.ItemsSource = null;
+        TargetWorldComboBox.IsEnabled = false;
+        ToolTipService.SetToolTip(TargetWorldComboBox, null);
+        if (_activeCategory != "datapack" || SelectedTarget is not { } profile)
         {
-            TargetWorldComboBox.Visibility = Visibility.Collapsed;
+            TargetWorldPicker.Visibility = Visibility.Collapsed;
             return;
         }
 
-        TargetWorldComboBox.Visibility = Visibility.Visible;
+        TargetWorldPicker.Visibility = Visibility.Visible;
         try
         {
             var worlds = await _launcherService.ListMinecraftWorldsAsync(profile.Id);
+            if (_isUnloaded || generation != _worldPickerGeneration) return;
+
             TargetWorldComboBox.ItemsSource = worlds;
-            if (worlds.Count > 0)
+            TargetWorldComboBox.IsEnabled = worlds.Count > 0;
+            if (preferredWorld is not null && worlds.Contains(preferredWorld))
+            {
+                TargetWorldComboBox.SelectedItem = preferredWorld;
+            }
+            else if (worlds.Count > 0)
             {
                 TargetWorldComboBox.SelectedIndex = 0;
             }
         }
         catch
         {
-            TargetWorldComboBox.ItemsSource = Array.Empty<string>();
+            // The picker stays empty when the target's worlds cannot be listed.
         }
     }
 
-    private void UpdateFilterBarVisibility()
+    private void UpdateFilterControls()
     {
         var isModpack = _activeCategory == "modpack";
         ModpackFilterRow.Visibility = isModpack ? Visibility.Visible : Visibility.Collapsed;
-        TargetInstanceRow.Visibility = isModpack ? Visibility.Collapsed : Visibility.Visible;
-        TargetWorldComboBox.Visibility = _activeCategory == "datapack" ? Visibility.Visible : Visibility.Collapsed;
+        TargetPickers.Visibility = isModpack ? Visibility.Collapsed : Visibility.Visible;
+        ToolTipService.SetToolTip(TargetInstanceComboBox, (TargetInstanceComboBox.SelectedItem as ComboBoxItem)?.Content);
 
-        if (!isModpack && TargetInstanceComboBox.SelectedItem is ComboBoxItem { Tag: InstanceProfile profile })
+        var count = SelectedFilter(SortComboBox) is { } sort && sort != "relevance" ? 1 : 0;
+        if (isModpack)
         {
-            if (_activeCategory == "mod" && profile.LoaderType == MinecraftLoaderType.Vanilla)
-            {
-                TargetInstanceHintText.Text = "所选实例为原版，无法安装模组，请切换加载器实例。";
-            }
-            else
-            {
-                TargetInstanceHintText.Text = $"已自动匹配 Minecraft {profile.VersionId}";
-            }
+            if (!string.IsNullOrEmpty(SelectedFilter(PackVersionFilter))) count++;
+            if (!string.IsNullOrEmpty(SelectedFilter(PackLoaderFilter))) count++;
         }
-        else if (!isModpack)
-        {
-            TargetInstanceHintText.Text = "请先在「实例库」创建一个实例。";
-        }
+
+        ActiveFilterBadge.Value = count;
+        ActiveFilterBadge.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        AutomationProperties.SetName(FiltersButton, count > 0
+            ? AppLanguageService.Format("筛选与排序（已启用 {0} 项）", count)
+            : AppLanguageService.T("筛选与排序"));
+
     }
 
     private async void CategoryBar_SelectionChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
@@ -206,167 +399,250 @@ public sealed partial class DiscoverPage : Page
         }
 
         _activeCategory = item.Tag?.ToString() ?? "modpack";
-        UpdateFilterBarVisibility();
-        await UpdateTargetWorldPickerAsync();
-        await ExecuteSearchAsync(resetOffset: true);
+        var worldUpdate = UpdateTargetWorldPickerAsync();
+        UpdateFilterControls();
+        await Task.WhenAll(StartSearchAsync(), worldUpdate);
     }
 
     private async void TargetInstanceComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (!IsLoaded || _suppressEvents) return;
-        UpdateFilterBarVisibility();
-        await UpdateTargetWorldPickerAsync();
-        await ExecuteSearchAsync(resetOffset: true);
+        var worldUpdate = UpdateTargetWorldPickerAsync();
+        UpdateFilterControls();
+        await Task.WhenAll(StartSearchAsync(), worldUpdate);
     }
 
     private async void Filter_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (IsLoaded && !_suppressEvents)
         {
-            await ExecuteSearchAsync(resetOffset: true);
+            UpdateFilterControls();
+            await StartSearchAsync();
         }
     }
 
-    private async void SearchButton_Click(object sender, RoutedEventArgs e) => await ExecuteSearchAsync(resetOffset: true);
-
-    private async void SearchBox_KeyDown(object sender, KeyRoutedEventArgs e)
+    private void TargetWorldComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (e.Key == Windows.System.VirtualKey.Enter)
-        {
-            await ExecuteSearchAsync(resetOffset: true);
-        }
+        if (sender is ComboBox picker) ToolTipService.SetToolTip(picker, picker.SelectedItem);
     }
 
-    private async void PrevPage_Click(object sender, RoutedEventArgs e)
-    {
-        if (_currentOffset >= PageSize)
-        {
-            _currentOffset -= PageSize;
-            await ExecuteSearchAsync(resetOffset: false);
-        }
-    }
+    private async void SearchBox_QuerySubmitted(AutoSuggestBox sender, AutoSuggestBoxQuerySubmittedEventArgs args) =>
+        await StartSearchAsync();
 
-    private async void NextPage_Click(object sender, RoutedEventArgs e)
-    {
-        if (_currentOffset + PageSize < _totalHits)
-        {
-            _currentOffset += PageSize;
-            await ExecuteSearchAsync(resetOffset: false);
-        }
-    }
+    private async void PrevPage_Click(object sender, RoutedEventArgs e) => await NavigatePageAsync(_currentPage?.PreviousOffset);
 
-    private async Task ExecuteSearchAsync(bool resetOffset)
+    private async void NextPage_Click(object sender, RoutedEventArgs e) => await NavigatePageAsync(_currentPage?.NextOffset);
+
+    private async Task NavigatePageAsync(int? offset)
     {
-        if (resetOffset)
+        if (_isSearching || offset is not int nextOffset || _searchSession is not { } session || _currentPage is not { } previous)
         {
-            _currentOffset = 0;
+            return;
         }
 
-        var generation = ++_searchGeneration;
-        var query = SearchBox.Text?.Trim() ?? string.Empty;
-        var sort = (SortComboBox.SelectedItem as ComboBoxItem)?.Tag as string ?? "relevance";
-
-        SearchProgressRing.IsActive = true;
-        SearchProgressRing.Visibility = Visibility.Visible;
         DiscoverInfoBar.IsOpen = false;
-        ResultsPanel.Children.Clear();
-        EmptyResultText.Visibility = Visibility.Collapsed;
-
         try
         {
-            ModrinthProjectSearchPage page;
-            InstanceProfile? targetProfile = (TargetInstanceComboBox.SelectedItem as ComboBoxItem)?.Tag as InstanceProfile;
+            var request = session.GetPageAsync(nextOffset);
+            if (!request.IsCompleted) SetSearchBusy(true);
+            var page = await request;
+            if (_searchSession != session) return;
 
-            if (_activeCategory == "modpack")
+            _currentPage = page;
+            ShowSearchResults(page, session.Search.Target);
+            ResultsScrollViewer.ChangeView(null, 0, null, disableAnimation: true);
+            var direction = Math.Sign(nextOffset - previous.Offset);
+            AnimateResults(direction);
+            if (direction != 0)
             {
-                var gameVersion = (PackVersionFilter.SelectedItem as ComboBoxItem)?.Tag as string;
-                var loader = (PackLoaderFilter.SelectedItem as ComboBoxItem)?.Tag as string;
-                page = await _launcherService.SearchModrinthModpacksAsync(
-                    query,
-                    sort,
-                    _currentOffset,
-                    gameVersion: string.IsNullOrWhiteSpace(gameVersion) ? null : gameVersion,
-                    loader: string.IsNullOrWhiteSpace(loader) ? null : loader);
+                InteractionSounds.PlayNavigation(backward: direction < 0);
             }
-            else
-            {
-                if (targetProfile is null)
-                {
-                    ResultSummaryText.Text = "暂无目标实例";
-                    EmptyResultText.Text = "请先在「实例库」创建一个实例，再回到这里安装模组或资源包。";
-                    EmptyResultText.Visibility = Visibility.Visible;
-                    UpdatePaginationControls(0);
-                    return;
-                }
-
-                if (_activeCategory == "mod")
-                {
-                    page = await _launcherService.SearchModrinthModsAsync(targetProfile.Id, query, sort, _currentOffset);
-                }
-                else
-                {
-                    var kind = _activeCategory switch
-                    {
-                        "shader" => ModrinthContentKind.ShaderPack,
-                        "datapack" => ModrinthContentKind.DataPack,
-                        _ => ModrinthContentKind.ResourcePack
-                    };
-                    page = await _launcherService.SearchModrinthContentAsync(targetProfile.Id, kind, query, sort, _currentOffset);
-                }
-            }
-
-            if (generation != _searchGeneration) return;
-
-            await RefreshInstalledProjectIdsAsync(targetProfile);
-            if (generation != _searchGeneration) return;
-
-            _totalHits = page.TotalHits;
-            ResultSummaryText.Text = AppLanguageService.T($"共找到 {page.TotalHits:N0} 个兼容项目");
-            EmptyResultText.Visibility = page.Projects.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-            UpdatePaginationControls(page.TotalHits);
-
-            foreach (var project in page.Projects)
-            {
-                ResultsPanel.Children.Add(BuildProjectCard(project, targetProfile));
-            }
-
-            AppLanguageService.ApplyToElementTree(ResultsPanel);
+            session.PreloadAround(page);
         }
         catch (Exception exception)
         {
-            if (generation != _searchGeneration) return;
-            ResultSummaryText.Text = AppLanguageService.T("搜索失败");
-            ShowInfoBar(InfoBarSeverity.Error, AppLanguageService.T("无法加载 Modrinth 内容"), exception.Message);
-            UpdatePaginationControls(0);
+            if (_searchSession == session)
+            {
+                ShowInfoBar(InfoBarSeverity.Error, "无法加载 Modrinth 内容", exception.Message);
+            }
         }
         finally
         {
-            if (generation == _searchGeneration)
-            {
-                SearchProgressRing.IsActive = false;
-                SearchProgressRing.Visibility = Visibility.Collapsed;
-            }
+            if (_searchSession == session) SetSearchBusy(false);
         }
     }
 
-    private void UpdatePaginationControls(int totalHits)
+    private Task StartSearchAsync()
     {
-        var pageNum = (_currentOffset / PageSize) + 1;
-        var totalPages = Math.Max(1, (int)Math.Ceiling(totalHits / (double)PageSize));
-        PageIndicatorText.Text = AppLanguageService.T($"第 {pageNum} / {totalPages} 页");
-        PrevPageButton.IsEnabled = _currentOffset > 0;
-        NextPageButton.IsEnabled = _currentOffset + PageSize < totalHits;
+        if (_isUnloaded || _suppressEvents) return Task.CompletedTask;
+
+        var search = new SearchRequest(
+            SearchBox.Text.Trim(),
+            SelectedFilter(SortComboBox) ?? "relevance",
+            _activeCategory,
+            SelectedTarget,
+            SelectedFilter(PackVersionFilter),
+            SelectedFilter(PackLoaderFilter));
+        return ExecuteSearchAsync(search);
     }
 
-    private async Task RefreshInstalledProjectIdsAsync(InstanceProfile? targetProfile)
+    private async Task ExecuteSearchAsync(SearchRequest search)
+    {
+        var previous = _searchSession;
+        var session = new SearchSession(this, search);
+        _searchSession = session;
+        previous?.Dispose();
+        _pageTransition?.Stop();
+        DiscoverInfoBar.IsOpen = false;
+        _currentPage = null;
+        _currentSearch = null;
+        ResultsPanel.Children.Clear();
+        EmptyResultText.Visibility = Visibility.Collapsed;
+        SetSearchBusy(true);
+
+        try
+        {
+            if (search.Category != "modpack" && search.Target is null)
+            {
+                ResultSummaryText.Text = AppLanguageService.T("暂无目标实例");
+                EmptyResultText.Text = AppLanguageService.T("请先在「实例库」创建一个实例，再回到这里安装模组或资源包。");
+                EmptyResultText.Visibility = Visibility.Visible;
+                return;
+            }
+            if (search.Category == "mod" && search.Target?.LoaderType == MinecraftLoaderType.Vanilla)
+            {
+                ResultSummaryText.Text = AppLanguageService.T("没有找到匹配的 Modrinth 内容。");
+                EmptyResultText.Text = AppLanguageService.T("所选实例为原版，无法安装模组，请切换加载器实例。");
+                EmptyResultText.Visibility = Visibility.Visible;
+                return;
+            }
+
+            ResultSummaryText.Text = AppLanguageService.T("正在连接 Modrinth…");
+            var page = await session.GetPageAsync(0);
+            if (_searchSession != session) return;
+            session.PreloadAround(page);
+            var installedProjectIds = await GetInstalledProjectIdsAsync(search.Category, search.Target, session.Token);
+            if (_searchSession != session) return;
+
+            _installedProjectIds = installedProjectIds;
+            _currentSearch = search;
+            _currentPage = page;
+            ShowSearchResults(page, search.Target);
+            ResultsScrollViewer.ChangeView(null, 0, null, disableAnimation: true);
+        }
+        catch (Exception exception)
+        {
+            if (_searchSession != session) return;
+            ResultSummaryText.Text = AppLanguageService.T("搜索失败");
+            ShowInfoBar(InfoBarSeverity.Error, "无法加载 Modrinth 内容", exception.Message);
+        }
+        finally
+        {
+            if (_searchSession == session) SetSearchBusy(false);
+        }
+    }
+
+    private async Task<ModrinthProjectSearchPage> FetchPageAsync(SearchRequest search, int offset, CancellationToken cancellationToken)
+    {
+        if (search.Category == "modpack")
+        {
+            return await _launcherService.SearchModrinthModpacksAsync(
+                search.Query, search.Sort, offset, cancellationToken,
+                gameVersion: string.IsNullOrWhiteSpace(search.GameVersion) ? null : search.GameVersion,
+                loader: string.IsNullOrWhiteSpace(search.Loader) ? null : search.Loader);
+        }
+
+        var targetId = search.Target!.Id;
+        if (search.Category == "mod")
+        {
+            return await _launcherService.SearchModrinthModsAsync(targetId, search.Query, search.Sort, offset, cancellationToken);
+        }
+
+        var kind = search.Category switch
+        {
+            "shader" => ModrinthContentKind.ShaderPack,
+            "datapack" => ModrinthContentKind.DataPack,
+            _ => ModrinthContentKind.ResourcePack
+        };
+        return await _launcherService.SearchModrinthContentAsync(targetId, kind, search.Query, search.Sort, offset, cancellationToken);
+    }
+
+    private void SetSearchBusy(bool busy)
+    {
+        _isSearching = busy;
+        SearchProgressRing.IsActive = busy;
+        SearchProgressRing.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
+        UpdatePaginationControls();
+    }
+
+    private void AnimateResults(int direction)
+    {
+        _pageTransition?.Stop();
+        if (direction == 0 || !new Windows.UI.ViewManagement.UISettings().AnimationsEnabled) return;
+
+        var offset = new TranslateTransform();
+        ResultsPanel.RenderTransform = offset;
+        var slide = new DoubleAnimation
+        {
+            From = direction * 32,
+            To = 0,
+            Duration = TimeSpan.FromMilliseconds(240),
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+        };
+        var fade = new DoubleAnimation { From = 0.25, To = 1, Duration = TimeSpan.FromMilliseconds(200) };
+        Storyboard.SetTarget(slide, offset);
+        Storyboard.SetTargetProperty(slide, nameof(TranslateTransform.X));
+        Storyboard.SetTarget(fade, ResultsPanel);
+        Storyboard.SetTargetProperty(fade, nameof(UIElement.Opacity));
+        _pageTransition = new Storyboard { FillBehavior = FillBehavior.Stop };
+        _pageTransition.Children.Add(slide);
+        _pageTransition.Children.Add(fade);
+        _pageTransition.Begin();
+    }
+
+    private void ShowSearchResults(ModrinthProjectSearchPage page, InstanceProfile? target)
+    {
+        ResultSummaryText.Text = AppLanguageService.Format("共找到 {0:N0} 个兼容项目", page.TotalHits);
+        EmptyResultText.Text = AppLanguageService.T("没有找到匹配的 Modrinth 内容。");
+        EmptyResultText.Visibility = page.Projects.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        RenderProjects(page, target);
+    }
+
+    private void RenderProjects(ModrinthProjectSearchPage page, InstanceProfile? target)
+    {
+        ResultsPanel.Children.Clear();
+        foreach (var project in page.Projects)
+        {
+            ResultsPanel.Children.Add(BuildProjectCard(project, target));
+        }
+        AppLanguageService.ApplyToElementTree(ResultsPanel);
+    }
+
+    private void UpdatePaginationControls()
+    {
+        var showPager = _currentPage is { PageCount: > 1 };
+        Pager.Visibility = showPager ? Visibility.Visible : Visibility.Collapsed;
+        // A short scrollable tail keeps the final card clear of the overlay at the bottom.
+        SearchContent.Padding = new Thickness(24, 0, 24, showPager ? 48 : 24);
+        if (_currentPage is { } page)
+        {
+            PageIndicatorText.Text = $"{page.PageNumber} / {page.PageCount}";
+            AutomationProperties.SetName(PageIndicatorText,
+                AppLanguageService.Format("第 {0} / {1} 页", page.PageNumber, page.PageCount));
+        }
+        PrevPageButton.IsEnabled = _currentPage?.PreviousOffset is not null;
+        NextPageButton.IsEnabled = _currentPage?.NextOffset is not null;
+    }
+
+    private async Task<HashSet<string>> GetInstalledProjectIdsAsync(string category, InstanceProfile? targetProfile, CancellationToken cancellationToken = default)
     {
         var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         try
         {
-            if (_activeCategory == "modpack")
+            if (category == "modpack")
             {
-                _profiles = await _launcherService.ListProfilesAsync();
-                foreach (var p in _profiles)
+                var profiles = await _launcherService.ListProfilesAsync(cancellationToken);
+                foreach (var p in profiles)
                 {
                     if (!string.IsNullOrWhiteSpace(p.ModrinthProjectId))
                     {
@@ -374,9 +650,9 @@ public sealed partial class DiscoverPage : Page
                     }
                 }
             }
-            else if (_activeCategory == "mod" && targetProfile is not null)
+            else if (category == "mod" && targetProfile is not null)
             {
-                var tracked = await _launcherService.GetTrackedModrinthModsAsync(targetProfile.Id);
+                var tracked = await _launcherService.GetTrackedModrinthModsAsync(targetProfile.Id, cancellationToken);
                 foreach (var m in tracked)
                 {
                     ids.Add(m.ProjectId);
@@ -387,7 +663,7 @@ public sealed partial class DiscoverPage : Page
         {
         }
 
-        _installedProjectIds = ids;
+        return ids;
     }
 
     private Border BuildProjectCard(ModrinthModProject project, InstanceProfile? targetProfile)
@@ -738,13 +1014,21 @@ public sealed partial class DiscoverPage : Page
 
     private async Task InstallProjectAsync(ModrinthModProject project, InstanceProfile? targetProfile, bool pickVersion, Button triggerButton)
     {
+        var category = _activeCategory;
+        var worldName = category == "datapack" ? TargetWorldComboBox.SelectedItem as string : null;
+        if (category == "datapack" && string.IsNullOrWhiteSpace(worldName))
+        {
+            ShowInfoBar(InfoBarSeverity.Warning, "请选择目标世界", "数据包需要安装到具体的单人世界存档中。");
+            return;
+        }
+
+        var originalLabel = triggerButton.Content;
         try
         {
             triggerButton.IsEnabled = false;
-            var originalLabel = triggerButton.Content;
             triggerButton.Content = "查询版本…";
 
-            if (_activeCategory == "modpack")
+            if (category == "modpack")
             {
                 var versions = await _launcherService.GetSupportedModrinthModpackVersionsAsync(project.ProjectId);
                 if (versions.Count == 0)
@@ -766,9 +1050,17 @@ public sealed partial class DiscoverPage : Page
                 return;
             }
 
-            IReadOnlyList<ModrinthModRelease> releases = _activeCategory == "mod"
+            var kind = GetContentKind(category);
+            IReadOnlyList<ModrinthModRelease> releases = category == "mod"
                 ? await _launcherService.GetCompatibleModrinthVersionsAsync(targetProfile.Id, project.ProjectId)
-                : await _launcherService.GetCompatibleModrinthContentVersionsAsync(targetProfile.Id, GetContentKind(), project.ProjectId);
+                : await _launcherService.GetCompatibleModrinthContentVersionsAsync(targetProfile.Id, kind, project.ProjectId);
+
+            if (_isUnloaded || category != _activeCategory || targetProfile.Id != SelectedTarget?.Id ||
+                (category == "datapack" && worldName != (TargetWorldComboBox.SelectedItem as string)))
+            {
+                triggerButton.Content = originalLabel;
+                return;
+            }
 
             if (releases.Count == 0)
             {
@@ -789,10 +1081,13 @@ public sealed partial class DiscoverPage : Page
             }
 
             triggerButton.Content = "正在安装…";
-            if (_activeCategory == "mod")
+            if (category == "mod")
             {
                 var result = await _launcherService.InstallModrinthVersionAsync(targetProfile.Id, chosen.VersionId);
-                _installedProjectIds.Add(project.ProjectId);
+                if (_currentSearch is { Category: "mod", Target.Id: var currentTargetId } && currentTargetId == targetProfile.Id)
+                {
+                    _installedProjectIds.Add(project.ProjectId);
+                }
                 triggerButton.Content = "已安装";
                 ShowInfoBar(
                     InfoBarSeverity.Success,
@@ -801,15 +1096,6 @@ public sealed partial class DiscoverPage : Page
             }
             else
             {
-                var kind = GetContentKind();
-                var worldName = kind == ModrinthContentKind.DataPack ? TargetWorldComboBox.SelectedItem as string : null;
-                if (kind == ModrinthContentKind.DataPack && string.IsNullOrWhiteSpace(worldName))
-                {
-                    ShowInfoBar(InfoBarSeverity.Warning, "请选择目标世界", "数据包需要安装到具体的单人世界存档中。");
-                    triggerButton.Content = originalLabel;
-                    return;
-                }
-
                 var result = await _launcherService.InstallModrinthContentVersionAsync(targetProfile.Id, kind, chosen.VersionId, worldName);
                 triggerButton.Content = "已安装";
                 ShowInfoBar(
@@ -821,7 +1107,7 @@ public sealed partial class DiscoverPage : Page
         catch (Exception exception)
         {
             ShowInfoBar(InfoBarSeverity.Error, AppLanguageService.Format("安装「{0}」失败", project.Title), exception.Message);
-            triggerButton.Content = _activeCategory == "modpack" ? "安装整合包" : "一键安装";
+            triggerButton.Content = originalLabel;
         }
         finally
         {
@@ -831,7 +1117,12 @@ public sealed partial class DiscoverPage : Page
 
     private async Task ShowInstallModpackDialogAsync(ModrinthModProject project, IReadOnlyList<ModrinthModRelease> versions)
     {
-        var nameBox = new TextBox { Header = "新实例名称", Text = project.Title };
+        var nameBox = new TextBox
+        {
+            Header = "新实例名称",
+            Text = InstanceDirectoryName.SuggestForModpack(project.Title),
+            MaxLength = InstanceDirectoryName.MaximumLength
+        };
         var versionCombo = new ComboBox { Header = "选择整合包版本", HorizontalAlignment = HorizontalAlignment.Stretch };
         foreach (var v in versions.Take(30))
         {
@@ -862,7 +1153,7 @@ public sealed partial class DiscoverPage : Page
             XamlRoot = XamlRoot
         };
 
-        if (await DialogHelper.ShowSafeAsync(dialog, XamlRoot) != ContentDialogResult.Primary ||
+        if (!await DialogHelper.ShowInstanceNameFormAsync(dialog, this, nameBox, validateUntrimmedName: true) ||
             versionCombo.SelectedItem is not ComboBoxItem { Tag: ModrinthModRelease chosen })
         {
             return;
@@ -870,14 +1161,22 @@ public sealed partial class DiscoverPage : Page
 
         ShowInfoBar(InfoBarSeverity.Informational, "正在下载整合包", AppLanguageService.Format("正在下载「{0} {1}」…", project.Title, chosen.VersionNumber));
         var archivePath = await _launcherService.DownloadModrinthModpackVersionAsync(chosen.VersionId);
-        _ = await _launcherService.InspectModrinthPackAsync(archivePath);
-        var created = await _launcherService.ImportModrinthPackAsync(
-            archivePath,
-            string.IsNullOrWhiteSpace(nameBox.Text) ? project.Title : nameBox.Text.Trim(),
-            Array.Empty<string>(),
-            modrinthProjectId: project.ProjectId,
-            modrinthVersionId: chosen.VersionId,
-            modrinthVersionNumber: chosen.VersionNumber);
+        InstanceProfile created;
+        try
+        {
+            _ = await _launcherService.InspectModrinthPackAsync(archivePath);
+            created = await _launcherService.ImportModrinthPackAsync(
+                archivePath,
+                nameBox.Text.Trim(),
+                Array.Empty<string>(),
+                modrinthProjectId: project.ProjectId,
+                modrinthVersionId: chosen.VersionId,
+                modrinthVersionNumber: chosen.VersionNumber);
+        }
+        finally
+        {
+            TryCleanupTemporaryModpackDownload(archivePath);
+        }
 
         if (installNowCheck.IsChecked == true)
         {
@@ -890,6 +1189,39 @@ public sealed partial class DiscoverPage : Page
         }
 
         App.CurrentApp.RequestNavigation("instance-detail", new InstanceDetailNavArgs(created.Id, "overview"));
+    }
+
+    private void TryCleanupTemporaryModpackDownload(string archivePath)
+    {
+        if (string.IsNullOrWhiteSpace(archivePath))
+        {
+            return;
+        }
+
+        try
+        {
+            var fullArchive = Path.GetFullPath(archivePath);
+            var importTempRoot = Path.GetFullPath(Path.Combine(_launcherService.DataDirectory, "downloads", "modrinth-pack-import"));
+            var parentDir = Path.GetDirectoryName(fullArchive);
+            if (parentDir is not null &&
+                parentDir.StartsWith(importTempRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) &&
+                Directory.Exists(parentDir))
+            {
+                Directory.Delete(parentDir, recursive: true);
+                return;
+            }
+
+            if (File.Exists(fullArchive))
+            {
+                File.Delete(fullArchive);
+            }
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
     }
 
     private async Task<ModrinthModRelease?> PickReleaseDialogAsync(string projectTitle, IReadOnlyList<ModrinthModRelease> releases)
@@ -920,7 +1252,7 @@ public sealed partial class DiscoverPage : Page
             : null;
     }
 
-    private ModrinthContentKind GetContentKind() => _activeCategory switch
+    private static ModrinthContentKind GetContentKind(string category) => category switch
     {
         "shader" => ModrinthContentKind.ShaderPack,
         "datapack" => ModrinthContentKind.DataPack,

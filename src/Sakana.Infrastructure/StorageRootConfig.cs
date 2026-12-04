@@ -2,58 +2,82 @@ using System.Text.Json;
 
 namespace Sakana.Infrastructure;
 
-/// <summary>
-/// Persists an optional custom Sakana root storage folder (e.g. D:\Games\Sakana) in a tiny
-/// bootstrap file under %LOCALAPPDATA%\Sakana\storage-root.json so users can move instances
-/// and game files off the C: drive cleanly, matching Prism Launcher / PCL2 flexibility.
-/// </summary>
-public static class StorageRootConfig
+/// <summary>Resolves this launcher's data layout and keeps compatibility with the per-user
+/// custom storage preference written by earlier releases.</summary>
+public sealed class StorageRootConfig
 {
-    private const string BootstrapFileName = "storage-root.json";
+    internal const string BootstrapFileName = "storage-root.json";
+    private readonly string _programDirectory;
+    private readonly string _launcherDirectory;
 
-    public static string GetDefaultDataDirectory()
+    public StorageRootConfig(string programDirectory, string? localAppData = null, string? packageDataDirectory = null)
     {
-        var localAppData = Environment.GetEnvironmentVariable("LOCALAPPDATA");
+        _programDirectory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(programDirectory));
+        var parent = Path.GetDirectoryName(_programDirectory);
+        var directoryName = Path.GetFileName(_programDirectory);
+        // Velopack replaces current on update. Unpackaged test builds use an app subdirectory.
+        _launcherDirectory = parent is not null &&
+            (directoryName.Equals("current", StringComparison.OrdinalIgnoreCase) ||
+             directoryName.Equals("app", StringComparison.OrdinalIgnoreCase))
+            ? parent : _programDirectory;
+        DefaultDataDirectory = Path.GetFullPath(Path.Combine(packageDataDirectory ?? _launcherDirectory, "Games"));
+
+        localAppData ??= Environment.GetEnvironmentVariable("LOCALAPPDATA");
         if (string.IsNullOrWhiteSpace(localAppData))
         {
             localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         }
 
-        return Path.Combine(localAppData, "Sakana");
+        LegacySakanaDataDirectory = Path.GetFullPath(Path.Combine(localAppData, "Sakana"));
+        LegacyAuroraDataDirectory = Path.GetFullPath(Path.Combine(localAppData, "Aurora"));
     }
 
-    public static string GetBootstrapConfigPath() =>
-        Path.Combine(GetDefaultDataDirectory(), BootstrapFileName);
+    public string DefaultDataDirectory { get; }
+    public string BootstrapConfigPath => Path.Combine(LegacySakanaDataDirectory, BootstrapFileName);
+    internal string LegacySakanaDataDirectory { get; }
+    internal string LegacyAuroraDataDirectory { get; }
 
-    public static string? TryGetConfiguredDataDirectory()
+    public string? TryGetConfiguredDataDirectory() =>
+        TryResolveConfiguredDataDirectory(out var configured, out _) ? configured : null;
+
+    public bool TryResolveConfiguredDataDirectory(out string? configuredDirectory, out Exception? unavailableError)
     {
+        configuredDirectory = null;
+        unavailableError = null;
         try
         {
-            var path = GetBootstrapConfigPath();
+            var path = BootstrapConfigPath;
             if (!File.Exists(path))
             {
-                return null;
+                return false;
             }
 
             var json = File.ReadAllText(path);
             var payload = JsonSerializer.Deserialize<StorageRootPayload>(json);
             if (string.IsNullOrWhiteSpace(payload?.CustomDataDirectory))
             {
-                return null;
+                return false;
             }
 
-            return ValidateCustomDataDirectory(payload.CustomDataDirectory);
+            configuredDirectory = ValidateCustomDataDirectory(payload.CustomDataDirectory);
+            return true;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            unavailableError = exception;
+            return false;
         }
         catch
         {
-            return null;
+            return false;
         }
     }
 
-    public static void SetCustomDataDirectory(string? customDirectory)
+    public void SetCustomDataDirectory(string? customDirectory)
     {
-        var bootstrapPath = GetBootstrapConfigPath();
-        if (string.IsNullOrWhiteSpace(customDirectory))
+        var bootstrapPath = BootstrapConfigPath;
+        var full = string.IsNullOrWhiteSpace(customDirectory) ? null : ValidateCustomDataDirectory(customDirectory);
+        if (full is null || full.Equals(DefaultDataDirectory, StringComparison.OrdinalIgnoreCase))
         {
             if (File.Exists(bootstrapPath))
             {
@@ -63,7 +87,6 @@ public static class StorageRootConfig
             return;
         }
 
-        var full = ValidateCustomDataDirectory(customDirectory);
         Directory.CreateDirectory(full);
         Directory.CreateDirectory(Path.GetDirectoryName(bootstrapPath)!);
         var json = JsonSerializer.Serialize(new StorageRootPayload(full), new JsonSerializerOptions { WriteIndented = true });
@@ -80,7 +103,7 @@ public static class StorageRootConfig
         }
     }
 
-    public static string ValidateCustomDataDirectory(string customDirectory)
+    public string ValidateCustomDataDirectory(string customDirectory)
     {
         var input = customDirectory.Trim();
         if (!Path.IsPathFullyQualified(input) ||
@@ -93,12 +116,16 @@ public static class StorageRootConfig
 
         var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(input));
         var driveRoot = Path.GetPathRoot(full)!;
+        var supportDirectory = _launcherDirectory + ".SakanaData";
         if (full.Equals(driveRoot, StringComparison.OrdinalIgnoreCase) ||
             IsWithinDirectory(full, Environment.GetFolderPath(Environment.SpecialFolder.Windows)) ||
             IsWithinDirectory(full, Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles)) ||
             IsWithinDirectory(full, Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86)) ||
-            IsWithinDirectory(full, AppContext.BaseDirectory) ||
-            IsWithinDirectory(AppContext.BaseDirectory, full))
+            (IsWithinDirectory(full, _launcherDirectory) && !full.Equals(DefaultDataDirectory, StringComparison.OrdinalIgnoreCase)) ||
+            IsWithinDirectory(_launcherDirectory, full) ||
+            IsWithinDirectory(full, supportDirectory) ||
+            (IsWithinDirectory(full, _programDirectory) && !full.Equals(DefaultDataDirectory, StringComparison.OrdinalIgnoreCase)) ||
+            IsWithinDirectory(_programDirectory, full))
         {
             throw new ArgumentException("数据目录不能是磁盘根目录、系统目录或程序安装目录。", nameof(customDirectory));
         }

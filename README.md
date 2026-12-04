@@ -62,7 +62,23 @@ dotnet run
 
 Outputs `Sakana_Launcher_<version>_x64_Setup.exe`, `Sakana_Launcher_<version>_win-x64.zip`, the Velopack update feed (`releases.win.json` / `.nupkg`), and `SHA256SUMS-win-x64.txt` under `artifacts\releases\win-x64\`.
 
-Sakana stores launcher data under `%LOCALAPPDATA%\Sakana`.
+### Game data
+
+In the installed and portable builds, the launcher uses two folders under the same directory:
+
+```text
+Sakana_Launcher
+├── current    Program files
+└── Games      Instances, worlds, mods, settings, and shared files
+```
+
+The standard installation uses `%LOCALAPPDATA%\Sakana_Launcher\Games`. A portable ZIP uses `Games` beside its own `current` folder. MSIX installations use their writable local app data folder.
+
+On the first launch after upgrading, Sakana copies the legacy default data from `%LOCALAPPDATA%\Sakana` (or `%LOCALAPPDATA%\Aurora`) and activates `Games` when the copy is complete. It keeps the source files and honors any custom data location you already selected. To see the active location, open **Settings → Local Data**.
+
+A fresh installation requires a new or empty folder; it does not adopt an existing non-empty game data folder. Choose a different program folder, then use **Settings → Local Data** to select your existing data if needed.
+
+The Windows uninstall dialog keeps `Games` by default, including worlds, mods, and settings. During uninstall it moves `Games` into the adjacent `Sakana_Launcher.SakanaData` folder. Running Sakana Setup again for the same install location restores `Games` before the launcher starts. You can explicitly confirm deletion in the uninstall dialog. Silent uninstall keeps game data. Back up `Games` before using an older release installer or its updater.
 
 ## Project Documentation
 

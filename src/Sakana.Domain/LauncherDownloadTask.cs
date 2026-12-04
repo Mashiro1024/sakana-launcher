@@ -44,4 +44,7 @@ public sealed record LauncherDownloadTask(
     long TotalBytes = 0,
     double BytesPerSecond = 0,
     int? EstimatedRemainingSeconds = null,
-    int PendingManualDownloadCount = 0);
+    int PendingManualDownloadCount = 0,
+    int FilesCompleted = 0,
+    int FilesTotal = 0,
+    bool FileTotalPending = false);

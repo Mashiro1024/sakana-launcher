@@ -185,58 +185,66 @@ public sealed partial class LauncherService
         string? loaderVersion,
         CancellationToken cancellationToken = default)
     {
-        using var installationLease = InstanceInstallationLease.TryAcquire(store.DataDirectory, profileId)
-            ?? throw new InvalidOperationException("请先停止游戏并等待其他操作完成后再更改游戏版本或加载器。");
-        var existing = await store.GetProfileAsync(profileId, cancellationToken)
-            ?? throw new KeyNotFoundException("找不到所选的实例配置。");
-        if (_activeLaunches.ContainsKey(profileId) || _activeInstalls.ContainsKey(profileId) || _contentReservations.ContainsKey(profileId))
+        ReserveContentChanges(profileId);
+        try
         {
-            throw new InvalidOperationException("请先停止游戏并等待其他操作完成后再更改游戏版本或加载器。");
-        }
-
-        var normalizedVersion = NormalizeRequired(versionId, "Minecraft 版本", 80);
-        if (normalizedVersion.Any(character =>
-                !char.IsLetterOrDigit(character) && character is not '.' and not '_' and not '-'))
-        {
-            throw new ArgumentException("Minecraft 版本号包含不支持的字符。", nameof(versionId));
-        }
-
-        if (!Enum.IsDefined(loaderType))
-        {
-            throw new ArgumentOutOfRangeException(nameof(loaderType));
-        }
-
-        string? normalizedLoaderVersion = null;
-        if (loaderType is MinecraftLoaderType.Fabric or MinecraftLoaderType.Quilt or MinecraftLoaderType.Forge or MinecraftLoaderType.NeoForge)
-        {
-            var loaderName = loaderType.ToString();
-            normalizedLoaderVersion = NormalizeRequired(loaderVersion ?? string.Empty, $"{loaderName} 加载器版本", 100);
-            if (normalizedLoaderVersion.Any(character =>
-                    !char.IsLetterOrDigit(character) && character is not '.' and not '_' and not '-' and not '+'))
+            using var installationLease = InstanceInstallationLease.TryAcquire(store.DataDirectory, profileId)
+                ?? throw new InvalidOperationException("请先停止游戏并等待其他操作完成后再更改游戏版本或加载器。");
+            var existing = await store.GetProfileAsync(profileId, cancellationToken)
+                ?? throw new KeyNotFoundException("找不到所选的实例配置。");
+            if (_activeLaunches.ContainsKey(profileId) || _activeInstalls.ContainsKey(profileId))
             {
-                throw new ArgumentException($"{loaderName} 加载器版本包含不支持的字符。", nameof(loaderVersion));
+                throw new InvalidOperationException("请先停止游戏并等待其他操作完成后再更改游戏版本或加载器。");
             }
-        }
 
-        await store.UpdateProfileVersionAndLoaderAsync(
-            profileId,
-            normalizedVersion,
-            loaderType,
-            normalizedLoaderVersion,
-            cancellationToken);
-        _downloadTaskRegistry.RemoveRecoveryTasksForProfile(profileId);
-
-        var updated = await store.GetProfileAsync(profileId, cancellationToken)
-            ?? existing with
+            var normalizedVersion = NormalizeRequired(versionId, "Minecraft 版本", 80);
+            if (normalizedVersion.Any(character =>
+                    !char.IsLetterOrDigit(character) && character is not '.' and not '_' and not '-'))
             {
-                VersionId = normalizedVersion,
-                LoaderType = loaderType,
-                LoaderVersion = normalizedLoaderVersion,
-                State = InstanceProfileState.ProfileOnly,
-                LastError = null
-            };
-        WriteInstanceMetadataSidecar(updated, _instanceDirectoryNames.GetValueOrDefault(profileId, InstanceDirectoryName.ForProfile(updated)));
-        return updated;
+                throw new ArgumentException("Minecraft 版本号包含不支持的字符。", nameof(versionId));
+            }
+
+            if (!Enum.IsDefined(loaderType))
+            {
+                throw new ArgumentOutOfRangeException(nameof(loaderType));
+            }
+
+            string? normalizedLoaderVersion = null;
+            if (loaderType is MinecraftLoaderType.Fabric or MinecraftLoaderType.Quilt or MinecraftLoaderType.Forge or MinecraftLoaderType.NeoForge)
+            {
+                var loaderName = loaderType.ToString();
+                normalizedLoaderVersion = NormalizeRequired(loaderVersion ?? string.Empty, $"{loaderName} 加载器版本", 100);
+                if (normalizedLoaderVersion.Any(character =>
+                        !char.IsLetterOrDigit(character) && character is not '.' and not '_' and not '-' and not '+'))
+                {
+                    throw new ArgumentException($"{loaderName} 加载器版本包含不支持的字符。", nameof(loaderVersion));
+                }
+            }
+
+            await store.UpdateProfileVersionAndLoaderAsync(
+                profileId,
+                normalizedVersion,
+                loaderType,
+                normalizedLoaderVersion,
+                cancellationToken);
+            _downloadTaskRegistry.RemoveRecoveryTasksForProfile(profileId);
+
+            var updated = await store.GetProfileAsync(profileId, cancellationToken)
+                ?? existing with
+                {
+                    VersionId = normalizedVersion,
+                    LoaderType = loaderType,
+                    LoaderVersion = normalizedLoaderVersion,
+                    State = InstanceProfileState.ProfileOnly,
+                    LastError = null
+                };
+            WriteInstanceMetadataSidecar(updated, _instanceDirectoryNames.GetValueOrDefault(profileId, InstanceDirectoryName.ForProfile(updated)));
+            return updated;
+        }
+        finally
+        {
+            _contentReservations.TryRemove(profileId, out _);
+        }
     }
 
     public Task<bool> UninstallManagedJavaRuntimeAsync(
@@ -505,42 +513,45 @@ public sealed partial class LauncherService
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(destinationPath);
         var copyOptions = options ?? InstanceCopyOptions.All;
-        var profile = await store.GetProfileAsync(profileId, cancellationToken)
-            ?? throw new KeyNotFoundException("找不到所选的实例配置。");
-        if (_activeLaunches.ContainsKey(profileId) || _activeInstalls.ContainsKey(profileId) || _contentReservations.ContainsKey(profileId))
-        {
-            throw new InvalidOperationException("请先停止游戏并等待其他操作完成后再导出完整实例备份。");
-        }
-
+        ReserveContentChanges(profileId);
         var fullDestination = Path.GetFullPath(destinationPath.Trim());
-        Directory.CreateDirectory(Path.GetDirectoryName(fullDestination)!);
-
-        var instanceDirName = _instanceDirectoryNames.GetValueOrDefault(profileId, InstanceDirectoryName.ForProfile(profile));
-        var instanceDir = Path.GetFullPath(Path.Combine(DataDirectory, "instances", instanceDirName));
-        var gameDir = Path.Combine(instanceDir, "game");
         var tempArchivePath = $"{fullDestination}.{Guid.NewGuid():N}.tmp";
 
-        var manifest = new PortableInstanceManifest(
-            InstanceArchiveSchemaVersion,
-            profile.Name,
-            profile.VersionId,
-            profile.LoaderType,
-            profile.LoaderVersion,
-            profile.UseAutomaticMemory,
-            profile.MinMemoryMb,
-            profile.MaxMemoryMb,
-            profile.CustomJavaArguments,
-            profile.Fullscreen,
-            profile.WindowWidth,
-            profile.WindowHeight,
-            profile.GroupName,
-            profile.TagsJson,
-            profile.PreLaunchCommand,
-            profile.PostExitCommand);
-
-        var filesIncluded = 0;
         try
         {
+            var profile = await store.GetProfileAsync(profileId, cancellationToken)
+                ?? throw new KeyNotFoundException("找不到所选的实例配置。");
+            if (_activeLaunches.ContainsKey(profileId) || _activeInstalls.ContainsKey(profileId))
+            {
+                throw new InvalidOperationException("请先停止游戏并等待其他操作完成后再导出完整实例备份。");
+            }
+
+            Directory.CreateDirectory(Path.GetDirectoryName(fullDestination)!);
+
+            var instanceDirName = _instanceDirectoryNames.GetValueOrDefault(profileId, InstanceDirectoryName.ForProfile(profile));
+            var instanceDir = Path.GetFullPath(Path.Combine(DataDirectory, "instances", instanceDirName));
+            var gameDir = Path.Combine(instanceDir, "game");
+
+            // Never export host-specific JVM flags or shell lifecycle hook commands in portable archives.
+            var manifest = new PortableInstanceManifest(
+                InstanceArchiveSchemaVersion,
+                profile.Name,
+                profile.VersionId,
+                profile.LoaderType,
+                profile.LoaderVersion,
+                profile.UseAutomaticMemory,
+                profile.MinMemoryMb,
+                profile.MaxMemoryMb,
+                string.Empty,
+                profile.Fullscreen,
+                profile.WindowWidth,
+                profile.WindowHeight,
+                profile.GroupName,
+                profile.TagsJson,
+                string.Empty,
+                string.Empty);
+
+            var filesIncluded = 0;
             await Task.Run(() =>
             {
                 using var archive = ZipFile.Open(tempArchivePath, ZipArchiveMode.Create);
@@ -572,6 +583,7 @@ public sealed partial class LauncherService
         }
         finally
         {
+            _contentReservations.TryRemove(profileId, out _);
             if (File.Exists(tempArchivePath))
             {
                 try { File.Delete(tempArchivePath); } catch (IOException) { }
@@ -592,10 +604,16 @@ public sealed partial class LauncherService
             }
 
             using var archive = ZipFile.OpenRead(fullPath);
+            if (archive.Entries.Count > MaxInstanceArchiveEntries + 1)
+            {
+                throw new InvalidDataException("实例备份文件数量超过安全上限。");
+            }
+
             var manifestEntry = archive.GetEntry(InstanceArchiveManifestFileName)
                 ?? throw new InvalidDataException("此压缩包不是 Sakana 实例备份（缺少 sakana-instance.json 清单）。");
+            ExternalArchiveAnalyzer.RejectArchiveLink(manifestEntry);
             PortableInstanceManifest manifest;
-            using (var stream = manifestEntry.Open())
+            using (var stream = ArchiveMetadataReader.Read(manifestEntry, 4 * 1024 * 1024))
             {
                 manifest = JsonSerializer.Deserialize<PortableInstanceManifest>(stream, new JsonSerializerOptions { PropertyNameCaseInsensitive = true })
                     ?? throw new InvalidDataException("实例备份清单为空或格式无效。");
@@ -613,14 +631,20 @@ public sealed partial class LauncherService
             foreach (var entry in archive.Entries)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                ExternalArchiveAnalyzer.RejectArchiveLink(entry);
                 if (string.IsNullOrEmpty(entry.Name)) continue;
                 var normalized = entry.FullName.Replace('\\', '/');
                 if (normalized.Equals(InstanceArchiveManifestFileName, StringComparison.OrdinalIgnoreCase)) continue;
                 ValidateSafeArchiveEntryPath(normalized);
 
+                if (entry.Length < 0 || entry.Length > MaxInstanceArchiveUncompressedBytes - uncompressedBytes)
+                {
+                    throw new InvalidDataException("实例备份文件数量或解压体积超过安全上限。");
+                }
+
                 fileCount++;
                 uncompressedBytes += entry.Length;
-                if (fileCount > MaxInstanceArchiveEntries || uncompressedBytes > MaxInstanceArchiveUncompressedBytes)
+                if (fileCount > MaxInstanceArchiveEntries)
                 {
                     throw new InvalidDataException("实例备份文件数量或解压体积超过安全上限。");
                 }
@@ -652,13 +676,19 @@ public sealed partial class LauncherService
         ArgumentException.ThrowIfNullOrWhiteSpace(archivePath);
         ArgumentException.ThrowIfNullOrWhiteSpace(instanceName);
         var fullArchivePath = Path.GetFullPath(archivePath.Trim());
-        var normalizedName = InstanceDirectoryName.Validate(NormalizeRequired(instanceName, "实例名称", 64));
+        var normalizedName = InstanceDirectoryName.ValidateNewName(NormalizeRequired(instanceName, "实例名称", 64));
+        using var storageScope = ReserveStorageActivityScope();
         await EnsureUniqueProfileNameAsync(normalizedName, exceptProfileId: null, cancellationToken: cancellationToken);
         EnsureInstanceDirectoryAvailable(normalizedName);
 
         PortableInstanceManifest manifest;
         using (var archive = ZipFile.OpenRead(fullArchivePath))
         {
+            if (archive.Entries.Count > MaxInstanceArchiveEntries + 1)
+            {
+                throw new InvalidDataException("实例备份文件数量超过安全上限。");
+            }
+
             var manifestEntry = archive.GetEntry(InstanceArchiveManifestFileName)
                 ?? throw new InvalidDataException("此压缩包不是 Sakana 实例备份。");
             ExternalArchiveAnalyzer.RejectArchiveLink(manifestEntry);
@@ -667,23 +697,31 @@ public sealed partial class LauncherService
                 ?? throw new InvalidDataException("实例备份清单无效。");
         }
 
+        if (manifest.SchemaVersion != InstanceArchiveSchemaVersion || string.IsNullOrWhiteSpace(manifest.MinecraftVersion))
+        {
+            throw new InvalidDataException("实例备份清单版本不受支持或缺少 Minecraft 版本信息。");
+        }
+
         var instanceRoot = Path.GetFullPath(Path.Combine(DataDirectory, "instances"));
+        Directory.CreateDirectory(instanceRoot);
         EnsureNotReparsePoint(instanceRoot);
         var destinationDir = Path.GetFullPath(Path.Combine(instanceRoot, normalizedName));
         EnsureSafeInstanceDirectory(instanceRoot, destinationDir);
+        var stagingDir = Path.GetFullPath(Path.Combine(instanceRoot, $".staging-{Guid.NewGuid():N}"));
 
+        var published = false;
         var profileSaved = false;
         try
         {
-            Directory.CreateDirectory(destinationDir);
+            Directory.CreateDirectory(stagingDir);
             await Task.Run(() =>
             {
                 using var archive = ZipFile.OpenRead(fullArchivePath);
                 long extractedBytes = 0;
                 int extractedCount = 0;
-                var fullDestPrefix = destinationDir.EndsWith(Path.DirectorySeparatorChar)
-                    ? destinationDir
-                    : destinationDir + Path.DirectorySeparatorChar;
+                var fullStagingPrefix = stagingDir.EndsWith(Path.DirectorySeparatorChar)
+                    ? stagingDir
+                    : stagingDir + Path.DirectorySeparatorChar;
 
                 var copyBuffer = new byte[64 * 1024];
                 foreach (var entry in archive.Entries)
@@ -702,8 +740,8 @@ public sealed partial class LauncherService
                         throw new InvalidDataException("实例备份文件数量超过安全上限。");
                     }
 
-                    var targetPath = Path.GetFullPath(Path.Combine(destinationDir, normalized.Replace('/', Path.DirectorySeparatorChar)));
-                    if (!targetPath.StartsWith(fullDestPrefix, StringComparison.OrdinalIgnoreCase))
+                    var targetPath = Path.GetFullPath(Path.Combine(stagingDir, normalized.Replace('/', Path.DirectorySeparatorChar)));
+                    if (!targetPath.StartsWith(fullStagingPrefix, StringComparison.OrdinalIgnoreCase))
                     {
                         throw new InvalidDataException("实例备份包含越界文件路径。");
                     }
@@ -754,6 +792,10 @@ public sealed partial class LauncherService
                 PostExitCommand = string.Empty
             };
 
+            EnsureInstanceDirectoryAvailable(normalizedName);
+            Directory.Move(stagingDir, destinationDir);
+            published = true;
+
             if (!await store.TryCreateProfileAsync(profile, cancellationToken))
             {
                 throw new ProfileNameInUseException(normalizedName);
@@ -766,12 +808,19 @@ public sealed partial class LauncherService
         }
         catch
         {
-            if (!profileSaved && Directory.Exists(destinationDir))
+            if (published && !profileSaved && Directory.Exists(destinationDir))
             {
                 await Task.Run(() => DeleteDirectoryTreeWithoutFollowingLinks(destinationDir), CancellationToken.None);
             }
 
             throw;
+        }
+        finally
+        {
+            if (Directory.Exists(stagingDir))
+            {
+                await Task.Run(() => DeleteDirectoryTreeWithoutFollowingLinks(stagingDir), CancellationToken.None);
+            }
         }
     }
 
@@ -808,10 +857,34 @@ public sealed partial class LauncherService
     public Task CheckpointDatabaseAsync(CancellationToken cancellationToken = default) =>
         store.CheckpointDatabaseAsync(cancellationToken);
 
-    private bool IsDataDirectoryInUse =>
+    public bool IsDataDirectoryInUse =>
         !_activeInstalls.IsEmpty || _downloadTaskRegistry.HasActiveCancellations ||
         !_launchReservations.IsEmpty || !_contentReservations.IsEmpty ||
-        !_deletingProfiles.IsEmpty || !_activeLaunches.IsEmpty;
+        !_deletingProfiles.IsEmpty || !_activeLaunches.IsEmpty ||
+        Volatile.Read(ref _activeStorageOperations) > 0;
+
+    private IDisposable ReserveStorageActivityScope()
+    {
+        TryReserveStorageActivity(() =>
+        {
+            Interlocked.Increment(ref _activeStorageOperations);
+            return true;
+        });
+        return new StorageActivityScope(this);
+    }
+
+    private sealed class StorageActivityScope(LauncherService owner) : IDisposable
+    {
+        private int _disposed;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) == 0)
+            {
+                Interlocked.Decrement(ref owner._activeStorageOperations);
+            }
+        }
+    }
 
     public Task BackupDatabaseToAsync(string targetPath, CancellationToken cancellationToken = default) =>
         store.BackupDatabaseToAsync(targetPath, cancellationToken);

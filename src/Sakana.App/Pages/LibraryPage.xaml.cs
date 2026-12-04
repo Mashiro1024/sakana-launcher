@@ -1247,6 +1247,7 @@ public sealed partial class LibraryPage : Page
             var startInfo = new ProcessStartInfo { FileName = "explorer.exe", UseShellExecute = true };
             startInfo.ArgumentList.Add(instanceGameDirectory);
             Process.Start(startInfo);
+            InteractionSounds.PlayFolder();
         }
         catch (Exception exception)
         {
@@ -1349,11 +1350,12 @@ public sealed partial class LibraryPage : Page
         try
         {
             var desc = await App.CurrentApp.LauncherService.InspectPrismArchiveAsync(archivePath);
+            var suggestedName = InstanceDirectoryName.SuggestForModpack(desc.Name);
             var nameBox = new TextBox
             {
                 Header = "实例名称",
-                Text = desc.Name.Length > 64 ? desc.Name[..64] : desc.Name,
-                MaxLength = 64
+                Text = suggestedName,
+                MaxLength = InstanceDirectoryName.MaximumLength
             };
             var loaderLabel = desc.LoaderType == MinecraftLoaderType.Vanilla
                 ? "原版（Vanilla）"
@@ -1393,9 +1395,13 @@ public sealed partial class LibraryPage : Page
                 DefaultButton = ContentDialogButton.Primary,
                 XamlRoot = XamlRoot
             };
-            if (await DialogHelper.ShowSafeAsync(dialog, XamlRoot) != ContentDialogResult.Primary) return;
+            dialog.PrimaryButtonClick += (_, _) =>
+            {
+                if (string.IsNullOrWhiteSpace(nameBox.Text)) nameBox.Text = suggestedName;
+            };
+            if (!await DialogHelper.ShowInstanceNameFormAsync(dialog, this, nameBox)) return;
 
-            var targetName = string.IsNullOrWhiteSpace(nameBox.Text) ? desc.Name : nameBox.Text.Trim();
+            var targetName = nameBox.Text.Trim();
             using var importCts = new CancellationTokenSource();
             var transientId = ViewModel.BeginTransientImportCard(
                 targetName,
@@ -1550,6 +1556,7 @@ public sealed partial class LibraryPage : Page
                 {
                     var windowId = Microsoft.UI.Win32Interop.GetWindowIdFromWindow(App.CurrentApp.WindowHandle);
                     var folderPicker = new FolderPicker(windowId);
+                    InteractionSounds.PlayFolder();
                     var folder = await folderPicker.PickSingleFolderAsync();
                     if (folder is not null)
                     {
@@ -1704,8 +1711,8 @@ public sealed partial class LibraryPage : Page
         var nameInput = new TextBox
         {
             Header = "实例名称",
-            Text = description.Name.Length <= 64 ? description.Name : description.Name[..64],
-            MaxLength = 64
+            Text = InstanceDirectoryName.SuggestForModpack(description.Name),
+            MaxLength = InstanceDirectoryName.MaximumLength
         };
         var loaderName = description.LoaderType switch
         {
@@ -1769,7 +1776,7 @@ public sealed partial class LibraryPage : Page
             DefaultButton = ContentDialogButton.Primary,
             XamlRoot = XamlRoot
         };
-        if (await DialogHelper.ShowSafeAsync(dialog, XamlRoot) != ContentDialogResult.Primary) return;
+        if (!await DialogHelper.ShowInstanceNameFormAsync(dialog, this, nameInput)) return;
 
         InstanceProfile profile;
         using var importCts = new CancellationTokenSource();
@@ -1860,10 +1867,8 @@ public sealed partial class LibraryPage : Page
         var nameInput = new TextBox
         {
             Header = "实例名称",
-            Text = !string.IsNullOrWhiteSpace(suggestedInstanceName)
-                ? suggestedInstanceName.Length <= 40 ? suggestedInstanceName : suggestedInstanceName[..40]
-                : description.Name.Length <= 40 ? description.Name : description.Name[..40],
-            MaxLength = 40
+            Text = InstanceDirectoryName.SuggestForModpack(string.IsNullOrWhiteSpace(suggestedInstanceName) ? description.Name : suggestedInstanceName),
+            MaxLength = InstanceDirectoryName.MaximumLength
         };
         var loaderName = description.LoaderType switch
         {
@@ -1930,7 +1935,7 @@ public sealed partial class LibraryPage : Page
             XamlRoot = XamlRoot
         };
 
-        if (await DialogHelper.ShowSafeAsync(dialog, XamlRoot) != ContentDialogResult.Primary)
+        if (!await DialogHelper.ShowInstanceNameFormAsync(dialog, this, nameInput))
         {
             return;
         }
@@ -2305,10 +2310,10 @@ public sealed partial class LibraryPage : Page
         };
 
         currentVersionLoad = LoadVersionOptionsAsync();
-        ContentDialogResult? dialogResult;
+        bool confirmed;
         try
         {
-            dialogResult = await DialogHelper.ShowSafeAsync(dialog, XamlRoot);
+            confirmed = await DialogHelper.ShowInstanceNameFormAsync(dialog, this, nameInput);
         }
         finally
         {
@@ -2318,7 +2323,7 @@ public sealed partial class LibraryPage : Page
             loadingCancellation.Dispose();
         }
 
-        if (dialogResult != ContentDialogResult.Primary)
+        if (!confirmed)
         {
             return;
         }

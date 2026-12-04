@@ -11,32 +11,17 @@ public sealed class SqliteLauncherStore : ILauncherStore
     private readonly SemaphoreSlim _initializeLock = new(1, 1);
     private volatile bool _initialized;
 
-    public SqliteLauncherStore(bool useDefaultDataDirectory = false)
+    internal const string DatabaseFileName = "Sakana.db";
+
+    public SqliteLauncherStore(string dataDirectory) : this(dataDirectory, DatabaseFileName)
     {
-        var customRoot = useDefaultDataDirectory ? null : StorageRootConfig.TryGetConfiguredDataDirectory();
-        UsesCustomDataDirectory = customRoot is not null;
-        var sakanaDataDirectory = StorageRootConfig.GetDefaultDataDirectory();
-        var legacyAuroraDataDirectory = Path.Combine(Path.GetDirectoryName(sakanaDataDirectory) ?? sakanaDataDirectory, "Aurora");
-        var sakanaDatabasePath = Path.Combine(sakanaDataDirectory, "Sakana.db");
-        var legacyAuroraDatabasePath = Path.Combine(legacyAuroraDataDirectory, "Aurora.db");
+    }
 
-        // Respect custom root directory if configured; otherwise prefer Sakana while keeping legacy Aurora installs usable.
-        if (!string.IsNullOrWhiteSpace(customRoot))
-        {
-            DataDirectory = customRoot;
-        }
-        else
-        {
-            DataDirectory = useDefaultDataDirectory || File.Exists(StorageRootConfig.GetBootstrapConfigPath()) ||
-                File.Exists(sakanaDatabasePath) || !File.Exists(legacyAuroraDatabasePath)
-                ? sakanaDataDirectory
-                : legacyAuroraDataDirectory;
-        }
-
-        var databasePath = DataDirectory == legacyAuroraDataDirectory
-            ? legacyAuroraDatabasePath
-            : Path.Combine(DataDirectory, "Sakana.db");
-
+    internal SqliteLauncherStore(string dataDirectory, string databaseFileName, bool usesCustomDataDirectory = false)
+    {
+        DataDirectory = dataDirectory;
+        UsesCustomDataDirectory = usesCustomDataDirectory;
+        var databasePath = Path.Combine(dataDirectory, databaseFileName);
         _connectionString = new SqliteConnectionStringBuilder
         {
             DataSource = databasePath,
@@ -75,11 +60,13 @@ public sealed class SqliteLauncherStore : ILauncherStore
             WindowsSecureVault.TryRestrictPathToCurrentUser(logsDir);
 
             await using var connection = await OpenConnectionAsync(cancellationToken);
-            WindowsSecureVault.TryRestrictPathToCurrentUser(new SqliteConnectionStringBuilder(_connectionString).DataSource);
+            var dbFilePath = new SqliteConnectionStringBuilder(_connectionString).DataSource;
+            WindowsSecureVault.TryRestrictPathToCurrentUser(dbFilePath);
 
             await using var command = connection.CreateCommand();
             command.CommandText = "PRAGMA journal_mode = WAL;";
             await command.ExecuteNonQueryAsync(cancellationToken);
+            RestrictSqliteSidecars(dbFilePath);
 
             await using var transaction = connection.BeginTransaction();
             command.Transaction = transaction;
@@ -604,8 +591,32 @@ public sealed class SqliteLauncherStore : ILauncherStore
     }
 
     private static InstanceInstallationRecovery ReadInstallationRecovery(SqliteDataReader reader) => new(
-        reader.IsDBNull(1) ? null : JsonSerializer.Deserialize<InstanceInstallCheckpoint>(reader.GetString(1)),
-        reader.IsDBNull(2) ? null : JsonSerializer.Deserialize<CurseForgeDownloadChecklist>(reader.GetString(2)));
+        TryDeserializeRecovery<InstanceInstallCheckpoint>(reader.IsDBNull(1) ? null : reader.GetString(1)),
+        TryDeserializeRecovery<CurseForgeDownloadChecklist>(reader.IsDBNull(2) ? null : reader.GetString(2)));
+
+    private static T? TryDeserializeRecovery<T>(string? json) where T : class
+    {
+        if (string.IsNullOrWhiteSpace(json)) return null;
+        try
+        {
+            return JsonSerializer.Deserialize<T>(json);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static void RestrictSqliteSidecars(string dbFilePath)
+    {
+        foreach (var sidecar in new[] { dbFilePath + "-wal", dbFilePath + "-shm" })
+        {
+            if (File.Exists(sidecar))
+            {
+                WindowsSecureVault.TryRestrictPathToCurrentUser(sidecar);
+            }
+        }
+    }
 
     public async Task SaveInstallationRecoveryAsync(
         Guid profileId, InstanceProfileState state, string? error, InstanceInstallationRecovery recovery,
@@ -646,8 +657,8 @@ public sealed class SqliteLauncherStore : ILauncherStore
 
         command.CommandText = """
             UPDATE InstanceProfiles
-            SET State = CASE WHEN json_extract(InstallCheckpoint, '$.IsRepair') = 1 THEN 'Installed' ELSE 'Failed' END,
-                LastError = CASE WHEN json_extract(InstallCheckpoint, '$.IsRepair') = 1 THEN NULL
+            SET State = CASE WHEN json_valid(InstallCheckpoint) AND json_extract(InstallCheckpoint, '$.IsRepair') = 1 THEN 'Installed' ELSE 'Failed' END,
+                LastError = CASE WHEN json_valid(InstallCheckpoint) AND json_extract(InstallCheckpoint, '$.IsRepair') = 1 THEN NULL
                                  ELSE 'Installation was interrupted when Sakana closed.' END
             WHERE State = 'Installing' AND Id = $id;
             """;
@@ -999,13 +1010,21 @@ public sealed class SqliteLauncherStore : ILauncherStore
 
     public async Task BackupDatabaseToAsync(string targetPath, CancellationToken cancellationToken = default)
     {
+        await EnsureInitializedAsync(cancellationToken);
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        await WriteDatabaseSnapshotAsync(connection, targetPath, cancellationToken);
+    }
+
+    internal static async Task WriteDatabaseSnapshotAsync(
+        SqliteConnection connection,
+        string targetPath,
+        CancellationToken cancellationToken)
+    {
         ArgumentException.ThrowIfNullOrWhiteSpace(targetPath);
         var fullPath = Path.GetFullPath(targetPath);
         var temporaryPath = $"{fullPath}.{Guid.NewGuid():N}.tmp";
-        await EnsureInitializedAsync(cancellationToken);
         try
         {
-            await using var connection = await OpenConnectionAsync(cancellationToken);
             await using var command = connection.CreateCommand();
             command.CommandText = "VACUUM INTO $path;";
             command.Parameters.AddWithValue("$path", temporaryPath);
@@ -1017,6 +1036,75 @@ public sealed class SqliteLauncherStore : ILauncherStore
         {
             if (File.Exists(temporaryPath)) File.Delete(temporaryPath);
         }
+    }
+
+    public static void RelocateMigratedPaths(string database, string source, string staging, string target)
+    {
+        string? CopiedPath(string? value, string folder)
+        {
+            if (string.IsNullOrWhiteSpace(value) || !Path.IsPathFullyQualified(value)) return null;
+            try
+            {
+                var originalFolder = Path.Combine(source, folder);
+                var relative = Path.GetRelativePath(originalFolder, Path.GetFullPath(value));
+                if (relative is "." or ".." || Path.IsPathRooted(relative) ||
+                    relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal) ||
+                    !File.Exists(Path.Combine(staging, folder, relative))) return null;
+                return Path.Combine(folder, relative);
+            }
+            catch (ArgumentException)
+            {
+                return null;
+            }
+        }
+
+        using var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = database,
+            Mode = SqliteOpenMode.ReadWrite,
+            Pooling = false
+        }.ToString());
+        connection.Open();
+        connection.CreateFunction("relocate_pack", (string? path) => CopiedPath(path, "imports")?.Replace(Path.DirectorySeparatorChar, '/'));
+        connection.CreateFunction("relocate_java", (string? path) => CopiedPath(path, "runtimes") is { } copied ? Path.Combine(target, copied) : null);
+
+        using var transaction = connection.BeginTransaction();
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = "PRAGMA user_version;";
+        var version = Convert.ToInt32(command.ExecuteScalar());
+        if (version >= 8)
+        {
+            command.CommandText = """
+                UPDATE InstanceProfiles SET ModrinthPackPath = relocate_pack(ModrinthPackPath)
+                WHERE relocate_pack(ModrinthPackPath) IS NOT NULL;
+                """;
+            command.ExecuteNonQuery();
+        }
+
+        if (version >= 9)
+        {
+            command.CommandText = """
+                UPDATE InstanceProfiles SET JavaExecutablePath = relocate_java(JavaExecutablePath)
+                WHERE relocate_java(JavaExecutablePath) IS NOT NULL;
+                UPDATE AppSettings SET Value = json_set(Value, '$.JavaExecutablePath', relocate_java(json_extract(Value, '$.JavaExecutablePath')))
+                WHERE Key = 'GlobalLaunchSettings'
+                    AND CASE WHEN json_valid(Value)
+                        THEN relocate_java(json_extract(Value, '$.JavaExecutablePath')) IS NOT NULL ELSE 0 END;
+                """;
+            command.ExecuteNonQuery();
+        }
+
+        if (version >= 11)
+        {
+            command.CommandText = """
+                UPDATE InstanceProfiles SET CurseForgePackPath = relocate_pack(CurseForgePackPath)
+                WHERE relocate_pack(CurseForgePackPath) IS NOT NULL;
+                """;
+            command.ExecuteNonQuery();
+        }
+
+        transaction.Commit();
     }
 
     private async Task<SqliteConnection> OpenConnectionAsync(CancellationToken cancellationToken)

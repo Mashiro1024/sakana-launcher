@@ -5,6 +5,7 @@ namespace Sakana.Application;
 public interface ILauncherService
 {
     string DataDirectory { get; }
+    bool IsDataDirectoryInUse => false;
 
     event Action<InstallationProgress>? InstallationProgressChanged;
     event Action<MinecraftGameProcessStatus>? GameProcessStatusChanged;
