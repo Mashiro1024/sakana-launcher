@@ -16,16 +16,17 @@
         <Grid Grid.Row="1">
             <!-- Settings Home -->
             <ScrollViewer x:Name="SettingsHomePanel" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                <Grid Padding="28,16,28,44">
+                <Grid>
+                <Grid x:Name="ModernSettingsHome" Padding="{ThemeResource SakanaSettingsPageInsets}">
                     <StackPanel MaxWidth="1040" HorizontalAlignment="Stretch" Spacing="12">
                         <StackPanel Spacing="2" Margin="0,0,0,6">
-                            <TextBlock Text="设置" FontSize="26" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
+                            <TextBlock Text="设置" FontSize="{ThemeResource SakanaPageHeadingSize}" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
                             <TextBlock Text="外观、启动参数、网络下载与本地存储。" FontSize="13" Foreground="{ThemeResource SakanaMutedBrush}" />
                         </StackPanel>
 
                         <TextBlock Text="个性化" FontSize="15" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
                         <Button Tag="appearance" Click="OpenSettingsSection_Click" Padding="0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Background="Transparent" BorderThickness="0">
-                            <Border Padding="18,15" CornerRadius="10" Background="{ThemeResource SakanaSurfaceBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
+                            <Border Padding="18,15" CornerRadius="{ThemeResource SakanaRadius10}" Background="{ThemeResource SakanaSurfaceBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
                                 <Grid ColumnSpacing="16">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="Auto" />
@@ -44,7 +45,7 @@
 
                         <TextBlock Text="游戏与启动" FontSize="15" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" Margin="0,8,0,0" />
                         <Button Tag="java-memory" Click="OpenSettingsSection_Click" Padding="0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Background="Transparent" BorderThickness="0">
-                            <Border Padding="18,15" CornerRadius="10" Background="{ThemeResource SakanaSurfaceBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
+                            <Border Padding="18,15" CornerRadius="{ThemeResource SakanaRadius10}" Background="{ThemeResource SakanaSurfaceBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
                                 <Grid ColumnSpacing="16">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="Auto" />
@@ -63,7 +64,7 @@
 
                         <TextBlock Text="网络与系统" FontSize="15" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" Margin="0,8,0,0" />
                         <Button Tag="downloads" Click="OpenSettingsSection_Click" Padding="0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Background="Transparent" BorderThickness="0">
-                            <Border Padding="18,15" CornerRadius="10" Background="{ThemeResource SakanaSurfaceBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
+                            <Border Padding="18,15" CornerRadius="{ThemeResource SakanaRadius10}" Background="{ThemeResource SakanaSurfaceBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
                                 <Grid ColumnSpacing="16">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="Auto" />
@@ -80,7 +81,7 @@
                             </Border>
                         </Button>
                         <Button Tag="proxy" Click="OpenSettingsSection_Click" Padding="0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Background="Transparent" BorderThickness="0">
-                            <Border Padding="18,15" CornerRadius="10" Background="{ThemeResource SakanaSurfaceBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
+                            <Border Padding="18,15" CornerRadius="{ThemeResource SakanaRadius10}" Background="{ThemeResource SakanaSurfaceBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
                                 <Grid ColumnSpacing="16">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="Auto" />
@@ -97,7 +98,7 @@
                             </Border>
                         </Button>
                         <Button Tag="data" Click="OpenSettingsSection_Click" Padding="0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Background="Transparent" BorderThickness="0">
-                            <Border Padding="18,15" CornerRadius="10" Background="{ThemeResource SakanaSurfaceBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
+                            <Border Padding="18,15" CornerRadius="{ThemeResource SakanaRadius10}" Background="{ThemeResource SakanaSurfaceBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
                                 <Grid ColumnSpacing="16">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="Auto" />
@@ -114,7 +115,7 @@
                             </Border>
                         </Button>
                         <Button Tag="about" Click="OpenSettingsSection_Click" Padding="0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Background="Transparent" BorderThickness="0">
-                            <Border Padding="18,15" CornerRadius="10" Background="{ThemeResource SakanaSurfaceBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
+                            <Border Padding="18,15" CornerRadius="{ThemeResource SakanaRadius10}" Background="{ThemeResource SakanaSurfaceBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
                                 <Grid ColumnSpacing="16">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="Auto" />
@@ -132,21 +133,63 @@
                         </Button>
                     </StackPanel>
                 </Grid>
+                <StackPanel x:Name="ClassicSettingsHome" Visibility="Collapsed" Padding="10" Spacing="8">
+                    <TextBlock Text="控制面板" FontWeight="SemiBold" FontSize="18"/>
+                    <Grid ColumnDefinitions="*,*,*" RowDefinitions="Auto,Auto" ColumnSpacing="6" RowSpacing="6">
+                        <Grid.Resources>
+                            <Style TargetType="Button">
+                                <Setter Property="CornerRadius" Value="0"/>
+                                <Setter Property="Background" Value="{ThemeResource ClassicChrome}"/>
+                                <Setter Property="BorderBrush" Value="{ThemeResource ClassicEdge}"/>
+                                <Setter Property="BorderThickness" Value="1,1,2,2"/>
+                                <Setter Property="HorizontalAlignment" Value="Stretch"/>
+                                <Setter Property="MinHeight" Value="46"/>
+                            </Style>
+                        </Grid.Resources>
+                        <Button Tag="appearance" Content="外观与行为" Click="OpenSettingsSection_Click"/>
+                        <Button Grid.Column="1" Tag="java-memory" Content="启动、Java 与窗口" Click="OpenSettingsSection_Click"/>
+                        <Button Grid.Column="2" Tag="downloads" Content="网络与下载" Click="OpenSettingsSection_Click"/>
+                        <Button Grid.Row="1" Tag="proxy" Content="代理服务器" Click="OpenSettingsSection_Click"/>
+                        <Button Grid.Row="1" Grid.Column="1" Tag="data" Content="本地数据" Click="OpenSettingsSection_Click"/>
+                        <Button Grid.Row="1" Grid.Column="2" Tag="about" Content="关于" Click="OpenSettingsSection_Click"/>
+                    </Grid>
+                </StackPanel>
+                </Grid>
             </ScrollViewer>
 
             <!-- Appearance & Behavior -->
             <ScrollViewer x:Name="AppearancePanel" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                <Grid Padding="28,16,28,44">
+                <Grid Padding="{ThemeResource SakanaSettingsPageInsets}">
                     <StackPanel MaxWidth="1040" HorizontalAlignment="Stretch" Spacing="16">
                         <BreadcrumbBar x:Name="AppearanceBreadcrumb" ItemClicked="SettingsBreadcrumb_ItemClicked" />
-                        <Border Padding="18" CornerRadius="10" Background="{ThemeResource SakanaSurfaceBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
+                        <Border Padding="{ThemeResource SakanaSectionPadding}" CornerRadius="{ThemeResource SakanaRadius10}" Background="{ThemeResource SakanaSurfaceBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
+                            <Grid ColumnDefinitions="*,280" ColumnSpacing="24">
+                                <StackPanel Spacing="4" VerticalAlignment="Center">
+                                    <TextBlock Text="窗口布局" FontSize="{ThemeResource SakanaSectionHeadingSize}" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
+                                    <TextBlock Text="经典布局" FontSize="13" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
+                                    <RichTextBlock TextWrapping="Wrap" FontSize="12" Foreground="{ThemeResource SakanaMutedBrush}">
+                                        <Paragraph>
+                                            <Run x:Name="ClassicCreditPrefix" Text="感谢 " />
+                                            <Hyperlink NavigateUri="https://github.com/2QingShui"><Run Text="2QingShui" /></Hyperlink>
+                                            <Run x:Name="ClassicCreditSuffix" Text=" 提出 Windows 95 风格的布局建议。" />
+                                        </Paragraph>
+                                    </RichTextBlock>
+                                </StackPanel>
+                                <ComboBox x:Name="LayoutCombo" Grid.Column="1" SelectionChanged="LayoutCombo_SelectionChanged" DropDownClosed="LayoutCombo_DropDownClosed"
+                                          VerticalAlignment="Center" HorizontalAlignment="Stretch" AutomationProperties.Name="窗口布局">
+                                    <ComboBoxItem Content="现代布局" />
+                                    <ComboBoxItem Content="经典布局" />
+                                </ComboBox>
+                            </Grid>
+                        </Border>
+                        <Border Padding="{ThemeResource SakanaSectionPadding}" CornerRadius="{ThemeResource SakanaRadius10}" Background="{ThemeResource SakanaSurfaceBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
                             <Grid ColumnSpacing="24">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="280" />
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Spacing="4" VerticalAlignment="Center">
-                                    <TextBlock Text="应用主题" FontSize="16" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
+                                    <TextBlock Text="应用主题" FontSize="{ThemeResource SakanaSectionHeadingSize}" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
                                     <TextBlock Text="选择深色、浅色，或跟随 Windows 设置。所有强调色均自动跟随 Windows 系统强调色。" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource SakanaMutedBrush}" />
                                 </StackPanel>
                                 <ComboBox x:Name="ThemeCombo" Grid.Column="1" SelectionChanged="ThemeCombo_SelectionChanged" VerticalAlignment="Center" HorizontalAlignment="Stretch">
@@ -156,20 +199,20 @@
                                 </ComboBox>
                             </Grid>
                         </Border>
-                        <Border Padding="18" CornerRadius="10" Background="{ThemeResource SakanaSurfaceBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
+                        <Border Padding="{ThemeResource SakanaSectionPadding}" CornerRadius="{ThemeResource SakanaRadius10}" Background="{ThemeResource SakanaSurfaceBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
                             <Grid ColumnSpacing="24">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="280" />
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Spacing="4" VerticalAlignment="Center">
-                                    <TextBlock Text="界面语言" FontSize="16" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
+                                    <TextBlock Text="界面语言" FontSize="{ThemeResource SakanaSectionHeadingSize}" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
                                     <TextBlock Text="切换启动器界面显示语言（支持简体中文、繁體中文、English、日本語、한국어、Українська），切换后立即生效。" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource SakanaMutedBrush}" />
                                 </StackPanel>
                                 <ComboBox x:Name="AppLanguageCombo" Tag="LangPreserve" Grid.Column="1" SelectionChanged="AppLanguageCombo_SelectionChanged" VerticalAlignment="Center" HorizontalAlignment="Stretch" />
                             </Grid>
                         </Border>
-                        <Border Padding="18" CornerRadius="10" Background="{ThemeResource SakanaSurfaceBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
+                        <Border Padding="{ThemeResource SakanaSectionPadding}" CornerRadius="{ThemeResource SakanaRadius10}" Background="{ThemeResource SakanaSurfaceBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
                             <StackPanel Spacing="14">
                                 <Grid ColumnSpacing="24">
                                     <Grid.ColumnDefinitions>
@@ -177,13 +220,13 @@
                                         <ColumnDefinition Width="260" />
                                     </Grid.ColumnDefinitions>
                                     <StackPanel Spacing="4" VerticalAlignment="Center">
-                                        <TextBlock Text="界面字体" FontSize="16" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
+                                        <TextBlock Text="界面字体" FontSize="{ThemeResource SakanaSectionHeadingSize}" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
                                         <TextBlock Text="内置开源可商用多语言字体（中文与东亚文字统一使用 Google Noto CJK），切换后立即生效，日志等宽字体不受影响。" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource SakanaMutedBrush}" />
                                     </StackPanel>
                                     <ComboBox x:Name="AppFontCombo" Grid.Column="1" SelectionChanged="AppFontCombo_SelectionChanged" VerticalAlignment="Center" HorizontalAlignment="Stretch" />
                                 </Grid>
 
-                                <Border Tag="FontPreviewPreserve" Padding="14,12" CornerRadius="8" Background="{ThemeResource SakanaSurfaceRaisedBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
+                                <Border Tag="FontPreviewPreserve" Padding="14,12" CornerRadius="{ThemeResource SakanaRadius8}" Background="{ThemeResource SakanaSurfaceRaisedBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
                                     <StackPanel Spacing="6">
                                         <Grid ColumnSpacing="12">
                                             <Grid.ColumnDefinitions>
@@ -193,11 +236,11 @@
                                             <TextBlock
                                                 x:Name="FontPreviewHeadline"
                                                 Text="Sakana Launcher · 我的世界启动器 · マインクラフト · 마인크래프트"
-                                                FontSize="16"
+                                                FontSize="{ThemeResource SakanaSectionHeadingSize}"
                                                 FontWeight="SemiBold"
                                                 TextWrapping="Wrap"
                                                 Foreground="{ThemeResource SakanaTextBrush}" />
-                                            <Border Grid.Column="1" Padding="8,3" CornerRadius="6" Background="{ThemeResource SakanaAccentSoftBrush}" VerticalAlignment="Top">
+                                            <Border Grid.Column="1" Padding="8,3" CornerRadius="{ThemeResource SakanaRadius6}" Background="{ThemeResource SakanaAccentSoftBrush}" VerticalAlignment="Top">
                                                 <TextBlock x:Name="FontPreviewLicenseText" Text="Windows 系统内置字体" FontSize="11" FontWeight="SemiBold" Foreground="{ThemeResource SakanaAccentBrush}" />
                                             </Border>
                                         </Grid>
@@ -217,14 +260,14 @@
                                 </Border>
                             </StackPanel>
                         </Border>
-                        <Border Padding="18" CornerRadius="10" Background="{ThemeResource SakanaSurfaceBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
+                        <Border Padding="{ThemeResource SakanaSectionPadding}" CornerRadius="{ThemeResource SakanaRadius10}" Background="{ThemeResource SakanaSurfaceBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
                             <Grid ColumnSpacing="24">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="280" />
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Spacing="4" VerticalAlignment="Center">
-                                    <TextBlock x:Name="InteractionSoundsLabel" Text="界面音效" FontSize="16" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
+                                    <TextBlock x:Name="InteractionSoundsLabel" Text="界面音效" FontSize="{ThemeResource SakanaSectionHeadingSize}" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
                                     <TextBlock Text="切换页面、翻页或打开文件夹时播放音效。" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource SakanaMutedBrush}" />
                                 </StackPanel>
                                 <ToggleSwitch x:Name="InteractionSoundsToggle" Grid.Column="1" OnContent="已开启" OffContent="已关闭"
@@ -232,14 +275,14 @@
                                               HorizontalAlignment="Left" VerticalAlignment="Center" />
                             </Grid>
                         </Border>
-                        <Border Padding="18" CornerRadius="10" Background="{ThemeResource SakanaSurfaceBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
+                        <Border Padding="{ThemeResource SakanaSectionPadding}" CornerRadius="{ThemeResource SakanaRadius10}" Background="{ThemeResource SakanaSurfaceBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
                             <Grid ColumnSpacing="24">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="280" />
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Spacing="4" VerticalAlignment="Center">
-                                    <TextBlock Text="启动 Minecraft 后" FontSize="16" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
+                                    <TextBlock Text="启动 Minecraft 后" FontSize="{ThemeResource SakanaSectionHeadingSize}" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
                                     <TextBlock Text="设置游戏成功启动后 Sakana 主窗口的行为；如果游戏异常崩溃，窗口会自动还原并弹出崩溃诊断。" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource SakanaMutedBrush}" />
                                 </StackPanel>
                                 <ComboBox x:Name="AfterLaunchBehaviorCombo" Grid.Column="1" SelectionChanged="AfterLaunchBehaviorCombo_SelectionChanged" VerticalAlignment="Center" HorizontalAlignment="Stretch">
@@ -255,8 +298,8 @@
 
             <!-- Merged Launch, Java, Memory & Window Settings -->
             <ScrollViewer x:Name="JavaMemoryPanel" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                <Grid Padding="28,16,28,52">
-                    <StackPanel MaxWidth="1040" HorizontalAlignment="Stretch" Spacing="14">
+                <Grid Padding="{ThemeResource SakanaLaunchSettingsPageInsets}">
+                    <StackPanel MaxWidth="1040" HorizontalAlignment="Stretch" Spacing="{ThemeResource SakanaPageSectionSpacing}">
                         <Grid ColumnSpacing="12">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
@@ -272,12 +315,12 @@
                                 Click="SaveGlobalLaunchSettings_Click"
                                 VerticalAlignment="Center"
                                 Padding="16,8"
-                                Style="{ThemeResource AccentButtonStyle}"
+                                Style="{ThemeResource SakanaPrimaryButtonStyle}"
                                 FontWeight="SemiBold" />
                         </Grid>
 
                         <!-- Memory Card -->
-                        <Border Padding="18" CornerRadius="12" Background="{ThemeResource SakanaSurfaceBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
+                        <Border Padding="{ThemeResource SakanaSectionPadding}" CornerRadius="{ThemeResource SakanaRadius12}" Background="{ThemeResource SakanaSurfaceBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
                             <StackPanel Spacing="12">
                                 <Grid ColumnSpacing="12">
                                     <Grid.ColumnDefinitions>
@@ -285,10 +328,10 @@
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
                                     <StackPanel Spacing="2">
-                                        <TextBlock Text="内存分配" FontSize="16" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
+                                        <TextBlock Text="内存分配" FontSize="{ThemeResource SakanaSectionHeadingSize}" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
                                         <TextBlock Text="自动模式按启用的模组数量和启动时的可用内存分配，最多 16 GB。" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource SakanaMutedBrush}" />
                                     </StackPanel>
-                                    <Border Grid.Column="1" Padding="10,4" CornerRadius="10" Background="{ThemeResource SakanaSurfaceRaisedBrush}" VerticalAlignment="Center">
+                                    <Border Grid.Column="1" Padding="10,4" CornerRadius="{ThemeResource SakanaRadius10}" Background="{ThemeResource SakanaSurfaceRaisedBrush}" VerticalAlignment="Center">
                                         <TextBlock x:Name="SystemMemoryBadgeText" Text="本机内存检测中" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource SakanaMutedBrush}" />
                                     </Border>
                                 </Grid>
@@ -304,6 +347,18 @@
                                     <NumberBox x:Name="GlobalMaxMemoryInput" Grid.Column="2" Header="最大内存 (MB)" Minimum="256" Maximum="65536" SmallChange="512" LargeChange="1024" SpinButtonPlacementMode="Compact" VerticalAlignment="Top" />
                                 </Grid>
 
+                                <StackPanel Spacing="4">
+                                    <TextBlock Text="内存分配建议" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
+                                    <TextBlock x:Name="SystemMemoryAdviceText" TextWrapping="Wrap" FontSize="12" Foreground="{ThemeResource SakanaMutedBrush}" />
+                                    <RichTextBlock TextWrapping="Wrap" FontSize="12" Foreground="{ThemeResource SakanaMutedBrush}">
+                                        <Paragraph>
+                                            <Run x:Name="MemoryCreditPrefix" Text="感谢 " />
+                                            <Hyperlink NavigateUri="https://github.com/Entelechia2048"><Run Text="Entelechia2048" /></Hyperlink>
+                                            <Run x:Name="MemoryCreditSuffix" Text=" 提出内存优化建议。" />
+                                        </Paragraph>
+                                    </RichTextBlock>
+                                </StackPanel>
+
                                 <StackPanel x:Name="MemoryPresetsRow" Orientation="Horizontal" Spacing="6">
                                     <TextBlock Text="快捷最大内存：" FontSize="12" VerticalAlignment="Center" Foreground="{ThemeResource SakanaMutedBrush}" />
                                     <Button Content="2 GB" Tag="2048" Click="ApplyGlobalMemoryPreset_Click" Padding="10,4" FontSize="12" />
@@ -316,7 +371,7 @@
                         </Border>
 
                         <!-- Java Runtime Card -->
-                        <Border Padding="18" CornerRadius="12" Background="{ThemeResource SakanaSurfaceBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
+                        <Border Padding="{ThemeResource SakanaSectionPadding}" CornerRadius="{ThemeResource SakanaRadius12}" Background="{ThemeResource SakanaSurfaceBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
                             <StackPanel Spacing="12">
                                 <Grid ColumnSpacing="12">
                                     <Grid.ColumnDefinitions>
@@ -324,7 +379,7 @@
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
                                     <StackPanel Spacing="2" VerticalAlignment="Center">
-                                        <TextBlock Text="Java 运行时" FontSize="16" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
+                                        <TextBlock Text="Java 运行时" FontSize="{ThemeResource SakanaSectionHeadingSize}" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
                                         <TextBlock Text="自动模式按 Minecraft 版本匹配兼容主版本，缺失时自动下载 Mojang 官方运行时。" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource SakanaMutedBrush}" />
                                     </StackPanel>
                                     <Button Grid.Column="1" Tag="java-runtimes" Content="管理已安装 Java 与下载 →" Click="OpenSettingsSection_Click" VerticalAlignment="Center" />
@@ -348,9 +403,9 @@
                         </Border>
 
                         <!-- Game Window Card -->
-                        <Border Padding="18" CornerRadius="12" Background="{ThemeResource SakanaSurfaceBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
+                        <Border Padding="{ThemeResource SakanaSectionPadding}" CornerRadius="{ThemeResource SakanaRadius12}" Background="{ThemeResource SakanaSurfaceBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
                             <StackPanel Spacing="12">
-                                <TextBlock Text="游戏窗口" FontSize="16" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
+                                <TextBlock Text="游戏窗口" FontSize="{ThemeResource SakanaSectionHeadingSize}" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
                                 <Grid ColumnSpacing="16" RowSpacing="10" HorizontalAlignment="Left">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="Auto" MinWidth="168" />
@@ -372,10 +427,10 @@
                         </Border>
 
                         <!-- Advanced JVM & Lifecycle Hooks Card -->
-                        <Border Padding="18" CornerRadius="12" Background="{ThemeResource SakanaSurfaceBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
+                        <Border Padding="{ThemeResource SakanaSectionPadding}" CornerRadius="{ThemeResource SakanaRadius12}" Background="{ThemeResource SakanaSurfaceBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
                             <StackPanel Spacing="12">
                                 <StackPanel Spacing="2">
-                                    <TextBlock Text="高级 JVM 参数与生命周期命令" FontSize="16" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
+                                    <TextBlock Text="高级 JVM 参数与生命周期命令" FontSize="{ThemeResource SakanaSectionHeadingSize}" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
                                     <TextBlock Text="可一键套用经过验证的 Minecraft GC 性能优化预设，或手动微调参数。" FontSize="12" Foreground="{ThemeResource SakanaMutedBrush}" />
                                 </StackPanel>
 
@@ -403,7 +458,7 @@
                             HorizontalAlignment="Right"
                             Padding="18,9"
                             Margin="0,4,0,8"
-                            Style="{ThemeResource AccentButtonStyle}"
+                            Style="{ThemeResource SakanaPrimaryButtonStyle}"
                             FontWeight="SemiBold" />
                     </StackPanel>
                 </Grid>
@@ -411,7 +466,7 @@
 
             <!-- Java Runtimes -->
             <ScrollViewer x:Name="JavaRuntimesPanel" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                <Grid Padding="28,16,28,44">
+                <Grid Padding="{ThemeResource SakanaSettingsPageInsets}">
                     <StackPanel MaxWidth="1040" HorizontalAlignment="Stretch" Spacing="16">
                         <StackPanel Spacing="2">
                             <BreadcrumbBar x:Name="JavaRuntimesBreadcrumb" ItemClicked="SettingsBreadcrumb_ItemClicked" />
@@ -419,7 +474,7 @@
                         </StackPanel>
 
                         <!-- Detected Local Java Card -->
-                        <Border Padding="18" CornerRadius="12" Background="{ThemeResource SakanaSurfaceBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
+                        <Border Padding="{ThemeResource SakanaSectionPadding}" CornerRadius="{ThemeResource SakanaRadius12}" Background="{ThemeResource SakanaSurfaceBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
                             <StackPanel Spacing="12">
                                 <Grid ColumnSpacing="12">
                                     <Grid.ColumnDefinitions>
@@ -427,7 +482,7 @@
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
                                     <StackPanel Spacing="2" VerticalAlignment="Center">
-                                        <TextBlock Text="本机已安装的 Java" FontSize="16" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
+                                        <TextBlock Text="本机已安装的 Java" FontSize="{ThemeResource SakanaSectionHeadingSize}" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
                                         <TextBlock x:Name="JavaDetectionStatusText" Text="正在准备检测…" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource SakanaMutedBrush}" />
                                     </StackPanel>
                                     <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
@@ -440,10 +495,10 @@
                         </Border>
 
                         <!-- Download Managed Java Runtimes Card (unified visual surface!) -->
-                        <Border Padding="18" CornerRadius="12" Background="{ThemeResource SakanaSurfaceBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
+                        <Border Padding="{ThemeResource SakanaSectionPadding}" CornerRadius="{ThemeResource SakanaRadius12}" Background="{ThemeResource SakanaSurfaceBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
                             <StackPanel Spacing="12">
                                 <StackPanel Spacing="2">
-                                    <TextBlock Text="下载 Minecraft 常用 Java（Mojang 官方运行时）" FontSize="16" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
+                                    <TextBlock Text="下载 Minecraft 常用 Java（Mojang 官方运行时）" FontSize="{ThemeResource SakanaSectionHeadingSize}" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
                                     <TextBlock Text="下载后保存在 Sakana 数据目录中，可随时一键卸载；缺失的主版本已高亮提示。" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource SakanaMutedBrush}" />
                                 </StackPanel>
 
@@ -466,21 +521,21 @@
 
             <!-- Network & Downloads -->
             <ScrollViewer x:Name="DownloadSettingsPanel" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                <Grid Padding="28,16,28,44">
-                    <StackPanel MaxWidth="1040" HorizontalAlignment="Stretch" Spacing="14">
+                <Grid Padding="{ThemeResource SakanaSettingsPageInsets}">
+                    <StackPanel MaxWidth="1040" HorizontalAlignment="Stretch" Spacing="{ThemeResource SakanaPageSectionSpacing}">
                         <BreadcrumbBar x:Name="DownloadsBreadcrumb" ItemClicked="SettingsBreadcrumb_ItemClicked" />
                         <TextBlock Text="配置下载源、代理与下载连接数。保存后立即生效。" FontSize="13" TextWrapping="Wrap" Foreground="{ThemeResource SakanaMutedBrush}" />
 
-                        <Border Padding="18" CornerRadius="10" Background="{ThemeResource SakanaSurfaceBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
+                        <Border Padding="{ThemeResource SakanaSectionPadding}" CornerRadius="{ThemeResource SakanaRadius10}" Background="{ThemeResource SakanaSurfaceBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
                             <StackPanel Spacing="12">
-                                <TextBlock Text="下载源" FontSize="16" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
+                                <TextBlock Text="下载源" FontSize="{ThemeResource SakanaSectionHeadingSize}" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
                                 <ComboBox x:Name="DownloadSourceCombo" Header="下载与内容查询来源" HorizontalAlignment="Stretch" SelectedIndex="0">
                                     <ComboBoxItem Content="官方优先，镜像备用" Tag="Auto" />
                                     <ComboBoxItem Content="仅使用官方源" Tag="Official" />
                                     <ComboBoxItem Content="使用镜像源" Tag="BmclApi" />
                                 </ComboBox>
                                 <TextBlock Text="BMCLAPI 提供游戏与加载器镜像，MCIM 提供模组查询和允许分发的 CurseForge 下载。" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource SakanaMutedBrush}" />
-                                <Border Padding="14,12" CornerRadius="8" Background="{ThemeResource SakanaSurfaceRaisedBrush}">
+                                <Border Padding="14,12" CornerRadius="{ThemeResource SakanaRadius8}" Background="{ThemeResource SakanaSurfaceRaisedBrush}">
                                     <Grid ColumnSpacing="12">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*" />
@@ -496,7 +551,7 @@
                             </StackPanel>
                         </Border>
 
-                        <Border Padding="18" CornerRadius="10" Background="{ThemeResource SakanaSurfaceBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
+                        <Border Padding="{ThemeResource SakanaSectionPadding}" CornerRadius="{ThemeResource SakanaRadius10}" Background="{ThemeResource SakanaSurfaceBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
                             <StackPanel Spacing="12">
                                 <Grid ColumnSpacing="16">
                                     <Grid.ColumnDefinitions>
@@ -504,10 +559,10 @@
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
                                     <StackPanel Spacing="2">
-                                        <TextBlock Text="最大并发连接数" FontSize="16" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
+                                        <TextBlock Text="最大并发连接数" FontSize="{ThemeResource SakanaSectionHeadingSize}" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
                                         <TextBlock Text="所有下载任务同时使用的连接上限。" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource SakanaMutedBrush}" />
                                     </StackPanel>
-                                    <Border Grid.Column="1" Padding="12,6" CornerRadius="8" Background="{ThemeResource SakanaSurfaceRaisedBrush}" VerticalAlignment="Center">
+                                    <Border Grid.Column="1" Padding="12,6" CornerRadius="{ThemeResource SakanaRadius8}" Background="{ThemeResource SakanaSurfaceRaisedBrush}" VerticalAlignment="Center">
                                         <TextBlock x:Name="DownloadConcurrencyValueText" FontSize="15" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
                                     </Border>
                                 </Grid>
@@ -533,7 +588,7 @@
                             </StackPanel>
                         </Border>
 
-                        <Border Padding="18" CornerRadius="10" Background="{ThemeResource SakanaSurfaceBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
+                        <Border Padding="{ThemeResource SakanaSectionPadding}" CornerRadius="{ThemeResource SakanaRadius10}" Background="{ThemeResource SakanaSurfaceBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
                             <StackPanel Spacing="12">
                                 <Grid ColumnSpacing="16">
                                     <Grid.ColumnDefinitions>
@@ -541,10 +596,10 @@
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
                                     <StackPanel Spacing="2">
-                                        <TextBlock Text="单文件最大连接数" FontSize="16" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
+                                        <TextBlock Text="单文件最大连接数" FontSize="{ThemeResource SakanaSectionHeadingSize}" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
                                         <TextBlock Text="支持分片的文件可使用多个连接，仍受总连接上限限制。" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource SakanaMutedBrush}" />
                                     </StackPanel>
-                                    <Border Grid.Column="1" Padding="12,6" CornerRadius="8" Background="{ThemeResource SakanaSurfaceRaisedBrush}" VerticalAlignment="Center">
+                                    <Border Grid.Column="1" Padding="12,6" CornerRadius="{ThemeResource SakanaRadius8}" Background="{ThemeResource SakanaSurfaceRaisedBrush}" VerticalAlignment="Center">
                                         <TextBlock x:Name="MaxConnectionsPerFileValueText" FontSize="15" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
                                     </Border>
                                 </Grid>
@@ -561,7 +616,7 @@
                             Click="SaveDownloadConcurrency_Click"
                             HorizontalAlignment="Right"
                             Padding="18,9"
-                            Style="{ThemeResource AccentButtonStyle}"
+                            Style="{ThemeResource SakanaPrimaryButtonStyle}"
                             FontWeight="SemiBold" />
                     </StackPanel>
                 </Grid>
@@ -569,7 +624,7 @@
 
             <!-- Proxy Server Settings -->
             <ScrollViewer x:Name="ProxySettingsPanel" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                <Grid Padding="28,16,28,44">
+                <Grid Padding="{ThemeResource SakanaSettingsPageInsets}">
                     <StackPanel MaxWidth="1040" HorizontalAlignment="Stretch" Spacing="16">
                         <BreadcrumbBar x:Name="ProxyBreadcrumb" ItemClicked="SettingsBreadcrumb_ItemClicked" />
 
@@ -578,7 +633,7 @@
                             <TextBlock Text="此设定仅用于启动器。Minecraft 本身不接受代理设置。" FontSize="13" TextWrapping="Wrap" Foreground="{ThemeResource SakanaMutedBrush}" />
                         </StackPanel>
 
-                        <Border Padding="18" CornerRadius="10" Background="{ThemeResource SakanaSurfaceBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
+                        <Border Padding="{ThemeResource SakanaSectionPadding}" CornerRadius="{ThemeResource SakanaRadius10}" Background="{ThemeResource SakanaSurfaceBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
                             <StackPanel Spacing="10">
                                 <TextBlock Text="类型" FontSize="15" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
                                 <StackPanel Spacing="4">
@@ -590,7 +645,7 @@
                             </StackPanel>
                         </Border>
 
-                        <Border Padding="18" CornerRadius="10" Background="{ThemeResource SakanaSurfaceBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
+                        <Border Padding="{ThemeResource SakanaSectionPadding}" CornerRadius="{ThemeResource SakanaRadius10}" Background="{ThemeResource SakanaSurfaceBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
                             <StackPanel Spacing="12">
                                 <TextBlock Text="地址及端口" FontSize="15" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
                                 <Grid ColumnSpacing="12">
@@ -615,7 +670,7 @@
                             </StackPanel>
                         </Border>
 
-                        <Border Padding="18" CornerRadius="10" Background="{ThemeResource SakanaSurfaceBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
+                        <Border Padding="{ThemeResource SakanaSectionPadding}" CornerRadius="{ThemeResource SakanaRadius10}" Background="{ThemeResource SakanaSurfaceBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
                             <StackPanel Spacing="12">
                                 <Grid ColumnSpacing="12">
                                     <Grid.ColumnDefinitions>
@@ -675,7 +730,7 @@
                                     Content="保存代理设置"
                                     Click="SaveProxySettings_Click"
                                     Padding="18,9"
-                                    Style="{ThemeResource AccentButtonStyle}"
+                                    Style="{ThemeResource SakanaPrimaryButtonStyle}"
                                     FontWeight="SemiBold" />
                             </StackPanel>
                         </Grid>
@@ -685,14 +740,14 @@
 
             <!-- Local Data Management -->
             <ScrollViewer x:Name="DataPanel" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                <Grid Padding="28,16,28,44">
-                    <StackPanel MaxWidth="1040" HorizontalAlignment="Stretch" Spacing="14">
+                <Grid Padding="{ThemeResource SakanaSettingsPageInsets}">
+                    <StackPanel MaxWidth="1040" HorizontalAlignment="Stretch" Spacing="{ThemeResource SakanaPageSectionSpacing}">
                         <BreadcrumbBar x:Name="DataBreadcrumb" ItemClicked="SettingsBreadcrumb_ItemClicked" />
                         <TextBlock Text="管理实例与游戏文件存储位置，统计磁盘占用并清理缓存。" FontSize="13" Foreground="{ThemeResource SakanaMutedBrush}" />
 
-                        <Border Padding="18" CornerRadius="10" Background="{ThemeResource SakanaSurfaceBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
+                        <Border Padding="{ThemeResource SakanaSectionPadding}" CornerRadius="{ThemeResource SakanaRadius10}" Background="{ThemeResource SakanaSurfaceBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
                             <StackPanel Spacing="10">
-                                <TextBlock Text="数据与实例目录" FontSize="16" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
+                                <TextBlock Text="数据与实例目录" FontSize="{ThemeResource SakanaSectionHeadingSize}" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
                                 <Grid ColumnSpacing="8">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*" />
@@ -700,7 +755,7 @@
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
                                     <TextBox x:Name="DataDirectoryText" IsReadOnly="True" IsTabStop="True" />
-                                    <Button Grid.Column="1" Content="打开目录" Click="OpenDataDirectory_Click" Style="{ThemeResource AccentButtonStyle}" />
+                                    <Button Grid.Column="1" Content="打开目录" Click="OpenDataDirectory_Click" Style="{ThemeResource SakanaPrimaryButtonStyle}" />
                                     <Button Grid.Column="2" Content="复制路径" Click="CopyDataDirectory_Click" />
                                 </Grid>
                                 <StackPanel Orientation="Horizontal" Spacing="8">
@@ -711,7 +766,7 @@
                             </StackPanel>
                         </Border>
 
-                        <Border Padding="18" CornerRadius="10" Background="{ThemeResource SakanaSurfaceBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
+                        <Border Padding="{ThemeResource SakanaSectionPadding}" CornerRadius="{ThemeResource SakanaRadius10}" Background="{ThemeResource SakanaSurfaceBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
                             <StackPanel Spacing="12">
                                 <Grid ColumnSpacing="12">
                                     <Grid.ColumnDefinitions>
@@ -719,7 +774,7 @@
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
                                     <StackPanel Spacing="2">
-                                        <TextBlock Text="磁盘空间占用" FontSize="16" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
+                                        <TextBlock Text="磁盘空间占用" FontSize="{ThemeResource SakanaSectionHeadingSize}" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
                                         <TextBlock x:Name="StorageTotalText" Text="正在统计目录大小…" FontSize="12" Foreground="{ThemeResource SakanaMutedBrush}" />
                                     </StackPanel>
                                     <Button x:Name="RefreshStorageButton" Grid.Column="1" Content="刷新统计" Click="RefreshStorage_Click" VerticalAlignment="Center" />
@@ -729,15 +784,15 @@
                             </StackPanel>
                         </Border>
 
-                        <Border Padding="18" CornerRadius="10" Background="{ThemeResource SakanaSurfaceBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
+                        <Border Padding="{ThemeResource SakanaSectionPadding}" CornerRadius="{ThemeResource SakanaRadius10}" Background="{ThemeResource SakanaSurfaceBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
                             <StackPanel Spacing="10">
-                                <TextBlock Text="清理缓存与残留文件" FontSize="16" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
+                                <TextBlock Text="清理缓存与残留文件" FontSize="{ThemeResource SakanaSectionHeadingSize}" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
                                 <TextBlock Text="清理不会影响你的游戏实例、模组、世界存档或账户登录信息。" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource SakanaMutedBrush}" />
                                 <CheckBox x:Name="CleanDownloadCacheCheckBox" Content="清理临时下载缓存（downloads 目录）" IsChecked="True" />
                                 <CheckBox x:Name="CleanOrphanPartCheckBox" Content="清理中断下载残留的 .part / .tmp 临时文件" IsChecked="True" />
                                 <CheckBox x:Name="CleanOldLogsCheckBox" Content="清理 7 天前的历史启动器日志" IsChecked="True" />
                                 <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,4,0,0">
-                                    <Button x:Name="CleanupLocalDataButton" Content="一键清理所选内容" Click="CleanupLocalData_Click" Style="{ThemeResource AccentButtonStyle}" />
+                                    <Button x:Name="CleanupLocalDataButton" Content="一键清理所选内容" Click="CleanupLocalData_Click" Style="{ThemeResource SakanaPrimaryButtonStyle}" />
                                     <TextBlock x:Name="CleanupSummaryText" VerticalAlignment="Center" FontSize="12" Foreground="{ThemeResource SakanaMutedBrush}" />
                                 </StackPanel>
                             </StackPanel>
@@ -748,17 +803,17 @@
 
             <!-- About -->
             <ScrollViewer x:Name="AboutPanel" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                <Grid Padding="28,16,28,44">
+                <Grid Padding="{ThemeResource SakanaSettingsPageInsets}">
                     <StackPanel MaxWidth="1040" HorizontalAlignment="Stretch" Spacing="16">
                         <BreadcrumbBar x:Name="AboutBreadcrumb" ItemClicked="SettingsBreadcrumb_ItemClicked" />
                         <TextBlock Text="Sakana Launcher 的项目、版本与开源许可信息。" FontSize="13" Foreground="{ThemeResource SakanaMutedBrush}" />
-                        <Border Padding="26" CornerRadius="12" Background="{ThemeResource SakanaSurfaceBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
+                        <Border Padding="26" CornerRadius="{ThemeResource SakanaRadius12}" Background="{ThemeResource SakanaSurfaceBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
                             <StackPanel Spacing="16">
                                 <StackPanel HorizontalAlignment="Center" Spacing="10">
                                     <Image Source="ms-appx:///Assets/AppLogo.png" Width="76" Height="76" HorizontalAlignment="Center" />
                                     <TextBlock Text="Sakana Launcher" FontSize="24" FontWeight="SemiBold" HorizontalAlignment="Center" Foreground="{ThemeResource SakanaTextBrush}" />
                                     <TextBlock x:Name="AppVersionText" Text="Sakana" FontSize="13" HorizontalAlignment="Center" Foreground="{ThemeResource SakanaMutedBrush}" />
-                                    <Button x:Name="CheckForUpdatesButton" Content="检查更新" Click="CheckForUpdates_Click" Style="{ThemeResource AccentButtonStyle}" HorizontalAlignment="Center" Margin="0,4,0,0" />
+                                    <Button x:Name="CheckForUpdatesButton" Content="检查更新" Click="CheckForUpdates_Click" Style="{ThemeResource SakanaPrimaryButtonStyle}" HorizontalAlignment="Center" Margin="0,4,0,0" />
                                 </StackPanel>
                                 <InfoBar x:Name="UpdateCheckInfoBar" IsOpen="False" Visibility="{x:Bind UpdateCheckInfoBar.IsOpen, Mode=OneWay}" IsClosable="True" Severity="Informational" />
                                 <TextBlock Text="面向 Windows 11 的原生 WinUI 3 Minecraft Java 启动器，融合实例管理、整合包更新、世界备份与模组管理。" FontSize="14" TextWrapping="Wrap" HorizontalAlignment="Center" TextAlignment="Center" Foreground="{ThemeResource SakanaMutedBrush}" />

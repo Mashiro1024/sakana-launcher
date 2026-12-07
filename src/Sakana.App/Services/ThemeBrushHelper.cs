@@ -5,11 +5,13 @@ namespace Sakana.App.Services;
 
 public static class ThemeBrushHelper
 {
+    private static readonly Windows.UI.ViewManagement.AccessibilitySettings Accessibility = new();
+
     public static Brush GetBrush(FrameworkElement? context, string key)
     {
         if (context is not null)
         {
-            var themeKey = context.ActualTheme switch
+            var themeKey = Accessibility.HighContrast ? "HighContrast" : context.ActualTheme switch
             {
                 ElementTheme.Light => "Light",
                 ElementTheme.Dark => "Dark",
@@ -36,12 +38,11 @@ public static class ThemeBrushHelper
         string resourceKey,
         out Brush brush)
     {
-        if (dictionary.ThemeDictionaries.TryGetValue(themeKey, out var themeDictObj) &&
-            themeDictObj is ResourceDictionary themeDict &&
-            themeDict.TryGetValue(resourceKey, out var found) &&
-            found is Brush foundBrush)
+        var candidate = TryGetThemeBrush(dictionary, themeKey, resourceKey) ??
+            TryGetThemeBrush(dictionary, "Default", resourceKey);
+        if (candidate is not null)
         {
-            brush = foundBrush;
+            brush = candidate;
             return true;
         }
 
@@ -56,4 +57,8 @@ public static class ThemeBrushHelper
         brush = null!;
         return false;
     }
+
+    private static Brush? TryGetThemeBrush(ResourceDictionary dictionary, string theme, string key) =>
+        dictionary.ThemeDictionaries.TryGetValue(theme, out var entry) && entry is ResourceDictionary resources &&
+        resources.TryGetValue(key, out var value) ? value as Brush : null;
 }

@@ -72,6 +72,7 @@ public sealed class DownloadTaskItemViewModel : ViewModelBase
     public Visibility WarningBadgeVisibility => _task.State is LauncherDownloadTaskState.Cancelled or LauncherDownloadTaskState.Resumable or
         LauncherDownloadTaskState.AwaitingManualDownloads ? Visibility.Visible : Visibility.Collapsed;
     public Visibility ErrorBadgeVisibility => _task.State == LauncherDownloadTaskState.Failed ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility PreviewBadgeVisibility => _task.State == LauncherDownloadTaskState.Failed ? Visibility.Collapsed : Visibility.Visible;
     public Visibility ProgressVisibility => _task.State == LauncherDownloadTaskState.Running ? Visibility.Visible : Visibility.Collapsed;
     public Visibility CurrentFileVisibility => _task.State == LauncherDownloadTaskState.Running && !string.IsNullOrWhiteSpace(_task.CurrentFile)
         ? Visibility.Visible
@@ -168,6 +169,7 @@ public sealed class DownloadTaskItemViewModel : ViewModelBase
         {
             OnPropertyChanged(nameof(State));
             OnPropertyChanged(nameof(BadgeText));
+            OnPropertyChanged(nameof(PreviewBadgeVisibility));
             OnPropertyChanged(nameof(RunningBadgeVisibility));
             OnPropertyChanged(nameof(CompletedBadgeVisibility));
             OnPropertyChanged(nameof(WarningBadgeVisibility));
@@ -237,6 +239,7 @@ public sealed class DownloadsViewModel : ViewModelBase, IDisposable
     private readonly ILauncherService _launcherService;
     private readonly DispatcherQueue _dispatcherQueue;
     private readonly DispatcherQueueTimer _telemetryTimer;
+    private readonly bool _previewOnly;
     private bool _hasItems;
     private string _summaryText = "当前没有活动或历史任务";
     private bool _hasClearableItems;
@@ -247,10 +250,11 @@ public sealed class DownloadsViewModel : ViewModelBase, IDisposable
     private string _downloadSourceToolTip = string.Empty;
     private bool _disposed;
 
-    public DownloadsViewModel(ILauncherService launcherService, DispatcherQueue dispatcherQueue)
+    public DownloadsViewModel(ILauncherService launcherService, DispatcherQueue dispatcherQueue, bool previewOnly = false)
     {
         _launcherService = launcherService;
         _dispatcherQueue = dispatcherQueue;
+        _previewOnly = previewOnly;
         _telemetryTimer = _dispatcherQueue.CreateTimer();
         _telemetryTimer.Interval = TimeSpan.FromMilliseconds(500);
         _telemetryTimer.IsRepeating = true;
@@ -325,20 +329,20 @@ public sealed class DownloadsViewModel : ViewModelBase, IDisposable
         var sessionTasks = _launcherService.GetDownloadTasks();
         var profilesById = profiles.ToDictionary(profile => profile.Id);
         var trackedProfileIds = new HashSet<Guid>();
-        foreach (var task in sessionTasks)
+        foreach (var sessionTask in sessionTasks)
         {
+            var task = sessionTask;
             if (task.ProfileId is Guid pid)
             {
                 if (!profilesById.TryGetValue(pid, out var profile)) continue;
                 trackedProfileIds.Add(pid);
                 if (task.State is LauncherDownloadTaskState.Resumable or LauncherDownloadTaskState.AwaitingManualDownloads)
                 {
-                    Items.Add(new DownloadTaskItemViewModel(task with { Title = profile.Name }));
-                    continue;
+                    task = task with { Title = profile.Name };
                 }
             }
 
-            Items.Add(new DownloadTaskItemViewModel(task));
+            if (IncludesTask(task)) Items.Add(new DownloadTaskItemViewModel(task));
         }
 
         // Also surface failed/cancelled/interrupted instances from previous sessions so users can retry directly here,
@@ -357,7 +361,7 @@ public sealed class DownloadsViewModel : ViewModelBase, IDisposable
                 _ when profile.LastError == "Installation was interrupted when Sakana closed." => LauncherDownloadTaskState.Resumable,
                 _ => LauncherDownloadTaskState.Failed
             };
-            Items.Add(new DownloadTaskItemViewModel(new LauncherDownloadTask(
+            var task = new LauncherDownloadTask(
                 profile.Id,
                 profile.Id,
                 LauncherDownloadTaskKind.InstanceInstall,
@@ -369,16 +373,23 @@ public sealed class DownloadsViewModel : ViewModelBase, IDisposable
                 null,
                 state == LauncherDownloadTaskState.Resumable ? null : profile.LastError,
                 profile.CreatedAtUtc,
-                CanRetry: state != LauncherDownloadTaskState.Running)));
+                CanRetry: state != LauncherDownloadTaskState.Running);
+            if (IncludesTask(task)) Items.Add(new DownloadTaskItemViewModel(task));
         }
 
         UpdateSummary();
+        if (_previewOnly) return;
         RefreshTelemetry();
         if (!_disposed && !_telemetryTimer.IsRunning)
         {
             _telemetryTimer.Start();
         }
     }
+
+    private bool IncludesTask(LauncherDownloadTask task) => !_previewOnly ||
+        task.State is LauncherDownloadTaskState.Running or LauncherDownloadTaskState.Failed or
+            LauncherDownloadTaskState.Resumable or LauncherDownloadTaskState.AwaitingManualDownloads ||
+        task.State == LauncherDownloadTaskState.Cancelled && task.CanRetry;
 
     private void RefreshTelemetry()
     {
@@ -499,31 +510,36 @@ public sealed class DownloadsViewModel : ViewModelBase, IDisposable
                 continue;
             }
 
-            anyChanged = true;
             var existing = Items.FirstOrDefault(item => item.TaskId == task.TaskId);
             if (existing is not null)
             {
-                existing.Update(task);
+                anyChanged = true;
+                if (IncludesTask(task)) existing.Update(task);
+                else Items.Remove(existing);
+                continue;
             }
-            else
-            {
-                // Replace any prior failed/cancelled or placeholder rows for the same profile & kind when retrying.
-                if (task.ProfileId is Guid pid)
-                {
-                    for (var i = Items.Count - 1; i >= 0; i--)
-                    {
-                        var item = Items[i];
-                        var isPlaceholder = item.TaskId == pid && item.ProfileId == pid;
-                        var isStaleRetryable = task.State == LauncherDownloadTaskState.Running && item.ProfileId == pid &&
-                            item.Kind == task.Kind && item.State is LauncherDownloadTaskState.Failed or LauncherDownloadTaskState.Cancelled;
-                        if (isPlaceholder || isStaleRetryable)
-                        {
-                            Items.RemoveAt(i);
-                        }
-                    }
-                }
 
+            // A task may have already finished when the dispatcher receives its first update.
+            if (task.ProfileId is Guid profileId)
+            {
+                for (var i = Items.Count - 1; i >= 0; i--)
+                {
+                    var item = Items[i];
+                    if (item.ProfileId != profileId || item.Kind != task.Kind || item.StartedAtUtc > task.StartedAtUtc) continue;
+                    var isPlaceholder = item.TaskId == profileId;
+                    var isStaleRetryable = task.State is (LauncherDownloadTaskState.Running or LauncherDownloadTaskState.Completed) &&
+                        item.State is (LauncherDownloadTaskState.Failed or LauncherDownloadTaskState.Cancelled) && !tasks.ContainsKey(item.TaskId);
+                    if (!isPlaceholder && !isStaleRetryable) continue;
+
+                    Items.RemoveAt(i);
+                    anyChanged = true;
+                }
+            }
+
+            if (IncludesTask(task))
+            {
                 Items.Insert(0, new DownloadTaskItemViewModel(task));
+                anyChanged = true;
             }
         }
 

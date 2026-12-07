@@ -147,7 +147,7 @@ public sealed partial class AccountsPage : Page
                         AccountInfoBar.ActionButton = reopenBtn;
                         AccountInfoBar.Severity = InfoBarSeverity.Informational;
                         AccountInfoBar.Title = "等待浏览器完成 Microsoft 授权…";
-                        AccountInfoBar.Message = "完成后会自动回到本窗口。若浏览器提示 redirect_uri 无效，请确认 Entra ID「移动和桌面应用程序」已添加 http://localhost，或直接点击下方「改用设备代码登录」。";
+                        AccountInfoBar.Message = "请在浏览器中完成登录，然后回到启动器。如果授权页没有打开，请点击「重新打开授权页」，也可以选择「改用设备代码登录」。";
                         AccountInfoBar.IsOpen = true;
                     });
                 },
@@ -159,7 +159,6 @@ public sealed partial class AccountsPage : Page
             SetConnected(session.PlayerName);
             _ = LoadActiveAccountAvatarAsync(session.PlayerUuid, session.PlayerName);
             await RefreshSavedAccountsAsync();
-            App.CurrentApp.NotifyAccountStateChanged();
             AccountInfoBar.Severity = InfoBarSeverity.Success;
             AccountInfoBar.Title = "账户已连接";
             AccountInfoBar.Message = AppLanguageService.Format("已通过浏览器安全授权（PKCE）验证 Minecraft Java Edition 资料：{0}。", session.PlayerName);
@@ -302,7 +301,6 @@ public sealed partial class AccountsPage : Page
             SetConnected(session.PlayerName);
             _ = LoadActiveAccountAvatarAsync(session.PlayerUuid, session.PlayerName);
             await RefreshSavedAccountsAsync();
-            App.CurrentApp.NotifyAccountStateChanged();
             AccountInfoBar.Severity = InfoBarSeverity.Success;
             AccountInfoBar.Title = "账户已连接";
             AccountInfoBar.Message = AppLanguageService.Format("已通过设备代码验证 Minecraft Java Edition 资料：{0}。", session.PlayerName);
@@ -344,7 +342,6 @@ public sealed partial class AccountsPage : Page
         {
             await _accountService.SignOutAsync();
             await RefreshAccountStateAsync();
-            App.CurrentApp.NotifyAccountStateChanged();
             AccountInfoBar.Severity = InfoBarSeverity.Success;
             AccountInfoBar.Title = "已退出当前账户";
             AccountInfoBar.Message = "当前账户凭据已从此设备移除；如果还有其他已保存账户，Sakana 已自动切换。";
@@ -408,7 +405,7 @@ public sealed partial class AccountsPage : Page
             {
                 Width = 40,
                 Height = 40,
-                CornerRadius = new CornerRadius(12),
+                CornerRadius = ClassicAppearance.CornerRadius(12),
                 Background = ThemeBrushHelper.GetBrush(this, "SakanaAccentSoftBrush"),
                 VerticalAlignment = VerticalAlignment.Center,
                 Child = new TextBlock
@@ -438,7 +435,7 @@ public sealed partial class AccountsPage : Page
                 nameRow.Children.Add(new Border
                 {
                     Padding = new Thickness(8, 2, 8, 2),
-                    CornerRadius = new CornerRadius(10),
+                    CornerRadius = ClassicAppearance.CornerRadius(10),
                     Background = ThemeBrushHelper.GetBrush(this, "SakanaSuccessSoftBrush"),
                     VerticalAlignment = VerticalAlignment.Center,
                     Child = new TextBlock
@@ -506,7 +503,7 @@ public sealed partial class AccountsPage : Page
             SavedAccountsListPanel.Children.Add(new Border
             {
                 Padding = new Thickness(14, 11, 14, 11),
-                CornerRadius = new CornerRadius(10),
+                CornerRadius = ClassicAppearance.CornerRadius(10),
                 Background = ThemeBrushHelper.GetBrush(this, "SakanaSurfaceRaisedBrush"),
                 Child = rowGrid
             });
@@ -536,7 +533,6 @@ public sealed partial class AccountsPage : Page
         {
             await _accountService.SetActiveAccountAsync(playerUuid);
             await RefreshAccountStateAsync();
-            App.CurrentApp.NotifyAccountStateChanged();
             AccountInfoBar.Severity = InfoBarSeverity.Success;
             AccountInfoBar.Title = "已切换账户";
             AccountInfoBar.Message = "后续启动 Minecraft 时将使用此账户。";
@@ -580,7 +576,6 @@ public sealed partial class AccountsPage : Page
 
             await _accountService.RemoveAccountAsync(playerUuid);
             await RefreshAccountStateAsync();
-            App.CurrentApp.NotifyAccountStateChanged();
             AccountInfoBar.Severity = InfoBarSeverity.Success;
             AccountInfoBar.Title = "账户已移除";
             AccountInfoBar.Message = "该账户的加密登录凭据已从此设备删除。";

@@ -100,7 +100,7 @@ public sealed partial class SakanaNetworkHandler(NetworkRuntimeOptions options, 
     private static readonly Uri McimProbeUri = new($"https://{McimHost}/modrinth/v2/project/sodium");
 
     public static string UserAgentVersion =>
-        typeof(SakanaNetworkHandler).Assembly.GetName().Version?.ToString(3) ?? "26.1.4";
+        typeof(SakanaNetworkHandler).Assembly.GetName().Version?.ToString(3) ?? "26.2.0";
 
     public static void ApplyStandardUserAgent(HttpClient client) => ApplyStandardUserAgent(client.DefaultRequestHeaders);
 

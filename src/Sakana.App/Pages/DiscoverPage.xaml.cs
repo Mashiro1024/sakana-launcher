@@ -108,6 +108,16 @@ public sealed partial class DiscoverPage : Page
     {
         _launcherService = launcherService;
         InitializeComponent();
+        if (App.CurrentApp.IsClassicLayout)
+        {
+            DiscoverHeader.Margin = new Thickness(8, 6, 8, 6);
+            CategoryCapsule.CornerRadius = SearchBox.CornerRadius = FiltersButton.CornerRadius = new CornerRadius(0);
+            Pager.CornerRadius = PrevPageButton.CornerRadius = NextPageButton.CornerRadius = new CornerRadius(0);
+            Pager.HorizontalAlignment = HorizontalAlignment.Right;
+            Pager.Margin = new Thickness(0, 3, 8, 6);
+            Grid.SetRow(Pager, 2);
+            Grid.SetRow(DiscoverInfoBar, 3);
+        }
         Loaded += Page_Loaded;
         Unloaded += Page_Unloaded;
         ActualThemeChanged += Page_ActualThemeChanged;
@@ -611,6 +621,7 @@ public sealed partial class DiscoverPage : Page
     private void RenderProjects(ModrinthProjectSearchPage page, InstanceProfile? target)
     {
         ResultsPanel.Children.Clear();
+        ResultsPanel.Spacing = App.CurrentApp.IsClassicLayout ? 0 : 10;
         foreach (var project in page.Projects)
         {
             ResultsPanel.Children.Add(BuildProjectCard(project, target));
@@ -623,7 +634,9 @@ public sealed partial class DiscoverPage : Page
         var showPager = _currentPage is { PageCount: > 1 };
         Pager.Visibility = showPager ? Visibility.Visible : Visibility.Collapsed;
         // A short scrollable tail keeps the final card clear of the overlay at the bottom.
-        SearchContent.Padding = new Thickness(24, 0, 24, showPager ? 48 : 24);
+        SearchContent.Padding = App.CurrentApp.IsClassicLayout
+            ? new Thickness(8, 0, 8, 6)
+            : new Thickness(24, 0, 24, showPager ? 48 : 24);
         if (_currentPage is { } page)
         {
             PageIndicatorText.Text = $"{page.PageNumber} / {page.PageCount}";
@@ -668,24 +681,26 @@ public sealed partial class DiscoverPage : Page
 
     private Border BuildProjectCard(ModrinthModProject project, InstanceProfile? targetProfile)
     {
+        var classic = App.CurrentApp.IsClassicLayout;
         var isInstalled = _installedProjectIds.Contains(project.ProjectId);
-        var grid = new Grid { ColumnSpacing = 16 };
+        var grid = new Grid { ColumnSpacing = classic ? 8 : 16 };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
         // Icon
+        var iconSize = classic ? 32 : 54;
         var iconContainer = new Border
         {
-            Width = 54,
-            Height = 54,
-            CornerRadius = new CornerRadius(12),
+            Width = iconSize,
+            Height = iconSize,
+            CornerRadius = ClassicAppearance.CornerRadius(12),
             Background = ThemeBrushHelper.GetBrush(this, "SakanaSurfaceRaisedBrush"),
             VerticalAlignment = VerticalAlignment.Top
         };
         if (!string.IsNullOrWhiteSpace(project.IconUrl) && Uri.TryCreate(project.IconUrl, UriKind.Absolute, out var iconUri))
         {
-            iconContainer.Child = new Image { Source = new BitmapImage(iconUri), Width = 54, Height = 54, Stretch = Microsoft.UI.Xaml.Media.Stretch.UniformToFill };
+            iconContainer.Child = new Image { Source = new BitmapImage(iconUri), Width = iconSize, Height = iconSize, Stretch = Microsoft.UI.Xaml.Media.Stretch.UniformToFill };
         }
         else
         {
@@ -695,14 +710,14 @@ public sealed partial class DiscoverPage : Page
         grid.Children.Add(iconContainer);
 
         // Info
-        var info = new StackPanel { Spacing = 5 };
+        var info = new StackPanel { Spacing = classic ? 2 : 5 };
         var titleGrid = new Grid { HorizontalAlignment = HorizontalAlignment.Left, ColumnSpacing = 8 };
         titleGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         titleGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         titleGrid.Children.Add(new TextBlock
         {
             Text = project.Title,
-            FontSize = 16,
+            FontSize = classic ? 14 : 16,
             FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
             Foreground = ThemeBrushHelper.GetBrush(this, "SakanaTextBrush"),
             VerticalAlignment = VerticalAlignment.Center,
@@ -715,7 +730,7 @@ public sealed partial class DiscoverPage : Page
             titleTrailing.Children.Add(new Border
             {
                 Padding = new Thickness(8, 2, 8, 2),
-                CornerRadius = new CornerRadius(10),
+                CornerRadius = ClassicAppearance.CornerRadius(10),
                 Background = ThemeBrushHelper.GetBrush(this, "SakanaSuccessSoftBrush"),
                 VerticalAlignment = VerticalAlignment.Center,
                 Child = new TextBlock
@@ -757,7 +772,7 @@ public sealed partial class DiscoverPage : Page
                 chips.Children.Add(new Border
                 {
                     Padding = new Thickness(8, 2, 8, 2),
-                    CornerRadius = new CornerRadius(8),
+                    CornerRadius = ClassicAppearance.CornerRadius(8),
                     Background = ThemeBrushHelper.GetBrush(this, "SakanaSurfaceRaisedBrush"),
                     Child = new TextBlock
                     {
@@ -775,11 +790,11 @@ public sealed partial class DiscoverPage : Page
         grid.Children.Add(info);
 
         // Actions
-        var actions = new StackPanel { Orientation = Orientation.Vertical, Spacing = 6, VerticalAlignment = VerticalAlignment.Center, MinWidth = 108 };
+        var actions = new StackPanel { Orientation = Orientation.Vertical, Spacing = classic ? 2 : 6, VerticalAlignment = VerticalAlignment.Center, MinWidth = 108 };
         var installBtn = new Button
         {
             Content = isInstalled ? (_activeCategory == "modpack" ? "再次安装" : "重新安装") : (_activeCategory == "modpack" ? "安装整合包" : "一键安装"),
-            Style = isInstalled ? null : (Style)Microsoft.UI.Xaml.Application.Current.Resources["AccentButtonStyle"],
+            Style = isInstalled ? null : (Style)Microsoft.UI.Xaml.Application.Current.Resources["SakanaPrimaryButtonStyle"],
             FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
             HorizontalAlignment = HorizontalAlignment.Stretch
         };
@@ -803,11 +818,11 @@ public sealed partial class DiscoverPage : Page
 
         return new Border
         {
-            Padding = new Thickness(16, 14, 16, 14),
-            CornerRadius = new CornerRadius(12),
+            Padding = classic ? new Thickness(8, 4, 8, 4) : new Thickness(16, 14, 16, 14),
+            CornerRadius = ClassicAppearance.CornerRadius(12),
             Background = ThemeBrushHelper.GetBrush(this, "SakanaSurfaceBrush"),
             BorderBrush = ThemeBrushHelper.GetBrush(this, "SakanaStrokeBrush"),
-            BorderThickness = new Thickness(1),
+            BorderThickness = classic ? new Thickness(0, 0, 0, 1) : new Thickness(1),
             Child = grid
         };
     }
@@ -925,7 +940,7 @@ public sealed partial class DiscoverPage : Page
                 {
                     Width = 220,
                     Height = 124,
-                    CornerRadius = new CornerRadius(10),
+                    CornerRadius = ClassicAppearance.CornerRadius(10),
                     Background = ThemeBrushHelper.GetBrush(this, "SakanaSurfaceRaisedBrush"),
                     Child = new Image { Source = new BitmapImage(uri) { DecodePixelWidth = 360 }, Stretch = Microsoft.UI.Xaml.Media.Stretch.UniformToFill }
                 };
@@ -960,7 +975,7 @@ public sealed partial class DiscoverPage : Page
             panel.Children.Add(new Border
             {
                 Padding = new Thickness(12),
-                CornerRadius = new CornerRadius(10),
+                CornerRadius = ClassicAppearance.CornerRadius(10),
                 Background = ThemeBrushHelper.GetBrush(this, "SakanaSurfaceRaisedBrush"),
                 Child = new TextBlock
                 {
@@ -977,7 +992,7 @@ public sealed partial class DiscoverPage : Page
     private Border BuildMiniBadge(string text) => new()
     {
         Padding = new Thickness(8, 3, 8, 3),
-        CornerRadius = new CornerRadius(8),
+        CornerRadius = ClassicAppearance.CornerRadius(8),
         Background = ThemeBrushHelper.GetBrush(this, "SakanaSurfaceRaisedBrush"),
         Child = new TextBlock { Text = text, FontSize = 11, Foreground = ThemeBrushHelper.GetBrush(this, "SakanaMutedBrush") }
     };

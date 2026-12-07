@@ -411,7 +411,8 @@ public sealed class HomeViewModel : ViewModelBase, IDisposable
         QuickPlayInstance = preferred ?? ProfileSummaries.FirstOrDefault(summary => summary.State == InstanceProfileState.Installed);
     }
 
-    public async Task LaunchInstanceAsync(Guid profileId, CancellationToken cancellationToken = default)
+    public async Task LaunchInstanceAsync(Guid profileId, CancellationToken cancellationToken = default,
+        LaunchMemoryConfirmation? confirmMemory = null)
     {
         var summary = ProfileSummaries.FirstOrDefault(item => item.Id == profileId)
             ?? throw new KeyNotFoundException("找不到所选的 Minecraft 实例。");
@@ -426,10 +427,10 @@ public sealed class HomeViewModel : ViewModelBase, IDisposable
             {
                 throw new MinecraftAccountRequiredException(summary.MinecraftAccountUuid is null
                     ? "请先连接 Microsoft 账户，再启动 Minecraft。"
-                    : "此实例指定的账户需要重新登录。请在账户页重新连接后再启动。");
+                    : "此实例指定的账户需要重新登录。请在账户页重新连接后再启动。", summary.MinecraftAccountUuid);
             }
 
-            var process = await _launcherService.LaunchGameAsync(profileId, session, cancellationToken);
+            var process = await _launcherService.LaunchGameAsync(profileId, session, cancellationToken, confirmMemory: confirmMemory);
             if (!process.HasExited)
             {
                 summary.IsRunning = true;

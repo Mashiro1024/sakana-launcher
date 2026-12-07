@@ -74,6 +74,21 @@ internal static class CoreLauncherTests
                 englishOom.Summary.Contains("Java heap", StringComparison.Ordinal) &&
                 englishOom.EvidenceLine == oomDiag?.EvidenceLine, "Crash diagnosis should localize the message and preserve evidence");
 
+            var nativeOom = MinecraftLogFormatter.Diagnose(MinecraftLogFormatter.FormatEntries(
+                [new(instanceId, "1.21.4", new MinecraftProcessOutput(ts, MinecraftOutputStream.StandardError,
+                    "Native memory allocation (malloc) failed to allocate 1024 bytes"))], "Test"), 1, "en-US");
+            TestRunner.Assert(nativeOom?.Title == "Java could not obtain system memory" &&
+                nativeOom.SuggestedAction.Contains("lower it", StringComparison.Ordinal), "Native allocation failure should not recommend a larger heap");
+            var nonHeapOom = MinecraftLogFormatter.Diagnose(MinecraftLogFormatter.FormatEntries(
+                [new(instanceId, "1.21.4", new MinecraftProcessOutput(ts, MinecraftOutputStream.StandardError,
+                    "java.lang.OutOfMemoryError: Metaspace"))], "Test"), 1, "en-US");
+            TestRunner.Assert(nonHeapOom?.SuggestedAction == "Check the memory error in the log before changing the Java heap limit.",
+                "Metaspace failures should not be diagnosed as Java heap exhaustion");
+            var normalMetaspace = MinecraftLogFormatter.Diagnose(MinecraftLogFormatter.FormatEntries(
+                [new(instanceId, "1.21.4", new MinecraftProcessOutput(ts, MinecraftOutputStream.StandardOutput,
+                    "[12:00:05] [main/INFO]: Metaspace: 28M used"))], "Test"), 0);
+            TestRunner.Assert(normalMetaspace is null, "A normal Metaspace statistic must not be diagnosed as a crash");
+
             var javaVerDiag = MinecraftLogFormatter.Diagnose(
                 MinecraftLogFormatter.FormatEntries([new(instanceId, "1.21", new MinecraftProcessOutput(ts, MinecraftOutputStream.StandardError,
                     "java.lang.UnsupportedClassVersionError: net/minecraft/client/main/Main has been compiled by a more recent version of the Java Runtime (class file version 65.0)"))], "Test"),
@@ -276,8 +291,8 @@ internal static class CoreLauncherTests
             await runner.CheckAsync("Automatic memory is the unsaved default, adapts to mod count and available RAM, and respects manual preference", async () =>
             {
                 TestRunner.Assert((await store.GetSettingsAsync()).GlobalLaunchSettings.UseAutomaticMemory, "Fresh settings did not enable automatic memory");
-                var calculate = typeof(MinecraftLaunchPlanner).GetMethod("CalculateAutomaticMemoryLimitMb", BindingFlags.NonPublic | BindingFlags.Static)!;
-                int Heap(long availableMb, bool modded, int mods, bool is32Bit = false) => (int)calculate.Invoke(null, [availableMb, modded, mods, is32Bit])!;
+                int Heap(long availableMb, bool modded, int mods, bool is32Bit = false) =>
+                    LaunchMemoryAdvisor.Estimate(new SystemMemorySnapshot(64 * 1024, availableMb), modded, mods, is32BitJava: is32Bit).RecommendedMaxMemoryMb;
                 TestRunner.Assert(Heap(24 * 1024, false, 0) == 4096 && Heap(24 * 1024, true, 10) == 6144,
                     "Vanilla and light packs did not get their target heaps");
                 TestRunner.Assert(Heap(16 * 1024, true, 200) == 10240 && Heap(8 * 1024, true, 200) == 6144,
@@ -290,6 +305,25 @@ internal static class CoreLauncherTests
                 var persisted = (await new SqliteLauncherStore(store.DataDirectory).GetSettingsAsync()).GlobalLaunchSettings;
                 TestRunner.Assert(!persisted.UseAutomaticMemory && persisted.MaxMemoryMb == 8192, "A saved manual memory setting was changed");
                 await launcher.SaveGlobalLaunchSettingsAsync(GlobalLaunchSettings.Default);
+            });
+
+            await runner.CheckAsync("Memory preflight uses a shared heap budget and distinguishes zero from an unavailable reading", () =>
+            {
+                var snapshot = new SystemMemorySnapshot(8192, 6144);
+                var safeManual = LaunchMemoryAdvisor.Estimate(snapshot, false, 0, 4352);
+                TestRunner.Assert(!safeManual.NeedsConfirmation && safeManual.PlannedMaxMemoryMb == 4352,
+                    "An intentional manual heap above the vanilla target but within the shared budget should be kept without warning.");
+                var aboveBudget = LaunchMemoryAdvisor.Estimate(snapshot, false, 0, 8192);
+                TestRunner.Assert(aboveBudget.AvailableHeapBudgetMb == 4608 && aboveBudget.RecommendedMaxMemoryMb == 4096 &&
+                    aboveBudget.NeedsConfirmation && aboveBudget.CanUseRecommendation,
+                    "Manual over-budget warning should offer the same recommendation shown in the estimate.");
+                var zero = LaunchMemoryAdvisor.Estimate(new SystemMemorySnapshot(8192, 0), false, 0);
+                TestRunner.Assert(zero.IsLowOnMemory && zero.NeedsConfirmation && !zero.CanUseRecommendation,
+                    "Real zero available memory must prompt rather than fall back as an unknown sample.");
+                var unknown = LaunchMemoryAdvisor.Estimate(default, false, 0);
+                TestRunner.Assert(!unknown.NeedsConfirmation && unknown.SystemMemory.AvailableMb is null && unknown.RecommendedMaxMemoryMb == 3072,
+                    "An unavailable sample is not evidence of memory pressure.");
+                return Task.CompletedTask;
             });
 
             if (OperatingSystem.IsWindows())
@@ -1702,6 +1736,67 @@ internal static class CoreLauncherTests
                 TestRunner.Assert(plan.SensitiveValues.Contains("secret-jwt-token"), "AccessToken must remain registered for redaction");
             });
 
+            await runner.CheckAsync("Bound browser sign-in rejects a different player before saving and preserves the default account", async () =>
+            {
+                const string clientId = "11111111-2222-3333-4444-555555555555";
+                const string aliceUuid = "aaaaaaaa111122223333444444444444";
+                const string bobUuid = "bbbbbbbb111122223333444444444444";
+                var store = new InMemoryTestCredentialStore(string.Empty);
+                var mock = new MultiAccountAuthMockHandler(aliceUuid, bobUuid);
+                using var auth = new HttpClient(mock);
+                using var browser = new HttpClient(new HttpClientHandler { UseProxy = false });
+                var service = new MicrosoftMinecraftAccountService(auth, store);
+                var changes = 0;
+                service.AccountsChanged += _ => changes++;
+
+                async Task<MinecraftAccountSession> SignInAsync(string code, string? expected = null)
+                {
+                    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                    Task? callback = null;
+                    try
+                    {
+                        return await service.SignInWithBrowserPkceAsync(clientId, uri =>
+                        {
+                            var query = System.Web.HttpUtility.ParseQueryString(uri.Query);
+                            var redirect = new UriBuilder(query["redirect_uri"]!)
+                            {
+                                Query = $"code={code}&state={Uri.EscapeDataString(query["state"]!)}"
+                            };
+                            callback = browser.GetStringAsync(redirect.Uri, timeout.Token);
+                        }, timeout.Token, expected);
+                    }
+                    finally
+                    {
+                        if (callback is not null) await callback;
+                    }
+                }
+
+                await SignInAsync("rt-alice", aliceUuid);
+                TestRunner.Assert((await service.GetAccountsAsync(clientId)).Single() is { IsActive: true, PlayerName: "Alice" },
+                    "Recovering the first saved account should make it usable as the default.");
+                var saved = await store.ReadAsync();
+                var writesBefore = store.WriteCount;
+                var changesBefore = changes;
+                var rejected = false;
+                try { await SignInAsync("rt-bob", aliceUuid); }
+                catch (MinecraftAccountMismatchException) { rejected = true; }
+                TestRunner.Assert(rejected && await store.ReadAsync() == saved && store.WriteCount == writesBefore && changes == changesBefore,
+                    "A mismatched player must not modify credentials or publish an account change.");
+
+                var boundUuid = Guid.Parse(bobUuid).ToString("D").ToUpperInvariant();
+                var bob = await SignInAsync("rt-bob", boundUuid);
+                var accounts = await service.GetAccountsAsync(clientId);
+                var requests = mock.TokenRefreshCalls;
+                TestRunner.Assert(accounts.Count == 2 && accounts.Single(account => account.IsActive).PlayerUuid == aliceUuid &&
+                    (await service.GetCurrentSessionAsync(clientId))?.PlayerName == "Alice" &&
+                    await service.GetSessionForAccountAsync(clientId, boundUuid) == bob && mock.TokenRefreshCalls == requests,
+                    "A bound recovery should cache Bob for the instance while Alice stays active.");
+
+                await SignInAsync("rt-bob");
+                TestRunner.Assert((await service.GetAccountsAsync(clientId)).Single(account => account.IsActive).PlayerUuid == bobUuid,
+                    "A regular sign-in from the accounts page should still select the signed-in player.");
+            });
+
             // 39. MicrosoftMinecraftAccountService multi-account session cache retains per-UUID sessions across active switches
             await runner.CheckAsync("MicrosoftMinecraftAccountService caches multiple account sessions concurrently across active switches", async () =>
             {
@@ -1720,6 +1815,8 @@ internal static class CoreLauncherTests
                 var multiMock = new MultiAccountAuthMockHandler(aliceUuid, bobUuid);
                 using var authHttp = new HttpClient(multiMock);
                 var accountSvc = new MicrosoftMinecraftAccountService(authHttp, memCredStore);
+                var accountChanges = new List<IReadOnlyList<MinecraftAccountInfo>>();
+                accountSvc.AccountsChanged += accounts => accountChanges.Add(accounts);
 
                 var sAlice1 = await accountSvc.GetSessionForAccountAsync(clientId, aliceUuid);
                 TestRunner.Assert(sAlice1?.PlayerName == "Alice" && multiMock.TokenRefreshCalls == 1, $"Expected 1 refresh for Alice, got {multiMock.TokenRefreshCalls}");
@@ -1733,6 +1830,25 @@ internal static class CoreLauncherTests
                 var sBobCached = await accountSvc.GetSessionForAccountAsync(clientId, bobUuid);
                 TestRunner.Assert(sAliceCached?.PlayerName == "Alice" && sBobCached?.PlayerName == "Bob" && multiMock.TokenRefreshCalls == 2,
                     $"Expected 0 extra OAuth refreshes when alternating cached accounts, got total={multiMock.TokenRefreshCalls}");
+
+                TestRunner.Assert(accountChanges.Count == 1 && accountChanges[0].Single(account => account.IsActive).PlayerUuid == bobUuid,
+                    "Publish the new active account once, with no notification for token-only refreshes.");
+
+                await accountSvc.SignOutAsync();
+                TestRunner.Assert(accountChanges.Count == 2 && accountChanges[1].Single() is { IsActive: true } remaining &&
+                    remaining.PlayerUuid == aliceUuid, "Signing out of the active account publishes the remaining account.");
+
+                await accountSvc.SignOutAsync();
+                TestRunner.Assert(accountChanges.Count == 3 && accountChanges[2].Count == 0,
+                    "Clearing the last saved account publishes an empty account list.");
+
+                var requestedSignIn = false;
+                try { await accountSvc.GetSessionForAccountAsync(clientId, bobUuid); }
+                catch (MinecraftAccountRequiredException exception) when (exception.PlayerUuid == bobUuid)
+                {
+                    requestedSignIn = true;
+                }
+                TestRunner.Assert(requestedSignIn, "A removed account still bound to an instance should request sign-in for that account.");
             });
 
             // 40. MinecraftProcessRunner mixed UTF-8 + Windows GBK/CP936 console output decoder
@@ -1811,7 +1927,10 @@ internal static class CoreLauncherTests
                 {
                     ProbeOverride = (path, _) => Task.FromResult<JavaInstallation?>(new JavaInstallation("21.0.4", 21, path))
                 };
-                var planner = new MinecraftLaunchPlanner(utfRoot, new MojangMetadataClient(metaHttp, utfRoot), utfJavaMgr);
+                var planner = new MinecraftLaunchPlanner(utfRoot, new MojangMetadataClient(metaHttp, utfRoot), utfJavaMgr)
+                {
+                    ReadMemory = () => new SystemMemorySnapshot(8192, 6144)
+                };
                 var session = new MinecraftAccountSession("PlayerOne", "01234567-89ab-cdef-0123-456789abcdef", "tok", "00000000-0000-0000-0000-000000000001", "msa");
                 var plan = await planner.CreatePlanAsync(utfProfile, session);
 
@@ -1822,6 +1941,29 @@ internal static class CoreLauncherTests
                 var logArg = plan.Arguments.FirstOrDefault(a => a.StartsWith("-Dlog4j.configurationFile=", StringComparison.Ordinal));
                 TestRunner.Assert(logArg is not null && logArg.StartsWith("-Dlog4j.configurationFile=file:///", StringComparison.Ordinal),
                     $"Log4j config argument must use valid file:/// URI to avoid Log4j2 StatusConsoleListener URI parse warnings, got: '{logArg}'");
+
+                var manual = utfProfile with { UseAutomaticMemory = false, MinMemoryMb = 2048, MaxMemoryMb = 8192 };
+                LaunchMemoryAdvice? shownAdvice = null;
+                var oneTime = await planner.CreatePlanAsync(manual, session, confirmMemory: (advice, _) =>
+                {
+                    shownAdvice = advice;
+                    return Task.FromResult(LaunchMemoryDecision.UseRecommendation);
+                });
+                TestRunner.Assert(shownAdvice?.RecommendedMaxMemoryMb == 4096 &&
+                    oneTime.Arguments.Count(a => a.StartsWith("-Xmx", StringComparison.Ordinal)) == 1 &&
+                    oneTime.Arguments.Contains("-Xmx4096m") && oneTime.Arguments.Contains("-Xms512m"),
+                    "The launch must use the exact heap shown in the warning for the one-time choice.");
+                var saved = await planner.CreatePlanAsync(manual, session,
+                    confirmMemory: (_, _) => Task.FromResult(LaunchMemoryDecision.UseConfigured));
+                TestRunner.Assert(saved.Arguments.Contains("-Xmx8192m") && saved.Arguments.Contains("-Xms2048m"),
+                    "Keeping the configured settings after a one-time launch must use the original heap arguments.");
+                try
+                {
+                    await planner.CreatePlanAsync(manual, session,
+                        confirmMemory: (_, _) => Task.FromResult(LaunchMemoryDecision.Cancel));
+                    throw new InvalidOperationException("Cancel must not return a launch plan.");
+                }
+                catch (LaunchMemoryDeclinedException) { }
             });
 
             // 42. LocalMinecraftPackService strips FreshAnimations black squares (■/█), PUA glyphs & § hex codes
@@ -2241,8 +2383,9 @@ internal static class CoreLauncherTests
     private sealed class InMemoryTestCredentialStore(string initialValue) : IMicrosoftCredentialStore
     {
         private string? _value = initialValue;
+        public int WriteCount { get; private set; }
         public Task<string?> ReadAsync(CancellationToken cancellationToken = default) => Task.FromResult(_value);
-        public Task WriteAsync(string value, CancellationToken cancellationToken = default) { _value = value; return Task.CompletedTask; }
+        public Task WriteAsync(string value, CancellationToken cancellationToken = default) { _value = value; WriteCount++; return Task.CompletedTask; }
         public Task ClearAsync(CancellationToken cancellationToken = default) { _value = null; return Task.CompletedTask; }
     }
 

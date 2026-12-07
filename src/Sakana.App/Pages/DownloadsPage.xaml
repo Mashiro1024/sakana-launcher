@@ -5,15 +5,15 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:vm="using:Sakana.App.ViewModels">
     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-        <Grid Padding="28,24,28,36">
-            <StackPanel MaxWidth="1120" HorizontalAlignment="Stretch" Spacing="16">
+        <Grid x:Name="DownloadsBody" Padding="28,24,28,36">
+            <StackPanel x:Name="DownloadStack" MaxWidth="1120" HorizontalAlignment="Stretch" Spacing="16">
                 <Grid ColumnSpacing="12">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
                     <StackPanel Spacing="2">
-                        <TextBlock Text="下载中心" FontSize="26" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
+                        <TextBlock Text="下载中心" FontSize="{ThemeResource SakanaPageHeadingSize}" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
                         <TextBlock Text="{x:Bind ViewModel.SummaryText, Mode=OneWay}" FontSize="13" Foreground="{ThemeResource SakanaMutedBrush}" />
                     </StackPanel>
                     <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
@@ -27,7 +27,7 @@
                 </Grid>
 
                 <!-- Real-Time Network & Thread Telemetry Strip (PCL2-style) -->
-                <Border Padding="16,14" CornerRadius="12" Background="{ThemeResource SakanaSurfaceBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
+                <Border x:Name="TelemetryStrip" Padding="16,14" CornerRadius="{ThemeResource SakanaRadius12}" Background="{ThemeResource SakanaSurfaceBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
                     <Grid ColumnSpacing="16">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
@@ -66,12 +66,12 @@
                 <Border
                     x:Name="EmptyState"
                     Padding="36"
-                    CornerRadius="14"
+                    CornerRadius="{ThemeResource SakanaRadius14}"
                     Background="{ThemeResource SakanaSurfaceBrush}"
                     BorderBrush="{ThemeResource SakanaStrokeBrush}"
                     BorderThickness="1">
                     <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="12" MaxWidth="460">
-                        <Border Width="64" Height="64" CornerRadius="18" Background="{ThemeResource SakanaAccentSoftBrush}" HorizontalAlignment="Center">
+                        <Border Width="64" Height="64" CornerRadius="{ThemeResource SakanaRadius18}" Background="{ThemeResource SakanaAccentSoftBrush}" HorizontalAlignment="Center">
                             <SymbolIcon Symbol="Download" Foreground="{ThemeResource SakanaAccentBrush}" />
                         </Border>
                         <TextBlock Text="暂无活动下载任务" FontSize="22" FontWeight="SemiBold" HorizontalAlignment="Center" Foreground="{ThemeResource SakanaTextBrush}" />
@@ -79,6 +79,40 @@
                     </StackPanel>
                 </Border>
 
+                <StackPanel x:Name="ClassicJobs" Visibility="Collapsed">
+                    <Grid ColumnDefinitions="2*,3*,2*" Padding="8,5" Background="{ThemeResource ClassicChrome}">
+                        <TextBlock Text="名称" FontWeight="SemiBold"/>
+                        <TextBlock Grid.Column="1" Text="进度" FontWeight="SemiBold"/>
+                        <TextBlock Grid.Column="2" Text="状态" FontWeight="SemiBold"/>
+                    </Grid>
+                    <ItemsControl ItemsSource="{x:Bind ViewModel.Items, Mode=OneWay}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="vm:DownloadTaskItemViewModel">
+                                <Border BorderBrush="{ThemeResource ClassicEdge}" BorderThickness="0,0,0,1" Padding="8,6">
+                                    <Grid ColumnDefinitions="2*,3*,2*" ColumnSpacing="8">
+                                        <StackPanel Spacing="2">
+                                            <TextBlock Text="{x:Bind Title, Mode=OneWay}" Tag="LangPreserve" TextWrapping="Wrap"/>
+                                            <TextBlock Text="{x:Bind KindLabel, Mode=OneWay}" FontSize="12"/>
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="1" Spacing="3">
+                                            <TextBlock Text="{x:Bind StageText, Mode=OneWay}" TextWrapping="Wrap"/>
+                                            <TextBlock Text="{x:Bind FilesText, Mode=OneWay}" Visibility="{x:Bind FilesVisibility, Mode=OneWay}" FontSize="12" TextWrapping="Wrap"/>
+                                            <ProgressBar Value="{x:Bind PercentComplete, Mode=OneWay}" IsIndeterminate="{x:Bind IsIndeterminate, Mode=OneWay}"
+                                                         Visibility="{x:Bind ProgressVisibility, Mode=OneWay}"/>
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="2" Spacing="4">
+                                            <TextBlock Text="{x:Bind BadgeText, Mode=OneWay}" TextWrapping="Wrap"/>
+                                            <TextBlock Text="{x:Bind ErrorMessage, Mode=OneWay}" Visibility="{x:Bind ErrorVisibility, Mode=OneWay}" FontSize="12" TextWrapping="Wrap"/>
+                                            <Button Content="取消" Tag="{x:Bind TaskId}" Click="CancelTask_Click" Visibility="{x:Bind CancelVisibility, Mode=OneWay}" CornerRadius="0"/>
+                                            <Button Content="重试" Tag="{x:Bind}" Click="RetryTask_Click" Visibility="{x:Bind RetryVisibility, Mode=OneWay}" CornerRadius="0"/>
+                                            <Button Content="手动下载" Tag="{x:Bind}" Click="ManualDownloads_Click" Visibility="{x:Bind ManualDownloadsVisibility, Mode=OneWay}" CornerRadius="0"/>
+                                        </StackPanel>
+                                    </Grid>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
                 <ItemsControl x:Name="JobsList" ItemsSource="{x:Bind ViewModel.Items, Mode=OneWay}" Visibility="Collapsed">
                     <ItemsControl.ItemsPanel>
                         <ItemsPanelTemplate>
@@ -87,7 +121,7 @@
                     </ItemsControl.ItemsPanel>
                     <ItemsControl.ItemTemplate>
                         <DataTemplate x:DataType="vm:DownloadTaskItemViewModel">
-                            <Border Padding="18" CornerRadius="12" Background="{ThemeResource SakanaSurfaceBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
+                            <Border Padding="{ThemeResource SakanaSectionPadding}" CornerRadius="{ThemeResource SakanaRadius12}" Background="{ThemeResource SakanaSurfaceBrush}" BorderBrush="{ThemeResource SakanaStrokeBrush}" BorderThickness="1">
                                 <StackPanel Spacing="10">
                                     <Grid ColumnSpacing="14">
                                         <Grid.ColumnDefinitions>
@@ -96,26 +130,26 @@
                                             <ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
 
-                                        <Border Width="44" Height="44" CornerRadius="12" Background="{ThemeResource SakanaAccentSoftBrush}" VerticalAlignment="Top">
+                                        <Border Width="44" Height="44" CornerRadius="{ThemeResource SakanaRadius12}" Background="{ThemeResource SakanaAccentSoftBrush}" VerticalAlignment="Top">
                                             <SymbolIcon Symbol="Download" Foreground="{ThemeResource SakanaAccentBrush}" />
                                         </Border>
 
                                         <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="3">
                                             <StackPanel Orientation="Horizontal" Spacing="8">
                                                 <TextBlock Text="{x:Bind Title, Mode=OneWay}" FontSize="15" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" VerticalAlignment="Center" />
-                                                <Border Padding="8,2" CornerRadius="99" Background="{ThemeResource SakanaNeutralBadgeBrush}" VerticalAlignment="Center">
+                                                <Border Padding="8,2" CornerRadius="{ThemeResource SakanaPillRadius}" Background="{ThemeResource SakanaNeutralBadgeBrush}" VerticalAlignment="Center">
                                                     <TextBlock Text="{x:Bind KindLabel}" FontSize="11" Foreground="{ThemeResource SakanaMutedBrush}" />
                                                 </Border>
-                                                <Border Padding="8,2" CornerRadius="99" Background="{ThemeResource SakanaAccentSoftBrush}" Visibility="{x:Bind RunningBadgeVisibility, Mode=OneWay}" VerticalAlignment="Center">
+                                                <Border Padding="8,2" CornerRadius="{ThemeResource SakanaPillRadius}" Background="{ThemeResource SakanaAccentSoftBrush}" Visibility="{x:Bind RunningBadgeVisibility, Mode=OneWay}" VerticalAlignment="Center">
                                                     <TextBlock Text="{x:Bind BadgeText, Mode=OneWay}" FontSize="11" FontWeight="SemiBold" Foreground="{ThemeResource SakanaAccentBrush}" />
                                                 </Border>
-                                                <Border Padding="8,2" CornerRadius="99" Background="{ThemeResource SakanaSuccessSoftBrush}" Visibility="{x:Bind CompletedBadgeVisibility, Mode=OneWay}" VerticalAlignment="Center">
+                                                <Border Padding="8,2" CornerRadius="{ThemeResource SakanaPillRadius}" Background="{ThemeResource SakanaSuccessSoftBrush}" Visibility="{x:Bind CompletedBadgeVisibility, Mode=OneWay}" VerticalAlignment="Center">
                                                     <TextBlock Text="{x:Bind BadgeText, Mode=OneWay}" FontSize="11" FontWeight="SemiBold" Foreground="{ThemeResource SakanaSuccessBrush}" />
                                                 </Border>
-                                                <Border Padding="8,2" CornerRadius="99" Background="{ThemeResource SakanaWarningSoftBrush}" Visibility="{x:Bind WarningBadgeVisibility, Mode=OneWay}" VerticalAlignment="Center">
+                                                <Border Padding="8,2" CornerRadius="{ThemeResource SakanaPillRadius}" Background="{ThemeResource SakanaWarningSoftBrush}" Visibility="{x:Bind WarningBadgeVisibility, Mode=OneWay}" VerticalAlignment="Center">
                                                     <TextBlock Text="{x:Bind BadgeText, Mode=OneWay}" FontSize="11" FontWeight="SemiBold" Foreground="{ThemeResource SakanaWarningBrush}" />
                                                 </Border>
-                                                <Border Padding="8,2" CornerRadius="99" Background="{ThemeResource SakanaErrorSoftBrush}" Visibility="{x:Bind ErrorBadgeVisibility, Mode=OneWay}" VerticalAlignment="Center">
+                                                <Border Padding="8,2" CornerRadius="{ThemeResource SakanaPillRadius}" Background="{ThemeResource SakanaErrorSoftBrush}" Visibility="{x:Bind ErrorBadgeVisibility, Mode=OneWay}" VerticalAlignment="Center">
                                                     <TextBlock Text="{x:Bind BadgeText, Mode=OneWay}" FontSize="11" FontWeight="SemiBold" Foreground="{ThemeResource SakanaErrorBrush}" />
                                                 </Border>
                                             </StackPanel>
@@ -139,13 +173,13 @@
                                                 Content="{x:Bind RetryLabel, Mode=OneWay}"
                                                 Tag="{x:Bind}"
                                                 Click="RetryTask_Click"
-                                                Style="{ThemeResource AccentButtonStyle}"
+                                                Style="{ThemeResource SakanaPrimaryButtonStyle}"
                                                 Visibility="{x:Bind RetryVisibility, Mode=OneWay}" />
                                             <Button
                                                 Content="{x:Bind ManualDownloadsLabel}"
                                                 Tag="{x:Bind}"
                                                 Click="ManualDownloads_Click"
-                                                Style="{ThemeResource AccentButtonStyle}"
+                                                Style="{ThemeResource SakanaPrimaryButtonStyle}"
                                                 Visibility="{x:Bind ManualDownloadsVisibility, Mode=OneWay}" />
                                             <Button
                                                 Content="取消"

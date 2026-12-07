@@ -11,7 +11,9 @@ public sealed record UiPreferences(
     int? WindowY = null,
     string AppFontId = "system",
     string AppLanguageId = "system",
-    bool InteractionSoundsEnabled = false);
+    bool InteractionSoundsEnabled = false,
+    bool UseClassicLayout = false,
+    bool ClassicLibraryIcons = false);
 
 public static class UiPreferencesStore
 {

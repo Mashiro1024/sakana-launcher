@@ -45,6 +45,9 @@ public sealed class MicrosoftMinecraftAccountService(
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, CachedAccountSession> _sessionsByPlayerUuid = new(StringComparer.OrdinalIgnoreCase);
     private volatile IReadOnlyList<MinecraftAccountInfo>? _cachedAccountsSnapshot;
 
+    // Raised while serializing credential-store access. Consumers should dispatch UI work without blocking.
+    public event Action<IReadOnlyList<MinecraftAccountInfo>>? AccountsChanged;
+
     private sealed record CachedAccountSession(MinecraftAccountSession Session, string ClientId, DateTimeOffset ExpiresAtUtc);
 
     private static CancellationTokenSource CreateAuthTimeoutSource(CancellationToken cancellationToken)
@@ -57,7 +60,8 @@ public sealed class MicrosoftMinecraftAccountService(
     public async Task<MinecraftAccountSession> SignInWithBrowserPkceAsync(
         string clientId,
         Action<Uri> openAuthorizationBrowser,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? expectedPlayerUuid = null)
     {
         ArgumentNullException.ThrowIfNull(openAuthorizationBrowser);
         var normalizedClientId = ValidateClientId(clientId);
@@ -99,7 +103,7 @@ public sealed class MicrosoftMinecraftAccountService(
                 throw new InvalidDataException("Microsoft did not issue a refresh token for Sakana. Check the application's offline_access configuration.");
             }
 
-            return await FinalizeSignInAsync(normalizedClientId, oauth, cancellationToken);
+            return await FinalizeSignInAsync(normalizedClientId, oauth, cancellationToken, expectedPlayerUuid);
         }
         finally
         {
@@ -165,15 +169,22 @@ public sealed class MicrosoftMinecraftAccountService(
     private async Task<MinecraftAccountSession> FinalizeSignInAsync(
         string normalizedClientId,
         OAuthTokenResponse oauth,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? expectedPlayerUuid = null)
     {
         var account = await CreateMinecraftSessionAsync(normalizedClientId, oauth.AccessToken, oauth.ExpiresIn, cancellationToken);
+        if (expectedPlayerUuid is not null && !SamePlayerUuid(expectedPlayerUuid, account.Session.PlayerUuid))
+        {
+            throw new MinecraftAccountMismatchException();
+        }
+
         await _sessionLock.WaitAsync(cancellationToken);
         try
         {
             var credentialStoreState = await ReadCredentialStoreAsync(cancellationToken);
+            var makeActive = expectedPlayerUuid is null || credentialStoreState.Accounts.Count == 0;
             UpsertCredential(credentialStoreState, normalizedClientId, oauth.RefreshToken, account.Session);
-            credentialStoreState.ActivePlayerUuid = account.Session.PlayerUuid;
+            if (makeActive) credentialStoreState.ActivePlayerUuid = account.Session.PlayerUuid;
             await SaveCredentialStoreAsync(credentialStoreState, cancellationToken);
             _sessionsByPlayerUuid[account.Session.PlayerUuid] = new CachedAccountSession(
                 account.Session,
@@ -686,16 +697,17 @@ public sealed class MicrosoftMinecraftAccountService(
             var state = await ReadCredentialStoreAsync(cancellationToken);
             var savedCredential = normalizedPlayerUuid is null
                 ? FindActiveCredential(state)
-                : state.Accounts.FirstOrDefault(account => string.Equals(
-                    account.PlayerUuid,
-                    normalizedPlayerUuid,
-                    StringComparison.OrdinalIgnoreCase));
+                : state.Accounts.FirstOrDefault(account =>
+                    string.Equals(account.PlayerUuid, normalizedPlayerUuid, StringComparison.OrdinalIgnoreCase) ||
+                    SamePlayerUuid(account.PlayerUuid, normalizedPlayerUuid));
             if (savedCredential is null)
             {
                 if (normalizedPlayerUuid is not null)
                 {
                     _sessionsByPlayerUuid.TryRemove(normalizedPlayerUuid, out _);
-                    throw new KeyNotFoundException("The Microsoft account selected for this instance is no longer saved. Choose another account in the instance launch settings.");
+                    throw new MinecraftAccountRequiredException(
+                        "The Microsoft account selected for this instance is no longer saved. Sign in again or choose another account in the launch settings.",
+                        normalizedPlayerUuid);
                 }
 
                 _sessionsByPlayerUuid.Clear();
@@ -712,7 +724,8 @@ public sealed class MicrosoftMinecraftAccountService(
 
             if (!string.Equals(savedCredential.ClientId, normalizedClientId, StringComparison.OrdinalIgnoreCase))
             {
-                throw new InvalidOperationException("The configured Microsoft client ID changed. Sign in again with the current ID.");
+                throw new MinecraftAccountRequiredException(
+                    "The configured Microsoft client ID changed. Sign in again with the current ID.", normalizedPlayerUuid);
             }
 
             OAuthTokenResponse oauth;
@@ -1552,7 +1565,7 @@ public sealed class MicrosoftMinecraftAccountService(
 
         if (string.IsNullOrWhiteSpace(value))
         {
-            _cachedAccountsSnapshot = [];
+            PublishAccountsSnapshot([]);
             return new SavedMicrosoftCredentialStore();
         }
 
@@ -1564,7 +1577,7 @@ public sealed class MicrosoftMinecraftAccountService(
             {
                 var parsed = JsonSerializer.Deserialize<SavedMicrosoftCredentialStore>(value, ApiJsonOptions)
                     ?? new SavedMicrosoftCredentialStore();
-                _cachedAccountsSnapshot = ToAccountInfoList(parsed);
+                PublishAccountsSnapshot(ToAccountInfoList(parsed));
                 return parsed;
             }
         }
@@ -1584,20 +1597,30 @@ public sealed class MicrosoftMinecraftAccountService(
         var migrated = new SavedMicrosoftCredentialStore();
         migrated.Accounts.Add(legacyCredential);
         migrated.ActivePlayerUuid = legacyCredential.PlayerUuid;
-        _cachedAccountsSnapshot = ToAccountInfoList(migrated);
+        PublishAccountsSnapshot(ToAccountInfoList(migrated));
         return migrated;
     }
 
     private async Task SaveCredentialStoreAsync(SavedMicrosoftCredentialStore state, CancellationToken cancellationToken)
     {
         await credentialStore.WriteAsync(JsonSerializer.Serialize(state, ApiJsonOptions), cancellationToken);
-        _cachedAccountsSnapshot = ToAccountInfoList(state);
+        PublishAccountsSnapshot(ToAccountInfoList(state));
     }
 
     private async Task ClearCredentialStoreAsync(CancellationToken cancellationToken)
     {
         await credentialStore.ClearAsync(cancellationToken);
-        _cachedAccountsSnapshot = [];
+        PublishAccountsSnapshot([]);
+    }
+
+    private void PublishAccountsSnapshot(IReadOnlyList<MinecraftAccountInfo> accounts)
+    {
+        var previous = _cachedAccountsSnapshot;
+        _cachedAccountsSnapshot = accounts;
+        if (previous is not null && !previous.SequenceEqual(accounts))
+        {
+            AccountsChanged?.Invoke(accounts);
+        }
     }
 
     private static IReadOnlyList<MinecraftAccountInfo> ToAccountInfoList(SavedMicrosoftCredentialStore state)
@@ -1624,6 +1647,9 @@ public sealed class MicrosoftMinecraftAccountService(
                    string.Equals(account.PlayerUuid, state.ActivePlayerUuid, StringComparison.OrdinalIgnoreCase))
                ?? state.Accounts[0];
     }
+
+    private static bool SamePlayerUuid(string? first, string? second) =>
+        Guid.TryParse(first, out var left) && Guid.TryParse(second, out var right) && left == right;
 
     private static void UpsertCredential(
         SavedMicrosoftCredentialStore state,

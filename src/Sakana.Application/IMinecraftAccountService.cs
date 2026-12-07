@@ -4,10 +4,12 @@ namespace Sakana.Application;
 
 public interface IMinecraftAccountService
 {
+    // A bound sign-in must match the requested player and preserve any existing default account.
     Task<MinecraftAccountSession> SignInWithBrowserPkceAsync(
         string clientId,
         Action<Uri> openAuthorizationBrowser,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        string? expectedPlayerUuid = null);
     Task<MicrosoftDeviceCodePrompt> BeginSignInAsync(string clientId, CancellationToken cancellationToken = default);
     Task<MinecraftAccountSession> CompleteSignInAsync(string clientId, MicrosoftDeviceCodePrompt prompt, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<MinecraftAccountInfo>> GetAccountsAsync(string clientId, CancellationToken cancellationToken = default);

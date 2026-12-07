@@ -8,12 +8,12 @@
             <Setter Property="MinHeight" Value="30" />
             <Setter Property="Padding" Value="10,4" />
             <Setter Property="FontSize" Value="13" />
-            <Setter Property="CornerRadius" Value="15" />
+            <Setter Property="CornerRadius" Value="{ThemeResource SakanaRadius15}" />
         </Style>
         <Style x:Key="DiscoverTargetPickerStyle" TargetType="ComboBox">
             <Setter Property="HorizontalAlignment" Value="Stretch" />
             <Setter Property="FontSize" Value="12" />
-            <Setter Property="CornerRadius" Value="16" />
+            <Setter Property="CornerRadius" Value="{ThemeResource SakanaRadius16}" />
             <Setter Property="Background" Value="{ThemeResource SakanaPagerSurfaceBrush}" />
             <Setter Property="BorderBrush" Value="{ThemeResource ControlStrokeColorDefaultBrush}" />
         </Style>
@@ -22,12 +22,12 @@
         </DataTemplate>
     </Page.Resources>
 
-    <Grid RowDefinitions="Auto,*,Auto">
+    <Grid RowDefinitions="Auto,*,Auto,Auto">
         <Grid x:Name="DiscoverHeader" RowDefinitions="Auto,Auto,Auto" MaxWidth="1180" Margin="24,12,24,10"
               SizeChanged="DiscoverHeader_SizeChanged">
             <Border x:Name="CategoryCapsule" HorizontalAlignment="Left" VerticalAlignment="Center" Padding="2"
                     Background="{ThemeResource SakanaPagerSurfaceBrush}" BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
-                    BorderThickness="1" CornerRadius="18" SizeChanged="DiscoverHeader_SizeChanged">
+                    BorderThickness="1" CornerRadius="{ThemeResource SakanaRadius18}" SizeChanged="DiscoverHeader_SizeChanged">
                 <SelectorBar x:Name="CategoryBar" Padding="0" SelectionChanged="CategoryBar_SelectionChanged">
                     <SelectorBarItem x:Name="CatModpack" Text="整合包" Tag="modpack" Style="{StaticResource DiscoverCategoryStyle}" />
                     <SelectorBarItem x:Name="CatMod" Text="模组" Tag="mod" Style="{StaticResource DiscoverCategoryStyle}" />
@@ -40,11 +40,11 @@
             <Grid x:Name="SearchTools" HorizontalAlignment="Right" VerticalAlignment="Center" Width="344"
                   ColumnDefinitions="*,Auto" ColumnSpacing="8">
                 <AutoSuggestBox x:Name="SearchBox" PlaceholderText="搜索 Modrinth 项目…" QueryIcon="Find"
-                                CornerRadius="18" VerticalAlignment="Center"
+                                CornerRadius="{ThemeResource SakanaRadius18}" VerticalAlignment="Center"
                                 Background="{ThemeResource SakanaPagerSurfaceBrush}"
                                 BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
                                 QuerySubmitted="SearchBox_QuerySubmitted" />
-                <Button x:Name="FiltersButton" Grid.Column="1" CornerRadius="18" MinHeight="34" Padding="10,3"
+                <Button x:Name="FiltersButton" Grid.Column="1" CornerRadius="{ThemeResource SakanaRadius18}" MinHeight="34" Padding="10,3"
                         Background="{ThemeResource SakanaPagerSurfaceBrush}"
                         BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
                         ToolTipService.ToolTip="筛选与排序">
@@ -121,18 +121,18 @@
             </Grid>
         </ScrollViewer>
         <Border x:Name="Pager" Grid.Row="1" Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Bottom"
-                Margin="0,0,0,10" CornerRadius="18" Padding="2" Background="{ThemeResource SakanaPagerSurfaceBrush}"
+                Margin="0,0,0,10" CornerRadius="{ThemeResource SakanaRadius18}" Padding="2" Background="{ThemeResource SakanaPagerSurfaceBrush}"
                 BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}" BorderThickness="1">
             <StackPanel Orientation="Horizontal" Spacing="3">
                 <Button x:Name="PrevPageButton" Style="{ThemeResource SubtleButtonStyle}" Width="32" Height="30" MinWidth="0" MinHeight="0"
-                        Padding="0" CornerRadius="15" Click="PrevPage_Click" IsEnabled="False"
+                        Padding="0" CornerRadius="{ThemeResource SakanaRadius15}" Click="PrevPage_Click" IsEnabled="False"
                         AutomationProperties.Name="上一页" ToolTipService.ToolTip="上一页">
                     <FontIcon Glyph="&#xE76B;" FontSize="11" />
                 </Button>
                 <TextBlock x:Name="PageIndicatorText" AutomationProperties.LiveSetting="Polite" FontSize="12"
                            VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
                 <Button x:Name="NextPageButton" Style="{ThemeResource SubtleButtonStyle}" Width="32" Height="30" MinWidth="0" MinHeight="0"
-                        Padding="0" CornerRadius="15" Click="NextPage_Click" IsEnabled="False"
+                        Padding="0" CornerRadius="{ThemeResource SakanaRadius15}" Click="NextPage_Click" IsEnabled="False"
                         AutomationProperties.Name="下一页" ToolTipService.ToolTip="下一页">
                     <FontIcon Glyph="&#xE76C;" FontSize="11" />
                 </Button>

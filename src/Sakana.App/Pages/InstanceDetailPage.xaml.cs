@@ -11,6 +11,7 @@ using Sakana.Application;
 using Sakana.App.Services;
 using Sakana.App.ViewModels;
 using Sakana.Domain;
+using Sakana.Minecraft;
 using Windows.ApplicationModel.DataTransfer;
 
 namespace Sakana.App.Pages;
@@ -18,6 +19,7 @@ namespace Sakana.App.Pages;
 public sealed partial class InstanceDetailPage : Page
 {
     private const int MaxEmbeddedLogLines = 3000;
+    private const double WideLayoutWidth = 720; // Effective width of the detail cards, excluding the page insets.
     private readonly ILauncherService _launcherService;
     private readonly IMinecraftAccountService _accountService;
     private readonly DispatcherQueue _dispatcherQueue;
@@ -30,11 +32,15 @@ public sealed partial class InstanceDetailPage : Page
 
     private Guid _profileId;
     private string _initialTab = "overview";
+    private ClassicLibraryNavArgs? _classicParent;
     private InstanceProfile? _profile;
+    internal string? ClassicInstanceName => _profile?.Name;
+    internal event Action<InstanceDetailPage>? ClassicInstanceNameChanged;
     private InstancePlaytimeStats? _playtime;
     private bool _supportsQuickPlay;
     private bool _suppressVersionEvents;
     private bool _suppressTabEvents;
+    private bool? _isCompactLayout;
 
     private List<MinecraftModFile> _installedMods = [];
     private Dictionary<string, ModrinthTrackedModInfo> _trackedModsByFile = new(StringComparer.OrdinalIgnoreCase);
@@ -101,6 +107,7 @@ public sealed partial class InstanceDetailPage : Page
         {
             _profileId = navArgs.ProfileId;
             _initialTab = navArgs.InitialTab;
+            _classicParent = navArgs.ClassicParent;
         }
         else if (e.Parameter is Guid id)
         {
@@ -112,9 +119,29 @@ public sealed partial class InstanceDetailPage : Page
     private async void Page_Loaded(object sender, RoutedEventArgs e)
     {
         _isUnloaded = false;
+        UpdateDetailLayout(DetailLayout.ActualWidth);
         await ReloadProfileAsync();
         if (_isUnloaded) return;
         SelectInitialTab(_initialTab);
+    }
+
+    private void DetailLayout_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (e.NewSize.Width != e.PreviousSize.Width)
+        {
+            UpdateDetailLayout(e.NewSize.Width);
+        }
+    }
+
+    private void UpdateDetailLayout(double width)
+    {
+        if (width <= 0) return;
+        var padding = DetailLayout.Padding;
+        var compact = width - padding.Left - padding.Right < WideLayoutWidth;
+        if (_isCompactLayout != compact && VisualStateManager.GoToState(this, compact ? "CompactState" : "WideState", false))
+        {
+            _isCompactLayout = compact;
+        }
     }
 
     private void Page_Unloaded(object sender, RoutedEventArgs e)
@@ -155,17 +182,18 @@ public sealed partial class InstanceDetailPage : Page
             _ => TabOverview
         };
 
-        _suppressTabEvents = true;
-        DetailTabBar.SelectedItem = target;
-        _suppressTabEvents = false;
-        SwitchToTab(target.Tag?.ToString() ?? "overview");
+        SelectDetailTab(target);
     }
 
     private void DetailBreadcrumb_ItemClicked(BreadcrumbBar sender, BreadcrumbBarItemClickedEventArgs args)
     {
         if (args.Index == 0)
         {
-            if (Frame.CanGoBack)
+            if (App.CurrentApp.IsClassicLayout)
+            {
+                App.CurrentApp.RequestNavigation("library", _classicParent);
+            }
+            else if (Frame.CanGoBack)
             {
                 Frame.GoBack();
             }
@@ -206,7 +234,9 @@ public sealed partial class InstanceDetailPage : Page
         if (_profile is null) return;
 
         DetailBreadcrumb.ItemsSource = new[] { AppLanguageService.T("实例库"), _profile.Name };
+        var nameChanged = InstanceTitleText.Text != _profile.Name;
         InstanceTitleText.Text = _profile.Name;
+        if (nameChanged) ClassicInstanceNameChanged?.Invoke(this);
 
         var loaderText = _profile.LoaderType == MinecraftLoaderType.Vanilla
             ? "原版（Vanilla）"
@@ -310,9 +340,35 @@ public sealed partial class InstanceDetailPage : Page
 
     private void DetailTabBar_SelectionChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
     {
-        if (!IsLoaded || _suppressTabEvents || sender.SelectedItem is not SelectorBarItem item)
+        if (CanHandleTabSelection() && sender.SelectedItem is { } item)
         {
-            return;
+            SelectDetailTab(item);
+        }
+    }
+
+    private void DetailTabPicker_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!CanHandleTabSelection() || sender is not ComboBox picker) return;
+        var index = picker.SelectedIndex;
+        if (index >= 0 && index < DetailTabBar.Items.Count)
+        {
+            SelectDetailTab(DetailTabBar.Items[index]);
+        }
+    }
+
+    private bool CanHandleTabSelection() => IsLoaded && !_suppressTabEvents && !AppLanguageService.IsApplyingLanguage;
+
+    private void SelectDetailTab(SelectorBarItem item)
+    {
+        _suppressTabEvents = true;
+        try
+        {
+            DetailTabBar.SelectedItem = item;
+            DetailTabPicker.SelectedIndex = DetailTabBar.Items.IndexOf(item);
+        }
+        finally
+        {
+            _suppressTabEvents = false;
         }
 
         SwitchToTab(item.Tag?.ToString() ?? "overview");
@@ -807,7 +863,7 @@ public sealed partial class InstanceDetailPage : Page
         return new Border
         {
             Padding = new Thickness(12, 9, 12, 9),
-            CornerRadius = new CornerRadius(10),
+            CornerRadius = ClassicAppearance.CornerRadius(10),
             Background = ThemeBrushHelper.GetBrush(this, "SakanaSurfaceRaisedBrush"),
             Child = grid
         };
@@ -844,32 +900,46 @@ public sealed partial class InstanceDetailPage : Page
 
     private async Task LaunchWithQuickPlayAsync(MinecraftQuickPlayTarget? target, string? targetDisplayName = null)
     {
-        if (_profile is null) return;
+        if (_profile is not { } profile) return;
         try
         {
             PrimaryActionButton.IsEnabled = false;
-            var session = await _accountService.GetSessionForAccountAsync(
-                LauncherSettings.MicrosoftOAuthClientId,
-                _profile.MinecraftAccountUuid);
-            if (session is null)
+            while (!_isUnloaded)
             {
-                ShowInfoBar(InfoBarSeverity.Warning, "请先登录 Microsoft 账户", "前往「账户」页登录后即可启动正版 Minecraft。");
+                try
+                {
+                    var session = await _accountService.GetSessionForAccountAsync(
+                        LauncherSettings.MicrosoftOAuthClientId, profile.MinecraftAccountUuid)
+                        ?? throw new MinecraftAccountRequiredException("A Minecraft account is required.", profile.MinecraftAccountUuid);
+                    await _launcherService.LaunchGameAsync(profile.Id, session, quickPlayTarget: target,
+                        confirmMemory: LaunchMemoryDialogs.CreateConfirmation(() => XamlRoot));
+                    if (!_isUnloaded)
+                    {
+                        ShowInfoBar(
+                            InfoBarSeverity.Success,
+                            "Minecraft 已启动",
+                            target is null ? AppLanguageService.Format("正在启动「{0}」…", profile.Name) : AppLanguageService.Format("正在直连进入「{0}」…", targetDisplayName ?? target.Value));
+                    }
+                    return;
+                }
+                catch (LaunchMemoryDeclinedException)
+                {
+                    return;
+                }
+                catch (Exception exception)
+                {
+                    await App.CurrentApp.Logger.ErrorAsync("profile.launch_failed", "Minecraft could not be started.", exception);
+                    var retry = await LaunchRecoveryDialog.TryRecoverAsync(this, profile.Id, profile.Name, exception);
+                    if (retry == true) continue;
+                    if (retry is null && !_isUnloaded)
+                        ShowInfoBar(InfoBarSeverity.Error, "启动失败", SensitiveDataRedactor.Redact(exception.Message));
+                }
                 return;
             }
-
-            await _launcherService.LaunchGameAsync(_profile.Id, session, quickPlayTarget: target);
-            ShowInfoBar(
-                InfoBarSeverity.Success,
-                "Minecraft 已启动",
-                target is null ? AppLanguageService.Format("正在启动「{0}」…", _profile.Name) : AppLanguageService.Format("正在直连进入「{0}」…", targetDisplayName ?? target.Value));
-        }
-        catch (Exception exception)
-        {
-            ShowInfoBar(InfoBarSeverity.Error, "启动失败", exception.Message);
         }
         finally
         {
-            UpdateHeaderUi();
+            if (!_isUnloaded) UpdateHeaderUi();
         }
     }
 
@@ -1457,6 +1527,9 @@ public sealed partial class InstanceDetailPage : Page
         PostExitCommandBox.Text = _profile.PostExitCommand ?? string.Empty;
 
         UpdateSettingsFieldState();
+        var gameDirectory = Path.Combine(_launcherService.DataDirectory, "instances", InstanceDirectoryName.ForProfile(_profile), "game");
+        var memoryAdvice = LaunchMemoryAdvisor.Estimate(LaunchMemoryAdvisor.ReadSystemMemory(), _profile.LoaderType, gameDirectory);
+        InstanceMemoryAdviceText.Text = LaunchMemoryDialogs.FormatEstimate(memoryAdvice, vanillaExample: false);
 
         InstanceAccountComboBox.Items.Clear();
         var defaultItem = new ComboBoxItem { Content = "跟随当前活动账户", Tag = string.Empty };

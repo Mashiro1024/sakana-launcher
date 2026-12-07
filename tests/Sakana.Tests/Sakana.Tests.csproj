@@ -15,6 +15,7 @@
     <Compile Include="..\..\scripts\SakanaInstallLifecycle.cs" Link="SakanaInstallLifecycle.cs" />
     <Compile Include="..\..\src\Sakana.App\Services\MinecraftLogFormatter.cs" Link="MinecraftLogFormatter.cs" />
     <Compile Include="..\..\src\Sakana.App\Services\UiPreferencesStore.cs" Link="UiPreferencesStore.cs" />
+    <Compile Include="..\..\src\Sakana.App\Services\ClassicSettingsHistory.cs" Link="ClassicSettingsHistory.cs" />
     <Compile Include="..\..\src\Sakana.App\Services\AppLocalizationCatalog.cs" Link="AppLocalizationCatalog.cs" />
     <Compile Include="..\..\src\Sakana.App\Services\AppLocalizationTables.cs" Link="AppLocalizationTables.cs" />
   </ItemGroup>

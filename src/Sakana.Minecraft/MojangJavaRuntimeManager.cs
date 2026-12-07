@@ -122,6 +122,11 @@ public sealed class MojangJavaRuntimeManager : IJavaRuntimeCatalog
     private static bool CanEmulateLegacyRuntime(string platform, int majorVersion) =>
         platform == "windows-arm64" && majorVersion is 8 or 16 && OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000);
 
+    internal static bool OffersManagedRuntime(int majorVersion) => ManagedRuntimeComponents.ContainsKey(majorVersion);
+
+    internal bool CanRepairManagedRuntime(string executablePath, MojangJavaVersion? javaVersion) =>
+        GetManagedRepairTarget(executablePath, ResolveRequirement(javaVersion)) is not null;
+
     internal static MojangJavaVersion? SelectRequiredJavaVersion(MojangJavaVersion? vanilla, MojangJavaVersion? loader) =>
         (loader?.MajorVersion ?? 0) > (vanilla?.MajorVersion ?? 8) ? loader : vanilla;
 

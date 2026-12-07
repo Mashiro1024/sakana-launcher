@@ -1,6 +1,6 @@
 # Sakana Launcher
 
-Sakana is an independent Windows 11 launcher for Minecraft: Java Edition, built with WinUI 3 and .NET 10. It focuses on isolated instances, the Modrinth online ecosystem, multi-format local modpack import, advanced mod management, and native Fluent customization.
+Sakana is an independent Windows 11 launcher for Minecraft: Java Edition, built with WinUI 3 and .NET 10. It combines isolated instances, Modrinth discovery, multi-format modpack import, and advanced mod management. Choose between the modern Fluent layout and a Windows 95–inspired classic layout.
 
 **AI development disclosure:** Sakana is developed with substantial assistance from AI tools.
 
@@ -17,6 +17,12 @@ Sakana is an independent Windows 11 launcher for Minecraft: Java Edition, built 
 - **Zero-dependency distribution & updates**: Self-contained Velopack single-file installer (`Setup.exe` with delta updates) and Portable ZIP (`Sakana_Launcher.exe`).
 
 See the [roadmap](docs/ROADMAP.md) for architecture and implementation notes.
+
+## Classic layout
+
+Open **Settings → Appearance & Behavior → Window layout** and select **Classic layout** (`经典布局`). The Explorer-style workspace includes a menu bar, an address bar, a folder tree for instance groups, and Details and Large Icons views. Single-click an instance to select it, or double-click an installed instance to launch it. Use the same setting to switch back to the modern layout.
+
+Thanks to [2QingShui](https://github.com/2QingShui) for suggesting the Windows 95–style layout.
 
 ## Runtime & Zero-Dependency Notes (Windows 11)
 

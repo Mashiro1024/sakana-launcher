@@ -372,7 +372,7 @@ public sealed partial class LibraryPage
         panel.Children.Add(new Border
         {
             Padding = new Thickness(12, 10, 12, 10),
-            CornerRadius = new CornerRadius(8),
+            CornerRadius = ClassicAppearance.CornerRadius(8),
             Background = GetThemeBrush("SakanaSurfaceRaisedBrush"),
             Child = new StackPanel
             {
@@ -499,7 +499,6 @@ public sealed partial class LibraryPage
             importCts);
         RefreshGroupFilterOptions();
         ApplyLibraryFilter();
-        UpdateLibraryListVisibility();
         ErrorInfoBar.IsOpen = false;
         try
         {
@@ -513,21 +512,18 @@ public sealed partial class LibraryPage
             ViewModel.CommitTransientImportCard(transientId, created, keepInstallingState: installNowCheck.IsChecked == true);
             RefreshGroupFilterOptions();
             ApplyLibraryFilter();
-            UpdateLibraryListVisibility();
             await App.CurrentApp.Logger.InformationAsync("generic_modpack.imported", $"Imported generic modpack ZIP as {created.Name} ({created.VersionId} / {created.LoaderType}).");
         }
         catch (OperationCanceledException) when (importCts.IsCancellationRequested)
         {
             ViewModel.RollbackTransientImportCard(transientId);
             ApplyLibraryFilter();
-            UpdateLibraryListVisibility();
             return;
         }
         catch (ProfileNameInUseException)
         {
             ViewModel.RollbackTransientImportCard(transientId);
             ApplyLibraryFilter();
-            UpdateLibraryListVisibility();
             ShowError("实例名称已存在", "请为这个整合包输入一个不同的实例名称。", string.Empty);
             return;
         }
@@ -535,7 +531,6 @@ public sealed partial class LibraryPage
         {
             ViewModel.RollbackTransientImportCard(transientId);
             ApplyLibraryFilter();
-            UpdateLibraryListVisibility();
             await App.CurrentApp.Logger.ErrorAsync("generic_modpack.import_failed", "Could not import generic modpack ZIP.", exception);
             ShowError("导入本地整合包失败", "无法创建独立实例或解压整合包内容。", exception.Message);
             return;
@@ -606,7 +601,7 @@ public sealed partial class LibraryPage
         content.Children.Add(new Border
         {
             Padding = new Thickness(10),
-            CornerRadius = new CornerRadius(8),
+            CornerRadius = ClassicAppearance.CornerRadius(8),
             Background = GetThemeBrush("SakanaSurfaceRaisedBrush"),
             Child = new TextBlock { Text = filePreview, FontSize = 12, TextWrapping = TextWrapping.Wrap, Foreground = GetThemeBrush("SakanaMutedBrush") }
         });
@@ -700,7 +695,6 @@ public sealed partial class LibraryPage
             importCts);
         RefreshGroupFilterOptions();
         ApplyLibraryFilter();
-        UpdateLibraryListVisibility();
         ErrorInfoBar.IsOpen = false;
 
         try
@@ -709,7 +703,6 @@ public sealed partial class LibraryPage
             ViewModel.CommitTransientImportCard(transientId, created, keepInstallingState: false);
             RefreshGroupFilterOptions();
             ApplyLibraryFilter();
-            UpdateLibraryListVisibility();
             ErrorInfoBar.IsOpen = false;
             RepairInfoBar.Severity = InfoBarSeverity.Success;
             RepairInfoBar.Title = "实例备份已导入";
@@ -721,13 +714,11 @@ public sealed partial class LibraryPage
         {
             ViewModel.RollbackTransientImportCard(transientId);
             ApplyLibraryFilter();
-            UpdateLibraryListVisibility();
         }
         catch (Exception exception)
         {
             ViewModel.RollbackTransientImportCard(transientId);
             ApplyLibraryFilter();
-            UpdateLibraryListVisibility();
             await App.CurrentApp.Logger.ErrorAsync("instance.backup_import_failed", "Could not import instance archive.", exception);
             ShowError("导入实例备份失败", "请检查实例名称是否重名或磁盘空间是否充足。", exception.Message);
         }

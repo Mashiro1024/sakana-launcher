@@ -182,7 +182,8 @@ public interface ILauncherService
     Task<IReadOnlyList<CurseForgeManualDownload>> GetPendingCurseForgeDownloadsAsync(Guid profileId, CancellationToken cancellationToken = default);
     Task ImportCurseForgeManualDownloadAsync(Guid profileId, CurseForgeManualDownload file, string sourcePath, CancellationToken cancellationToken = default);
     Task<MinecraftLaunchPlan> PrepareLaunchPlanAsync(Guid profileId, MinecraftAccountSession session, CancellationToken cancellationToken = default, MinecraftQuickPlayTarget? quickPlayTarget = null);
-    Task<IMinecraftGameProcess> LaunchGameAsync(Guid profileId, MinecraftAccountSession session, CancellationToken cancellationToken = default, MinecraftQuickPlayTarget? quickPlayTarget = null);
+    Task<IMinecraftGameProcess> LaunchGameAsync(Guid profileId, MinecraftAccountSession session, CancellationToken cancellationToken = default,
+        MinecraftQuickPlayTarget? quickPlayTarget = null, LaunchMemoryConfirmation? confirmMemory = null);
     Task StopGameAsync(Guid profileId, CancellationToken cancellationToken = default);
     IReadOnlyList<MinecraftGameProcessStatus> GetActiveGameProcesses();
     IReadOnlyList<MinecraftGameProcessOutput> GetRecentGameOutput(int limit = 250);

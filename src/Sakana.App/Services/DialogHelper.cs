@@ -143,7 +143,15 @@ public static class DialogHelper
         {
             // Popup dialogs do not inherit the window's theme override. Copying Default
             // leaves the dialog following Windows when the window does the same.
-            dialog.RequestedTheme = windowRoot.RequestedTheme;
+            dialog.RequestedTheme = App.CurrentApp.IsClassicLayout ? ElementTheme.Light : windowRoot.RequestedTheme;
+        }
+
+        if (App.CurrentApp.IsClassicLayout)
+        {
+            var classicButton = (Style)Microsoft.UI.Xaml.Application.Current.Resources["ClassicButtonStyle"];
+            dialog.PrimaryButtonStyle ??= classicButton;
+            dialog.SecondaryButtonStyle ??= classicButton;
+            dialog.CloseButtonStyle ??= classicButton;
         }
 
         AppLanguageService.ApplyToDialog(dialog);

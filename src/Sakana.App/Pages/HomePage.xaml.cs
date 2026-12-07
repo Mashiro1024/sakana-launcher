@@ -126,38 +126,40 @@ public sealed partial class HomePage : Page
 
     private async Task LaunchByIdAsync(Guid profileId)
     {
+        if (ViewModel.QuickPlayInstance is not { } profile || profile.Id != profileId) return;
         LoadErrorInfoBar.IsOpen = false;
-        if (ViewModel.QuickPlayInstance?.Id == profileId)
-        {
-            QuickContinueLaunchButton.IsEnabled = false;
-        }
-
+        QuickContinueLaunchButton.IsEnabled = false;
         try
         {
-            await ViewModel.LaunchInstanceAsync(profileId);
-            UpdateQuickContinueCard();
-        }
-        catch (MinecraftAccountRequiredException exception)
-        {
-            await App.CurrentApp.Logger.InformationAsync("home.launch_needs_account", exception.Message);
-            App.CurrentApp.RequestNavigation("accounts");
-        }
-        catch (MinecraftClientIdNotAuthorizedException exception)
-        {
-            await App.CurrentApp.Logger.ErrorAsync("home.launch_client_id_not_authorized", "The Minecraft account application is not authorized.", exception);
-            App.CurrentApp.RequestNavigation("accounts");
-        }
-        catch (Exception exception)
-        {
-            await App.CurrentApp.Logger.ErrorAsync("home.launch_failed", "Could not start Minecraft from HomePage.", exception);
-            LoadErrorInfoBar.Severity = InfoBarSeverity.Error;
-            LoadErrorInfoBar.Title = "无法启动 Minecraft";
-            LoadErrorInfoBar.Message = exception.Message;
-            LoadErrorInfoBar.IsOpen = true;
+            while (IsLoaded)
+            {
+                try
+                {
+                    await ViewModel.LaunchInstanceAsync(profileId, confirmMemory: LaunchMemoryDialogs.CreateConfirmation(() => XamlRoot));
+                    return;
+                }
+                catch (LaunchMemoryDeclinedException)
+                {
+                    return;
+                }
+                catch (Exception exception)
+                {
+                    await App.CurrentApp.Logger.ErrorAsync("home.launch_failed", "Could not start Minecraft from HomePage.", exception);
+                    var retry = await LaunchRecoveryDialog.TryRecoverAsync(this, profileId, profile.Name, exception);
+                    if (retry == true) continue;
+                    if (retry is null && IsLoaded)
+                    {
+                        LoadErrorInfoBar.Severity = InfoBarSeverity.Error;
+                        AppLanguageService.SetInfoBarText(LoadErrorInfoBar, "无法启动 Minecraft", SensitiveDataRedactor.Redact(exception.Message));
+                        LoadErrorInfoBar.IsOpen = true;
+                    }
+                    return;
+                }
+            }
         }
         finally
         {
-            UpdateQuickContinueCard();
+            if (IsLoaded) UpdateQuickContinueCard();
         }
     }
 

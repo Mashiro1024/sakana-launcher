@@ -243,7 +243,8 @@ public sealed partial class LauncherService
         Guid profileId,
         MinecraftAccountSession session,
         CancellationToken cancellationToken,
-        MinecraftQuickPlayTarget? quickPlayTarget)
+        MinecraftQuickPlayTarget? quickPlayTarget,
+        LaunchMemoryConfirmation? confirmMemory = null)
     {
         var profile = await store.GetProfileAsync(profileId, cancellationToken)
             ?? throw new KeyNotFoundException("The selected instance profile no longer exists.");
@@ -259,7 +260,7 @@ public sealed partial class LauncherService
             profile = InstanceLaunchSettingsValidator.ApplyGlobalSettings(profile, settings.GlobalLaunchSettings);
         }
 
-        var plan = await launchPlanner.CreatePlanAsync(profile, session, cancellationToken, quickPlayTarget);
+        var plan = await launchPlanner.CreatePlanAsync(profile, session, cancellationToken, quickPlayTarget, confirmMemory);
         return (profile, plan);
     }
 
@@ -267,7 +268,8 @@ public sealed partial class LauncherService
         Guid profileId,
         MinecraftAccountSession session,
         CancellationToken cancellationToken = default,
-        MinecraftQuickPlayTarget? quickPlayTarget = null)
+        MinecraftQuickPlayTarget? quickPlayTarget = null,
+        LaunchMemoryConfirmation? confirmMemory = null)
     {
         if (!TryReserveStorageActivity(() => _launchReservations.TryAdd(profileId, 0)))
         {
@@ -291,7 +293,7 @@ public sealed partial class LauncherService
                 throw new InvalidOperationException("This instance already has a running game process.");
             }
 
-            var (effectiveProfile, plan) = await ResolveAndCreateLaunchPlanAsync(profileId, session, cancellationToken, quickPlayTarget);
+            var (effectiveProfile, plan) = await ResolveAndCreateLaunchPlanAsync(profileId, session, cancellationToken, quickPlayTarget, confirmMemory);
             IMinecraftGameProcess gameProcess;
             try
             {

@@ -1,9 +1,30 @@
+using Sakana.App.Services;
+
 namespace Sakana.Tests;
 
 internal static class InstalledGameDataTests
 {
     public static async Task RunAsync(TestRunner runner)
     {
+        await runner.CheckAsync("Classic layout is opt-in and its icon view does not change the modern library view", () =>
+        {
+            WithInstallRoot(root =>
+            {
+                Directory.CreateDirectory(root);
+                File.WriteAllText(Path.Combine(root, "ui-preferences.json"),
+                    """{"LibraryViewMode":"list","InteractionSoundsEnabled":true,"AppLanguageId":"en-US"}""");
+                var old = UiPreferencesStore.Load(root);
+                TestRunner.Assert(!old.UseClassicLayout && !old.ClassicLibraryIcons && old.LibraryViewMode == "list",
+                    "Older preference files should still open in the saved modern view.");
+                UiPreferencesStore.Save(root, old with { UseClassicLayout = true, ClassicLibraryIcons = true });
+                var updated = UiPreferencesStore.Load(root);
+                TestRunner.Assert(updated.UseClassicLayout && updated.ClassicLibraryIcons && updated.LibraryViewMode == "list" &&
+                    updated.AppLanguageId == "en-US" && updated.InteractionSoundsEnabled,
+                    "The classic layout must preserve modern view, language, and sound preferences.");
+            });
+            return Task.CompletedTask;
+        });
+
         await runner.CheckAsync("Uninstall retention restores the same game data after a fresh setup", () =>
         {
             WithInstallRoot(root =>

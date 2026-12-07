@@ -23,6 +23,19 @@ public sealed partial class LibraryPage : Page
     private UiPreferences _uiPreferences = new();
     private bool _isGridView = true;
     private string? _pendingNavigationAction;
+    private HistoryEntry? _historyEntry;
+    private bool _modernViewReady;
+    private bool _restoreInstanceFocus;
+
+    internal sealed class HistoryEntry(string? pendingAction)
+    {
+        internal string? PendingAction { get; set; } = pendingAction;
+        internal BrowseState? Snapshot { get; set; }
+    }
+
+    internal sealed record BrowseState(
+        string SearchQuery, string? Group, string? Tag, string? Loader, string? State,
+        string? SortOrder, LibraryViewPreset? ActivePreset, double VerticalOffset, Guid? SourceProfileId);
 
     public LibraryPage() : this(App.CurrentApp.LauncherService, App.CurrentApp.MinecraftAccountService)
     {
@@ -50,10 +63,32 @@ public sealed partial class LibraryPage : Page
     protected override void OnNavigatedTo(Microsoft.UI.Xaml.Navigation.NavigationEventArgs e)
     {
         base.OnNavigatedTo(e);
-        if (e.Parameter is string action && !string.IsNullOrWhiteSpace(action))
+        _classicLocation = e.Parameter as ClassicLibraryNavArgs;
+        _historyEntry = e.Parameter as HistoryEntry;
+        _restoreInstanceFocus = e.NavigationMode == Microsoft.UI.Xaml.Navigation.NavigationMode.Back;
+        _pendingNavigationAction = _classicLocation?.PendingAction ?? _historyEntry?.PendingAction ?? e.Parameter as string;
+        if (_classicLocation is not null) _classicLocation.PendingAction = null;
+        if (_historyEntry is not null) _historyEntry.PendingAction = null;
+    }
+
+    protected override void OnNavigatingFrom(Microsoft.UI.Xaml.Navigation.NavigatingCancelEventArgs e)
+    {
+        if (_classicViewReady && _classicLocation is not null)
         {
-            _pendingNavigationAction = action;
+            var scrollViewer = FindScrollViewer(ClassicInstanceView);
+            _classicLocation.ViewState = new ClassicLibraryViewState(
+                ClassicSelectedProfile?.Id, scrollViewer?.VerticalOffset ?? 0, ClassicIcons);
         }
+        else if (_modernViewReady && _historyEntry is not null)
+        {
+            var sourceProfile = (e.Parameter as InstanceDetailNavArgs)?.ProfileId;
+            _historyEntry.Snapshot = new BrowseState(
+                LibrarySearchBox.Text, GetFilterTag(GroupFilterComboBox), GetFilterTag(TagFilterComboBox),
+                GetFilterTag(LoaderFilterComboBox), GetFilterTag(StateFilterComboBox), GetFilterTag(SortFilterComboBox),
+                (SavedLibraryViewComboBox.SelectedItem as ComboBoxItem)?.Tag as LibraryViewPreset,
+                ModernLibrary.VerticalOffset, sourceProfile);
+        }
+        base.OnNavigatingFrom(e);
     }
 
     public LibraryViewModel ViewModel { get; }
@@ -65,28 +100,75 @@ public sealed partial class LibraryPage : Page
         _isUnloaded = false;
         AppLanguageService.AttachDynamicContainer(ProfileItems);
         _uiPreferences = UiPreferencesStore.Load(ViewModel.DataDirectory);
+        _isClassicLibrary = App.CurrentApp.IsClassicLayout;
+        ModernLibraryRoot.Visibility = _isClassicLibrary ? Visibility.Collapsed : Visibility.Visible;
+        ClassicLibrary.Visibility = _isClassicLibrary ? Visibility.Visible : Visibility.Collapsed;
+        if (_isClassicLibrary)
+        {
+            ClassicIcons = _uiPreferences.ClassicLibraryIcons;
+            ApplyLibraryFilter();
+            ApplyClassicView(null);
+            ViewModel.VisibleProfilesRefreshed += ClassicProfilesRefreshed;
+        }
+        else
+        {
+            ViewModel.VisibleProfilesRefreshed += UpdateLibraryListVisibility;
+        }
         _isGridView = !string.Equals(_uiPreferences.LibraryViewMode, "list", StringComparison.OrdinalIgnoreCase);
         ApplyViewMode();
 
         try
         {
-            await ViewModel.RefreshAsync();
+            var settings = await ViewModel.RefreshAsync(refreshVisibleProfiles: _isClassicLibrary);
             if (_isUnloaded) return;
-            var showGuideByDefault = !ViewModel.HasProfiles && !_uiPreferences.LibraryGuideDismissed;
-            PreviewInfoBar.IsOpen = showGuideByDefault;
-            ShowGuideButton.Visibility = showGuideByDefault ? Visibility.Collapsed : Visibility.Visible;
-            RefreshGroupFilterOptions();
-            await RefreshSavedLibraryViewsAsync();
-            if (_isUnloaded) return;
-            ApplyLibraryFilter();
-            UpdateLibraryListVisibility();
+            if (_isClassicLibrary)
+            {
+                RestoreClassicView();
+                _classicViewReady = true;
+            }
+            else
+            {
+                var showGuideByDefault = !ViewModel.HasProfiles && !_uiPreferences.LibraryGuideDismissed;
+                PreviewInfoBar.IsOpen = showGuideByDefault;
+                ShowGuideButton.Visibility = showGuideByDefault ? Visibility.Collapsed : Visibility.Visible;
+                RefreshGroupFilterOptions();
+                var saved = _historyEntry?.Snapshot;
+                var preset = saved?.ActivePreset;
+                PopulateSavedLibraryViews(settings.LibraryViewPresets,
+                    preset is not null && settings.LibraryViewPresets.Contains(preset) ? preset.Name : null);
+                if (saved is not null)
+                    SetModernFilters(saved.SearchQuery, saved.Group, saved.Tag, saved.Loader, saved.State, saved.SortOrder);
+                ApplyLibraryFilter();
+            }
             AppLanguageService.ApplyToElementTree(this);
+            if (!_isClassicLibrary)
+            {
+                if (_historyEntry?.Snapshot is { VerticalOffset: > 0 } position)
+                {
+                    ModernLibrary.UpdateLayout();
+                    ModernLibrary.ChangeView(null, Math.Min(position.VerticalOffset, ModernLibrary.ScrollableHeight), null, disableAnimation: true);
+                }
+                _modernViewReady = true;
+                RefreshModernLibraryLanguage();
+                if (_restoreInstanceFocus && _historyEntry?.Snapshot?.SourceProfileId is Guid profileId)
+                {
+                    DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
+                    {
+                        if (!_isUnloaded) FocusModernProfile(FindVisibleProfileIndex(profileId), highlight: true);
+                    });
+                }
+            }
             _runningElapsedTimer.Start();
 
             if (string.Equals(_pendingNavigationAction, "import", StringComparison.OrdinalIgnoreCase))
             {
                 _pendingNavigationAction = null;
                 await ImportModpackArchiveAsync();
+            }
+            else if (string.Equals(_pendingNavigationAction, "new", StringComparison.Ordinal))
+            {
+                _pendingNavigationAction = null;
+                await CreateProfileAsync();
             }
         }
         catch (Exception exception)
@@ -100,6 +182,8 @@ public sealed partial class LibraryPage : Page
     {
         _isUnloaded = true;
         _runningElapsedTimer.Stop();
+        ViewModel.VisibleProfilesRefreshed -= ClassicProfilesRefreshed;
+        ViewModel.VisibleProfilesRefreshed -= UpdateLibraryListVisibility;
         ViewModel.Dispose();
     }
 
@@ -140,7 +224,7 @@ public sealed partial class LibraryPage : Page
 
     private void InstanceCard_PointerExited(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
     {
-        if (sender is Border border)
+        if (sender is Border border && border != _returnedInstanceCard)
         {
             border.ClearValue(Border.BorderBrushProperty);
         }
@@ -241,7 +325,7 @@ public sealed partial class LibraryPage : Page
 
     private void FocusSearchAccelerator_Invoked(Microsoft.UI.Xaml.Input.KeyboardAccelerator sender, Microsoft.UI.Xaml.Input.KeyboardAcceleratorInvokedEventArgs args)
     {
-        if (OrganizationToolbar.Visibility == Visibility.Visible)
+        if (ModernLibraryRoot.Visibility == Visibility.Visible)
         {
             LibrarySearchBox.Focus(FocusState.Programmatic);
             args.Handled = true;
@@ -321,6 +405,7 @@ public sealed partial class LibraryPage : Page
 
     private void ShowGuideButton_Click(object sender, RoutedEventArgs e)
     {
+        FilterFlyoutButton.Flyout.Hide();
         PreviewInfoBar.IsOpen = true;
         _uiPreferences = _uiPreferences with { LibraryGuideDismissed = false };
         UiPreferencesStore.Save(ViewModel.DataDirectory, _uiPreferences);
@@ -367,69 +452,51 @@ public sealed partial class LibraryPage : Page
 
     private void LibrarySearch_TextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
     {
-        if (_updatingLibraryFilters) return;
+        if (_updatingLibraryFilters || args.Reason != AutoSuggestionBoxTextChangeReason.UserInput) return;
         ClearSavedLibraryViewSelection();
         ApplyLibraryFilter();
-        UpdateLibraryListVisibility();
     }
 
     private void LibraryFilter_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_updatingLibraryFilters || !IsLoaded) return;
+        if (_updatingLibraryFilters || AppLanguageService.IsApplyingLanguage || !IsLoaded) return;
         ClearSavedLibraryViewSelection();
         ApplyLibraryFilter();
-        UpdateLibraryListVisibility();
     }
 
     private void ClearLibraryFilters_Click(object sender, RoutedEventArgs e)
     {
         ClearSavedLibraryViewSelection();
-        _updatingLibraryFilters = true;
-        try
-        {
-            LibrarySearchBox.Text = string.Empty;
-            GroupFilterComboBox.SelectedIndex = 0;
-            TagFilterComboBox.SelectedIndex = 0;
-            LoaderFilterComboBox.SelectedIndex = 0;
-            StateFilterComboBox.SelectedIndex = 0;
-            SortFilterComboBox.SelectedIndex = 0;
-        }
-        finally
-        {
-            _updatingLibraryFilters = false;
-        }
-
+        SetModernFilters(string.Empty, null, null, null, null, null);
         ApplyLibraryFilter();
-        UpdateLibraryListVisibility();
     }
 
     private void ApplyLibraryFilter()
     {
-        var selectedGroup = (GroupFilterComboBox.SelectedItem as ComboBoxItem)?.Tag as string;
-        var selectedTag = (TagFilterComboBox.SelectedItem as ComboBoxItem)?.Tag as string;
-        var state = (StateFilterComboBox.SelectedItem as ComboBoxItem)?.Tag as string;
-        var sort = (SortFilterComboBox.SelectedItem as ComboBoxItem)?.Tag as string;
-        var loader = (LoaderFilterComboBox.SelectedItem as ComboBoxItem)?.Tag as string;
+        if (_isClassicLibrary)
+        {
+            ViewModel.ApplyLibraryFilter(null, _classicLocation?.GroupName);
+            return;
+        }
+        var selectedGroup = GetFilterTag(GroupFilterComboBox);
+        var selectedTag = GetFilterTag(TagFilterComboBox);
+        var state = GetFilterTag(StateFilterComboBox);
+        var sort = GetFilterTag(SortFilterComboBox);
+        var loader = GetFilterTag(LoaderFilterComboBox);
         ViewModel.ApplyLibraryFilter(LibrarySearchBox.Text, selectedGroup, loader, state, sort, selectedTag);
 
-        var flyoutFilterCount = 0;
-        if (!string.IsNullOrWhiteSpace(selectedGroup)) flyoutFilterCount++;
-        if (!string.IsNullOrWhiteSpace(state)) flyoutFilterCount++;
-        if (!string.IsNullOrWhiteSpace(selectedTag)) flyoutFilterCount++;
-        if (!string.IsNullOrWhiteSpace(sort) && !string.Equals(sort, "created-desc", StringComparison.OrdinalIgnoreCase)) flyoutFilterCount++;
-
-        ActiveFilterBadge.Value = flyoutFilterCount;
-        ActiveFilterBadge.Visibility = flyoutFilterCount > 0 ? Visibility.Visible : Visibility.Collapsed;
-
-        var hasAnyFilter = flyoutFilterCount > 0
-            || !string.IsNullOrWhiteSpace(LibrarySearchBox.Text)
-            || !string.IsNullOrWhiteSpace(loader);
-        ClearFiltersButton.Visibility = hasAnyFilter ? Visibility.Visible : Visibility.Collapsed;
+        UpdateActiveLibraryFilters();
     }
 
     private async Task RefreshSavedLibraryViewsAsync(string? preferredName = null)
     {
-        _savedLibraryViews = await ViewModel.GetLibraryViewPresetsAsync();
+        var presets = await ViewModel.GetLibraryViewPresetsAsync();
+        if (!_isUnloaded) PopulateSavedLibraryViews(presets, preferredName);
+    }
+
+    private void PopulateSavedLibraryViews(IReadOnlyList<LibraryViewPreset> presets, string? preferredName)
+    {
+        _savedLibraryViews = presets;
         _updatingLibraryFilters = true;
         try
         {
@@ -454,26 +521,32 @@ public sealed partial class LibraryPage : Page
 
     private void SavedLibraryView_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_updatingLibraryFilters || !IsLoaded || SavedLibraryViewComboBox.SelectedItem is not ComboBoxItem { Tag: LibraryViewPreset preset }) return;
+        if (_updatingLibraryFilters || AppLanguageService.IsApplyingLanguage || !IsLoaded ||
+            SavedLibraryViewComboBox.SelectedItem is not ComboBoxItem { Tag: LibraryViewPreset preset }) return;
 
+        SetModernFilters(preset.SearchQuery, preset.Group, preset.Tag, preset.Loader, preset.State, preset.SortOrder);
+        ApplyLibraryFilter();
+    }
+
+    private void SetModernFilters(string search, string? group, string? tag, string? loader, string? state, string? sortOrder)
+    {
         _updatingLibraryFilters = true;
         try
         {
-            LibrarySearchBox.Text = preset.SearchQuery;
-            SelectFilterItem(GroupFilterComboBox, preset.Group);
-            SelectFilterItem(TagFilterComboBox, preset.Tag);
-            SelectFilterItem(LoaderFilterComboBox, preset.Loader);
-            SelectFilterItem(StateFilterComboBox, preset.State);
-            SelectFilterItem(SortFilterComboBox, preset.SortOrder);
+            LibrarySearchBox.Text = search;
+            SelectFilterItem(GroupFilterComboBox, group);
+            SelectFilterItem(TagFilterComboBox, tag);
+            SelectFilterItem(LoaderFilterComboBox, loader);
+            SelectFilterItem(StateFilterComboBox, state);
+            SelectFilterItem(SortFilterComboBox, sortOrder);
         }
         finally
         {
             _updatingLibraryFilters = false;
         }
-
-        ApplyLibraryFilter();
-        UpdateLibraryListVisibility();
     }
+
+    private static string? GetFilterTag(ComboBox comboBox) => (comboBox.SelectedItem as ComboBoxItem)?.Tag as string;
 
     private static void SelectFilterItem(ComboBox comboBox, string? tag)
     {
@@ -618,86 +691,14 @@ public sealed partial class LibraryPage : Page
 
     private void UpdateLibraryListVisibility()
     {
-        EmptyState.Visibility = ViewModel.HasProfiles ? Visibility.Collapsed : Visibility.Visible;
-        OrganizationToolbar.Visibility = ViewModel.HasProfiles ? Visibility.Visible : Visibility.Collapsed;
+        var hasProfiles = ViewModel.Profiles.Count > 0;
+        EmptyState.Visibility = hasProfiles ? Visibility.Collapsed : Visibility.Visible;
+        LibrarySummary.Visibility = hasProfiles ? Visibility.Visible : Visibility.Collapsed;
         ProfileItems.Visibility = ViewModel.VisibleProfiles.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-        NoResultsState.Visibility = ViewModel.HasProfiles && ViewModel.VisibleProfiles.Count == 0
+        NoResultsState.Visibility = hasProfiles && ViewModel.VisibleProfiles.Count == 0
             ? Visibility.Visible
             : Visibility.Collapsed;
-        LibraryCountText.Text = AppLanguageService.T(ViewModel.VisibleProfiles.Count == ViewModel.Profiles.Count
-            ? $"{ViewModel.Profiles.Count} 个实例"
-            : $"显示 {ViewModel.VisibleProfiles.Count} / {ViewModel.Profiles.Count} 个实例");
-    }
-
-    private async Task LaunchProfileWithQuickPlayAsync(Guid profileId, MinecraftQuickPlayTarget target)
-    {
-        ErrorInfoBar.IsOpen = false;
-        try
-        {
-            if (!await ConfirmLaunchMemoryIfNeededAsync(profileId)) return;
-            await ViewModel.LaunchProfileAsync(profileId, quickPlayTarget: target);
-        }
-        catch (MinecraftQuickPlayNotSupportedException exception)
-        {
-            await App.CurrentApp.Logger.InformationAsync("profile.quick_play_unavailable", exception.Message);
-            var fallbackDialog = new ContentDialog
-            {
-                Title = "此 Minecraft 版本不支持快速启动",
-                Content = new TextBlock
-                {
-                    Text = AppLanguageService.Format("Minecraft {0} 没有提供官方 Quick Play 参数。可以普通启动游戏，再从 Minecraft 菜单中选择世界或连接服务器。", exception.VersionId),
-                    TextWrapping = TextWrapping.Wrap
-                },
-                PrimaryButtonText = "普通启动",
-                CloseButtonText = "取消",
-                DefaultButton = ContentDialogButton.Close,
-                XamlRoot = XamlRoot
-            };
-
-            if (await DialogHelper.ShowSafeAsync(fallbackDialog, XamlRoot) == ContentDialogResult.Primary)
-            {
-                await LaunchProfileNormallyAsync(profileId, memoryWarningAlreadyConfirmed: true);
-            }
-        }
-        catch (MinecraftAccountRequiredException exception)
-        {
-            await App.CurrentApp.Logger.InformationAsync("profile.launch_needs_account", exception.Message);
-            App.CurrentApp.RequestNavigation("accounts");
-        }
-        catch (MinecraftClientIdNotAuthorizedException exception)
-        {
-            await App.CurrentApp.Logger.ErrorAsync("profile.launch_client_id_not_authorized", "Quick Play requires an authorized Minecraft API client ID.", exception);
-            App.CurrentApp.RequestNavigation("accounts");
-        }
-        catch (Exception exception)
-        {
-            await App.CurrentApp.Logger.ErrorAsync("profile.quick_play_failed", "Minecraft Quick Play could not be started.", exception);
-            ShowError("快速启动失败", "请检查 Minecraft 版本、账户和服务器地址。", exception.Message);
-        }
-    }
-
-    private async Task LaunchProfileNormallyAsync(Guid profileId, bool memoryWarningAlreadyConfirmed = false)
-    {
-        try
-        {
-            if (!memoryWarningAlreadyConfirmed && !await ConfirmLaunchMemoryIfNeededAsync(profileId)) return;
-            await ViewModel.LaunchProfileAsync(profileId);
-        }
-        catch (MinecraftAccountRequiredException exception)
-        {
-            await App.CurrentApp.Logger.InformationAsync("profile.launch_needs_account", exception.Message);
-            App.CurrentApp.RequestNavigation("accounts");
-        }
-        catch (MinecraftClientIdNotAuthorizedException exception)
-        {
-            await App.CurrentApp.Logger.ErrorAsync("profile.launch_client_id_not_authorized", "The Minecraft account application is not authorized.", exception);
-            App.CurrentApp.RequestNavigation("accounts");
-        }
-        catch (Exception exception)
-        {
-            await App.CurrentApp.Logger.ErrorAsync("profile.normal_launch_failed", "Minecraft could not be started without Quick Play.", exception);
-            ShowError("无法普通启动", "请检查实例文件、账户和 Java 运行环境。", exception.Message);
-        }
+        UpdateLibraryCountText();
     }
 
     private async void DuplicateProfile_Click(object sender, RoutedEventArgs e)
@@ -841,7 +842,6 @@ public sealed partial class LibraryPage : Page
 
             RefreshGroupFilterOptions();
             ApplyLibraryFilter();
-            UpdateLibraryListVisibility();
             ErrorInfoBar.IsOpen = false;
             RepairInfoBar.Severity = InfoBarSeverity.Success;
             RepairInfoBar.Title = "实例副本已创建";
@@ -1218,7 +1218,6 @@ public sealed partial class LibraryPage : Page
         {
             await ViewModel.RenameProfileAsync(profileId, nameInput.Text);
             ApplyLibraryFilter();
-            UpdateLibraryListVisibility();
             RepairInfoBar.Severity = InfoBarSeverity.Success;
             RepairInfoBar.Title = "实例已重命名";
             RepairInfoBar.Message = AppLanguageService.Format("新名称：{0}", nameInput.Text.Trim());
@@ -1301,7 +1300,6 @@ public sealed partial class LibraryPage : Page
             var filesDeleted = await ViewModel.DeleteProfileAsync(profileId);
             RefreshGroupFilterOptions();
             ApplyLibraryFilter();
-            UpdateLibraryListVisibility();
             ErrorInfoBar.IsOpen = false;
             RepairInfoBar.Severity = filesDeleted ? InfoBarSeverity.Success : InfoBarSeverity.Warning;
             RepairInfoBar.Title = filesDeleted ? "实例和文件已删除" : "实例已删除，文件清理稍后重试";
@@ -1412,7 +1410,6 @@ public sealed partial class LibraryPage : Page
                 importCts);
             RefreshGroupFilterOptions();
             ApplyLibraryFilter();
-            UpdateLibraryListVisibility();
             ErrorInfoBar.IsOpen = false;
 
             InstanceProfile created;
@@ -1422,13 +1419,11 @@ public sealed partial class LibraryPage : Page
                 ViewModel.CommitTransientImportCard(transientId, created, keepInstallingState: installNowCheck.IsChecked == true);
                 RefreshGroupFilterOptions();
                 ApplyLibraryFilter();
-                UpdateLibraryListVisibility();
             }
             catch
             {
                 ViewModel.RollbackTransientImportCard(transientId);
                 ApplyLibraryFilter();
-                UpdateLibraryListVisibility();
                 throw;
             }
 
@@ -1614,7 +1609,6 @@ public sealed partial class LibraryPage : Page
                 importCts);
             RefreshGroupFilterOptions();
             ApplyLibraryFilter();
-            UpdateLibraryListVisibility();
             ErrorInfoBar.IsOpen = false;
 
             InstanceProfile created;
@@ -1630,13 +1624,11 @@ public sealed partial class LibraryPage : Page
                 ViewModel.CommitTransientImportCard(transientId, created, keepInstallingState: installNowCheck.IsChecked == true);
                 RefreshGroupFilterOptions();
                 ApplyLibraryFilter();
-                UpdateLibraryListVisibility();
             }
             catch
             {
                 ViewModel.RollbackTransientImportCard(transientId);
                 ApplyLibraryFilter();
-                UpdateLibraryListVisibility();
                 throw;
             }
 
@@ -1789,7 +1781,6 @@ public sealed partial class LibraryPage : Page
             importCts);
         RefreshGroupFilterOptions();
         ApplyLibraryFilter();
-        UpdateLibraryListVisibility();
         ErrorInfoBar.IsOpen = false;
         try
         {
@@ -1801,20 +1792,17 @@ public sealed partial class LibraryPage : Page
                 replaceTransientId: transientId);
             RefreshGroupFilterOptions();
             ApplyLibraryFilter();
-            UpdateLibraryListVisibility();
         }
         catch (OperationCanceledException) when (importCts.IsCancellationRequested)
         {
             ViewModel.RollbackTransientImportCard(transientId);
             ApplyLibraryFilter();
-            UpdateLibraryListVisibility();
             return;
         }
         catch (ProfileNameInUseException)
         {
             ViewModel.RollbackTransientImportCard(transientId);
             ApplyLibraryFilter();
-            UpdateLibraryListVisibility();
             ShowError("配置名称已存在", "请为这个整合包输入一个不同的实例名称。", string.Empty);
             return;
         }
@@ -1822,7 +1810,6 @@ public sealed partial class LibraryPage : Page
         {
             ViewModel.RollbackTransientImportCard(transientId);
             ApplyLibraryFilter();
-            UpdateLibraryListVisibility();
             await App.CurrentApp.Logger.ErrorAsync("curseforge.modpack_import_failed", "The CurseForge modpack could not be imported.", exception);
             ShowError("无法导入 ZIP 整合包", "Sakana 无法创建这个整合包实例。", exception.Message);
             return;
@@ -1955,7 +1942,6 @@ public sealed partial class LibraryPage : Page
             importCts);
         RefreshGroupFilterOptions();
         ApplyLibraryFilter();
-        UpdateLibraryListVisibility();
         ErrorInfoBar.IsOpen = false;
         try
         {
@@ -1970,20 +1956,17 @@ public sealed partial class LibraryPage : Page
                 replaceTransientId: transientId);
             RefreshGroupFilterOptions();
             ApplyLibraryFilter();
-            UpdateLibraryListVisibility();
         }
         catch (OperationCanceledException) when (importCts.IsCancellationRequested)
         {
             ViewModel.RollbackTransientImportCard(transientId);
             ApplyLibraryFilter();
-            UpdateLibraryListVisibility();
             return;
         }
         catch (ProfileNameInUseException)
         {
             ViewModel.RollbackTransientImportCard(transientId);
             ApplyLibraryFilter();
-            UpdateLibraryListVisibility();
             ShowError("配置名称已存在", "请为这个整合包输入一个不同的实例名称。", string.Empty);
             return;
         }
@@ -1991,7 +1974,6 @@ public sealed partial class LibraryPage : Page
         {
             ViewModel.RollbackTransientImportCard(transientId);
             ApplyLibraryFilter();
-            UpdateLibraryListVisibility();
             await App.CurrentApp.Logger.ErrorAsync("modpack.import_failed", "The Modrinth modpack could not be imported.", exception);
             ShowError("无法导入整合包", "Sakana 无法创建这个整合包实例。", exception.Message);
             return;
@@ -2026,7 +2008,9 @@ public sealed partial class LibraryPage : Page
         return $"{size:0.#} {units[unit]}";
     }
 
-    private async void CreateProfile_Click(object sender, RoutedEventArgs e)
+    private async void CreateProfile_Click(object sender, RoutedEventArgs e) => await CreateProfileAsync();
+
+    private async Task CreateProfileAsync()
     {
         var nameInput = new TextBox { Text = "我的世界", PlaceholderText = "例如：生存世界", MaxLength = 40 };
         var filteredVersions = new ObservableCollection<MinecraftGameVersion>();
@@ -2356,7 +2340,6 @@ public sealed partial class LibraryPage : Page
             ErrorInfoBar.IsOpen = false;
             RefreshGroupFilterOptions();
             ApplyLibraryFilter();
-            UpdateLibraryListVisibility();
 
             if (installImmediatelyCheck.IsChecked == true)
             {
@@ -2557,23 +2540,57 @@ public sealed partial class LibraryPage : Page
         }
     }
 
-    private async Task LaunchProfileByIdAsync(Guid profileId)
+    private Task LaunchProfileWithQuickPlayAsync(Guid profileId, MinecraftQuickPlayTarget target) =>
+        LaunchProfileByIdAsync(profileId, target);
+
+    private async Task LaunchProfileByIdAsync(Guid profileId, MinecraftQuickPlayTarget? target = null)
     {
+        var profile = ViewModel.Profiles.FirstOrDefault(item => item.Id == profileId);
+        if (profile is null) return;
         ErrorInfoBar.IsOpen = false;
-        try
+        while (!_isUnloaded)
         {
-            if (!await ConfirmLaunchMemoryIfNeededAsync(profileId)) return;
-            await ViewModel.LaunchProfileAsync(profileId);
-        }
-        catch (MinecraftAccountRequiredException exception)
-        {
-            await App.CurrentApp.Logger.InformationAsync("profile.launch_needs_account", exception.Message);
-            App.CurrentApp.RequestNavigation("accounts");
-        }
-        catch (Exception exception)
-        {
-            await App.CurrentApp.Logger.ErrorAsync("profile.launch_failed", "Minecraft could not be started.", exception);
-            ShowError("启动失败", "请检查账户、游戏文件和 Java 运行时状态。", exception.Message);
+            try
+            {
+                await ViewModel.LaunchProfileAsync(profileId, quickPlayTarget: target,
+                    confirmMemory: LaunchMemoryDialogs.CreateConfirmation(() => XamlRoot));
+                return;
+            }
+            catch (LaunchMemoryDeclinedException)
+            {
+                return;
+            }
+            catch (MinecraftQuickPlayNotSupportedException exception) when (target is not null)
+            {
+                await App.CurrentApp.Logger.InformationAsync("profile.quick_play_unavailable", exception.Message);
+                var fallbackDialog = new ContentDialog
+                {
+                    Title = "此 Minecraft 版本不支持快速启动",
+                    Content = new TextBlock
+                    {
+                        Text = AppLanguageService.Format("Minecraft {0} 没有提供官方 Quick Play 参数。可以普通启动游戏，再从 Minecraft 菜单中选择世界或连接服务器。", exception.VersionId),
+                        TextWrapping = TextWrapping.Wrap
+                    },
+                    PrimaryButtonText = "普通启动",
+                    CloseButtonText = "取消",
+                    DefaultButton = ContentDialogButton.Close
+                };
+                if (_isUnloaded || await DialogHelper.ShowSafeAsync(fallbackDialog, XamlRoot) != ContentDialogResult.Primary) return;
+                target = null;
+            }
+            catch (Exception exception)
+            {
+                await App.CurrentApp.Logger.ErrorAsync("profile.launch_failed", "Minecraft could not be started.", exception);
+                var retry = await LaunchRecoveryDialog.TryRecoverAsync(this, profileId, profile.Name, exception);
+                if (retry == true) continue;
+                if (retry is null && !_isUnloaded)
+                {
+                    ShowError(target is null ? "启动失败" : "快速启动失败",
+                        target is null ? "请检查账户、游戏文件和 Java 运行时状态。" : "请检查 Minecraft 版本、账户和服务器地址。",
+                        SensitiveDataRedactor.Redact(exception.Message));
+                }
+                return;
+            }
         }
     }
 
@@ -2604,88 +2621,14 @@ public sealed partial class LibraryPage : Page
                 ? details
                 : $"{AppLanguageService.T(message)} {details}";
         ErrorInfoBar.IsOpen = true;
+        if (_isClassicLibrary)
+        {
+            ClassicErrorBar.Severity = InfoBarSeverity.Error;
+            ClassicErrorBar.Title = AppLanguageService.T(title);
+            ClassicErrorBar.Message = AppLanguageService.T(ErrorInfoBar.Message);
+            ClassicErrorBar.IsOpen = true;
+        }
     }
 
     private Brush GetThemeBrush(string key) => ThemeBrushHelper.GetBrush(this, key);
-
-    private async Task<bool> ConfirmLaunchMemoryIfNeededAsync(Guid profileId)
-    {
-        var profile = ViewModel.Profiles.FirstOrDefault(item => item.Id == profileId);
-        if (profile is null || profile.UseAutomaticMemory || !TryGetPhysicalMemory(out var memory))
-        {
-            return true;
-        }
-
-        var availableMb = (long)(memory.AvailablePhysicalBytes / (1024UL * 1024UL));
-        var totalMb = (long)(memory.TotalPhysicalBytes / (1024UL * 1024UL));
-        var recommendedMaxMb = (int)Math.Clamp(availableMb / 2, 1024, 16384);
-        if (profile.MaxMemoryMb <= recommendedMaxMb && profile.MaxMemoryMb <= availableMb)
-        {
-            return true;
-        }
-
-        var javaRuntime = string.IsNullOrWhiteSpace(profile.EffectiveJavaExecutablePath)
-            ? AppLanguageService.T("按 Minecraft 版本自动匹配；缺少兼容版本时会按需下载")
-            : profile.EffectiveJavaExecutablePath;
-        var dialog = new ContentDialog
-        {
-            Title = "此实例的内存上限偏高",
-            Content = new TextBlock
-            {
-                Text = AppLanguageService.Format("系统物理内存：{0}；当前可用：{1}。按当前可用内存估算，建议 Java 最大堆不超过 {2}；此实例设置为 {3}。Java 堆之外还需要给 Windows、显卡和其他程序留出内存。\n\nJava 运行时：{4}\n\n继续启动可能造成系统变慢或游戏启动失败。", FormatMemory(totalMb), FormatMemory(availableMb), FormatMemory(recommendedMaxMb), FormatMemory(profile.MaxMemoryMb), javaRuntime),
-                TextWrapping = TextWrapping.Wrap
-            },
-            PrimaryButtonText = "仍然启动",
-            CloseButtonText = "取消启动",
-            DefaultButton = ContentDialogButton.Close,
-            XamlRoot = XamlRoot
-        };
-
-        var result = await DialogHelper.ShowSafeAsync(dialog, XamlRoot);
-        if (result != ContentDialogResult.Primary)
-        {
-            return false;
-        }
-
-        await App.CurrentApp.Logger.InformationAsync(
-            "profile.launch_memory_warning_acknowledged",
-            $"The user continued launching profile {profileId} with a configured Java heap of {profile.MaxMemoryMb} MB, above the estimated recommendation of {recommendedMaxMb} MB.");
-        return true;
-    }
-
-    private static string FormatMemory(long megabytes) =>
-        megabytes >= 1024
-            ? $"{megabytes / 1024d:F1} GB ({megabytes:N0} MB)"
-            : $"{megabytes:N0} MB";
-
-    private static bool TryGetPhysicalMemory(out PhysicalMemoryStatus status)
-    {
-        status = new PhysicalMemoryStatus { Length = (uint)Marshal.SizeOf<PhysicalMemoryStatus>() };
-        if (!OperatingSystem.IsWindows() || !GlobalMemoryStatusEx(ref status) ||
-            status.TotalPhysicalBytes == 0 || status.AvailablePhysicalBytes == 0)
-        {
-            status = default;
-            return false;
-        }
-
-        return true;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct PhysicalMemoryStatus
-    {
-        public uint Length;
-        public uint MemoryLoad;
-        public ulong TotalPhysicalBytes;
-        public ulong AvailablePhysicalBytes;
-        public ulong TotalPageFileBytes;
-        public ulong AvailablePageFileBytes;
-        public ulong TotalVirtualBytes;
-        public ulong AvailableVirtualBytes;
-        public ulong AvailableExtendedVirtualBytes;
-    }
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool GlobalMemoryStatusEx(ref PhysicalMemoryStatus buffer);
 }

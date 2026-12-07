@@ -59,8 +59,16 @@ public static partial class MinecraftLogFormatter
         @"class file version\s+(?<major>\d+)\.\d+",
         RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
+    private static readonly Regex JavaHeapExhaustedPattern = new(
+        @"Java heap space|GC overhead limit exceeded",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    private static readonly Regex NativeMemoryExhaustedPattern = new(
+        @"native memory allocation.*failed|insufficient memory for the Java Runtime Environment|could not reserve enough space for .*object heap|paging file is too small",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
     private static readonly Regex OutOfMemoryPattern = new(
-        @"java\.lang\.OutOfMemoryError|Java heap space|GC overhead limit exceeded|Metaspace",
+        @"\bOutOfMemoryError\b",
         RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     private static readonly Regex ModDependencyPattern = new(
@@ -273,12 +281,30 @@ public static partial class MinecraftLogFormatter
                     Truncate(text, 220));
             }
 
+            if (NativeMemoryExhaustedPattern.IsMatch(text))
+            {
+                return CreateDiagnosis(
+                    "Java 无法获得系统内存",
+                    "Java 无法从系统保留或分配所需的内存，不代表游戏的 Java 堆太小。",
+                    "先关闭其他程序或正在运行的实例；如果已手动设置很高的 Java 堆上限，可降低上限后重试。",
+                    Truncate(text, 220));
+            }
+
+            if (JavaHeapExhaustedPattern.IsMatch(text))
+            {
+                return CreateDiagnosis(
+                    "检测到内存不足（OutOfMemoryError）",
+                    "Minecraft 进程耗尽了分配的 Java 堆内存。",
+                    "查看实例的内存分配建议；若系统仍有余量，再适度调高 Java 堆上限。",
+                    Truncate(text, 220));
+            }
+
             if (OutOfMemoryPattern.IsMatch(text))
             {
                 return CreateDiagnosis(
                     "检测到内存不足（OutOfMemoryError）",
-                    "Minecraft 进程耗尽了分配的 Java 堆内存或元空间。",
-                    "请前往「实例设置 > 启动设置」调大最大内存（大型整合包建议 6144–8192 MB），或开启自动分配内存。",
+                    "Java 报告内存不足，但没有确认是 Java 堆的上限导致的。",
+                    "先查看日志里的内存错误类型；不要仅凭这条提示调大 Java 堆。",
                     Truncate(text, 220));
             }
 

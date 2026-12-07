@@ -20,6 +20,13 @@ public sealed partial class DownloadsPage : Page
         _launcherService = launcherService;
         ViewModel = new DownloadsViewModel(launcherService, DispatcherQueue.GetForCurrentThread());
         InitializeComponent();
+        if (App.CurrentApp.IsClassicLayout)
+        {
+            DownloadsBody.Padding = new Thickness(8);
+            DownloadStack.Spacing = 8;
+            TelemetryStrip.CornerRadius = new CornerRadius(0);
+            EmptyState.CornerRadius = new CornerRadius(0);
+        }
         ViewModel.Items.CollectionChanged += OnItemsChanged;
         Loaded += Page_Loaded;
         Unloaded += Page_Unloaded;
@@ -121,6 +128,7 @@ public sealed partial class DownloadsPage : Page
     {
         var hasItems = ViewModel.Items.Count > 0;
         EmptyState.Visibility = hasItems ? Visibility.Collapsed : Visibility.Visible;
-        JobsList.Visibility = hasItems ? Visibility.Visible : Visibility.Collapsed;
+        JobsList.Visibility = hasItems && !App.CurrentApp.IsClassicLayout ? Visibility.Visible : Visibility.Collapsed;
+        ClassicJobs.Visibility = hasItems && App.CurrentApp.IsClassicLayout ? Visibility.Visible : Visibility.Collapsed;
     }
 }

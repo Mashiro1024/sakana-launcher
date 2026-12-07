@@ -5,6 +5,7 @@ using Sakana.App.ViewModels;
 using Sakana.Domain;
 using Sakana.Infrastructure;
 using Sakana.Minecraft;
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Hosting;
@@ -29,6 +30,8 @@ public sealed partial class SettingsPage : Page
     private string? _initialSection;
     private string _activeSection = "home";
     private readonly Stack<string> _sectionHistory = new();
+    internal ClassicSettingsHistory? ClassicHistory { get; private set; }
+    internal event Action<SettingsPage, bool>? ClassicSectionChanged;
     private CancellationTokenSource? _javaDownloadCancellation;
     private readonly List<Button> _javaDownloadButtons = [];
     private LocalStorageSummary? _lastStorageSummary;
@@ -42,6 +45,11 @@ public sealed partial class SettingsPage : Page
     {
         ViewModel = new SettingsViewModel(launcherService);
         InitializeComponent();
+        if (App.CurrentApp.IsClassicLayout)
+        {
+            ModernSettingsHome.Visibility = Visibility.Collapsed;
+            ClassicSettingsHome.Visibility = Visibility.Visible;
+        }
         InteractionSoundsToggle.IsOn = InteractionSounds.IsEnabled;
         InteractionSoundsToggle.Toggled += InteractionSoundsToggle_Toggled;
         Loaded += Page_Loaded;
@@ -70,6 +78,7 @@ public sealed partial class SettingsPage : Page
             UpdateFontPreview(AppFontService.CurrentFontId);
             ApplyProxyUiState();
             UpdateSystemMemoryBadge();
+            UpdateClassicLayoutCredit();
             RenderJavaCoverageSummary();
             BuildJavaDownloadOptions();
             if (_lastDetectedJava.Count > 0)
@@ -120,6 +129,7 @@ public sealed partial class SettingsPage : Page
     protected override void OnNavigatedTo(Microsoft.UI.Xaml.Navigation.NavigationEventArgs e)
     {
         base.OnNavigatedTo(e);
+        ClassicHistory = e.Parameter as ClassicSettingsHistory;
         if (e.Parameter is string section && !string.IsNullOrWhiteSpace(section))
         {
             _initialSection = section;
@@ -153,15 +163,26 @@ public sealed partial class SettingsPage : Page
             return;
         }
 
+        if (ClassicHistory is not null)
+        {
+            OpenClassicSection(destination);
+            return;
+        }
+
         if (!string.Equals(_activeSection, destination, StringComparison.Ordinal))
         {
             _sectionHistory.Push(_activeSection);
             InteractionSounds.PlayNavigation(backward: false);
         }
         ShowSettingsSection(destination);
+        await LoadSectionDataAsync(destination);
+    }
+
+    private async Task LoadSectionDataAsync(string destination)
+    {
         if (destination == "java-runtimes")
         {
-            await DetectInstalledJavaAsync();
+            if (DetectJavaButton.IsEnabled) await DetectInstalledJavaAsync();
         }
         else if (destination == "java-memory")
         {
@@ -177,8 +198,30 @@ public sealed partial class SettingsPage : Page
         }
         else if (destination == "data")
         {
-            await RefreshLocalStorageSummaryAsync();
+            if (RefreshStorageButton.IsEnabled) await RefreshLocalStorageSummaryAsync();
         }
+    }
+
+    internal void OpenClassicSection(string? destination)
+    {
+        if (ClassicHistory?.Open(destination) == true)
+            ApplyClassicSection(newEntry: true, backward: false);
+    }
+
+    internal bool TryMoveClassicSection(bool backward)
+    {
+        if (ClassicHistory is not { } history || !(backward ? history.GoBack() : history.GoForward())) return false;
+        ApplyClassicSection(newEntry: false, backward);
+        return true;
+    }
+
+    private void ApplyClassicSection(bool newEntry, bool backward)
+    {
+        var destination = ClassicHistory!.Section;
+        ShowSettingsSection(destination);
+        InteractionSounds.PlayNavigation(backward);
+        ClassicSectionChanged?.Invoke(this, newEntry);
+        if (!_isLoading) _ = LoadSectionDataAsync(destination);
     }
 
     internal bool TryGoBackWithinPage()
@@ -193,6 +236,12 @@ public sealed partial class SettingsPage : Page
 
     private void ReturnToSection(string destination)
     {
+        if (ClassicHistory is not null)
+        {
+            OpenClassicSection(destination);
+            return;
+        }
+
         var changedSection = _activeSection != destination;
         while (_sectionHistory.TryPop(out var previous) && previous != destination)
         {
@@ -248,7 +297,7 @@ public sealed partial class SettingsPage : Page
         var visual = ElementCompositionPreview.GetElementVisual(selectedPanel);
         visual.StopAnimation("Opacity");
         visual.Opacity = 1;
-        if (new Windows.UI.ViewManagement.UISettings().AnimationsEnabled)
+        if (ClassicHistory is null && new Windows.UI.ViewManagement.UISettings().AnimationsEnabled)
         {
             var fadeIn = visual.Compositor.CreateScalarKeyFrameAnimation();
             fadeIn.InsertKeyFrame(0f, 0.45f);
@@ -270,6 +319,7 @@ public sealed partial class SettingsPage : Page
         try
         {
             RefreshBreadcrumbsForCurrentLanguage();
+            if (ClassicHistory is { } history) ShowSettingsSection(history.Section);
 
             BuildJavaDownloadOptions();
             DataDirectoryText.Text = ViewModel.DataDirectory;
@@ -288,6 +338,8 @@ public sealed partial class SettingsPage : Page
                 .OfType<ComboBoxItem>()
                 .FirstOrDefault(item => string.Equals(item.Tag?.ToString(), ViewModel.Theme.ToString(), StringComparison.Ordinal));
             var uiPrefs = UiPreferencesStore.Load(ViewModel.DataDirectory);
+            LayoutCombo.SelectedIndex = App.CurrentApp.IsClassicLayout ? 1 : 0;
+            UpdateClassicLayoutCredit();
             if (AppLanguageCombo.Items.Count == 0)
             {
                 foreach (var langOption in AppLanguageService.Options)
@@ -345,21 +397,19 @@ public sealed partial class SettingsPage : Page
             _isLoading = false;
         }
 
+        if (_isUnloaded) return;
         AppLanguageService.ApplyToElementTree(this);
 
-        if (!string.IsNullOrWhiteSpace(_initialSection))
+        if (ClassicHistory is { } classicHistory)
+        {
+            await LoadSectionDataAsync(classicHistory.Section);
+        }
+        else if (!string.IsNullOrWhiteSpace(_initialSection))
         {
             var dest = _initialSection;
             _initialSection = null;
             ShowSettingsSection(dest);
-            if (dest == "data") await RefreshLocalStorageSummaryAsync();
-            else if (dest == "java-runtimes") await DetectInstalledJavaAsync();
-            else if (dest == "java-memory")
-            {
-                UpdateSystemMemoryBadge();
-                if (_lastDetectedJava.Count == 0) _ = RefreshJavaCoverageSummaryInBackgroundAsync();
-                else RenderJavaCoverageSummary();
-            }
+            await LoadSectionDataAsync(dest);
         }
     }
 
@@ -509,13 +559,59 @@ public sealed partial class SettingsPage : Page
         }
     }
 
+    private void LayoutCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_isLoading || AppLanguageService.IsApplyingLanguage) return;
+        DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, ApplySelectedLayout);
+    }
+
+    private void LayoutCombo_DropDownClosed(object sender, object e) =>
+        DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, ApplySelectedLayout);
+
+    private void ApplySelectedLayout()
+    {
+        if (_isUnloaded || _isLoading || LayoutCombo.SelectedIndex is < 0 or > 1) return;
+        var useClassic = LayoutCombo.SelectedIndex == 1;
+        if (App.CurrentApp.IsClassicLayout == useClassic) return;
+
+        // Switching layouts removes this page and its native popup from the visual tree.
+        if (LayoutCombo.IsDropDownOpen)
+        {
+            LayoutCombo.IsDropDownOpen = false;
+            return;
+        }
+
+        App.CurrentApp.SetClassicLayout(useClassic);
+    }
+
+    private void UpdateClassicLayoutCredit()
+    {
+        const string contributor = "2QingShui";
+        var credit = AppLanguageService.Format("感谢 {0} 提出 Windows 95 风格的布局建议。", contributor);
+        var nameAt = credit.IndexOf(contributor, StringComparison.Ordinal);
+        if (nameAt < 0) return;
+        ClassicCreditPrefix.Text = credit[..nameAt];
+        ClassicCreditSuffix.Text = credit[(nameAt + contributor.Length)..];
+    }
+
     private void UpdateSystemMemoryBadge()
     {
-        var totalMb = JavaRuntimeInspector.GetTotalPhysicalMemoryMb();
-        var totalGb = totalMb / 1024d;
-        AppLanguageService.SetText(SystemMemoryBadgeText, $"本机物理内存：约 {totalGb:0.#} GB");
+        var memory = LaunchMemoryAdvisor.ReadSystemMemory();
+        var totalMb = memory.TotalMb ?? JavaRuntimeInspector.GetTotalPhysicalMemoryMb();
+        SystemMemoryBadgeText.Text = AppLanguageService.Format("本机物理内存：{0}", LaunchMemoryDialogs.FormatMemory(totalMb));
+        var example = LaunchMemoryAdvisor.Estimate(memory, MinecraftLoaderType.Vanilla);
+        SystemMemoryAdviceText.Text = LaunchMemoryDialogs.FormatEstimate(example, vanillaExample: true);
 
-        var maxRecommended = (int)(totalMb * 0.75);
+        const string contributor = "Entelechia2048";
+        var credit = AppLanguageService.Format("感谢 {0} 提出内存优化建议。", contributor);
+        var nameAt = credit.IndexOf(contributor, StringComparison.Ordinal);
+        if (nameAt >= 0)
+        {
+            MemoryCreditPrefix.Text = credit[..nameAt];
+            MemoryCreditSuffix.Text = credit[(nameAt + contributor.Length)..];
+        }
+
+        var maxRecommended = totalMb * 3 / 4;
         foreach (var btn in MemoryPresetsRow.Children.OfType<Button>())
         {
             if (btn.Tag is string tag && int.TryParse(tag, out var mb))
@@ -555,7 +651,7 @@ public sealed partial class SettingsPage : Page
             JavaCoverageSummaryPanel.Children.Add(new Border
             {
                 Padding = new Thickness(9, 3, 9, 3),
-                CornerRadius = new CornerRadius(10),
+                CornerRadius = ClassicAppearance.CornerRadius(10),
                 Background = ThemeBrushHelper.GetBrush(this, present ? "SakanaSuccessSoftBrush" : "SakanaSurfaceRaisedBrush"),
                 Child = new TextBlock
                 {
@@ -700,7 +796,7 @@ public sealed partial class SettingsPage : Page
         {
             Tag = installation.ExecutablePath,
             Padding = new Thickness(12, 10, 12, 10),
-            CornerRadius = new CornerRadius(10),
+            CornerRadius = ClassicAppearance.CornerRadius(10),
             Background = ThemeBrushHelper.GetBrush(this, "SakanaSurfaceRaisedBrush")
         };
         var row = new Grid { ColumnSpacing = 12 };
@@ -712,7 +808,7 @@ public sealed partial class SettingsPage : Page
         {
             Width = 38,
             Height = 38,
-            CornerRadius = new CornerRadius(9),
+            CornerRadius = ClassicAppearance.CornerRadius(9),
             Background = ThemeBrushHelper.GetBrush(this, "SakanaAccentSoftBrush"),
             VerticalAlignment = VerticalAlignment.Center,
             Child = new TextBlock
@@ -740,7 +836,7 @@ public sealed partial class SettingsPage : Page
         titleRow.Children.Add(new Border
         {
             Padding = new Thickness(7, 2, 7, 2),
-            CornerRadius = new CornerRadius(8),
+            CornerRadius = ClassicAppearance.CornerRadius(8),
             Background = ThemeBrushHelper.GetBrush(this, source.IsManagedBySakana ? "SakanaAccentSoftBrush" : "SakanaSurfaceBrush"),
             VerticalAlignment = VerticalAlignment.Center,
             Child = new TextBlock
@@ -756,7 +852,7 @@ public sealed partial class SettingsPage : Page
             titleRow.Children.Add(new Border
             {
                 Padding = new Thickness(7, 2, 7, 2),
-                CornerRadius = new CornerRadius(8),
+                CornerRadius = ClassicAppearance.CornerRadius(8),
                 Background = ThemeBrushHelper.GetBrush(this, "SakanaSuccessSoftBrush"),
                 VerticalAlignment = VerticalAlignment.Center,
                 Child = new TextBlock
@@ -937,6 +1033,12 @@ public sealed partial class SettingsPage : Page
     {
         JavaDownloadOptionsPanel.Children.Clear();
         _javaDownloadButtons.Clear();
+        var classic = App.CurrentApp.IsClassicLayout;
+        JavaDownloadOptionsPanel.Spacing = classic ? 0 : 8;
+        if (classic)
+        {
+            JavaDownloadOptionsPanel.Children.Add(CreateClassicJavaTableRow("Java", "适用的 Minecraft 版本", "状态", action: null));
+        }
 
         var detectedByMajor = _lastDetectedJava
             .GroupBy(j => j.MajorVersion)
@@ -946,11 +1048,19 @@ public sealed partial class SettingsPage : Page
         {
             var hasAny = detectedByMajor.TryGetValue(choice.MajorVersion, out var matches) && matches.Length > 0;
             var hasManaged = hasAny && matches!.Any(m => JavaRuntimeInspector.ClassifySource(m.ExecutablePath, ViewModel.DataDirectory).IsManagedBySakana);
+            var status = hasManaged ? "Sakana 已托管" : hasAny ? "本机已就绪" : "未安装";
+            var downloadButton = CreateJavaDownloadButton(choice.MajorVersion, hasAny, hasManaged);
+            if (classic)
+            {
+                JavaDownloadOptionsPanel.Children.Add(CreateClassicJavaTableRow(
+                    $"Java {choice.MajorVersion}", choice.Compatibility, status, downloadButton, highlightStatus: !hasAny));
+                continue;
+            }
 
             var border = new Border
             {
                 Padding = new Thickness(12, 10, 12, 10),
-                CornerRadius = new CornerRadius(10),
+                CornerRadius = ClassicAppearance.CornerRadius(10),
                 Background = ThemeBrushHelper.GetBrush(this, "SakanaSurfaceRaisedBrush")
             };
             var row = new Grid { ColumnSpacing = 12 };
@@ -962,7 +1072,7 @@ public sealed partial class SettingsPage : Page
             {
                 Width = 38,
                 Height = 38,
-                CornerRadius = new CornerRadius(9),
+                CornerRadius = ClassicAppearance.CornerRadius(9),
                 Background = ThemeBrushHelper.GetBrush(this, hasAny ? "SakanaSuccessSoftBrush" : "SakanaAccentSoftBrush"),
                 VerticalAlignment = VerticalAlignment.Center,
                 Child = new TextBlock
@@ -991,12 +1101,12 @@ public sealed partial class SettingsPage : Page
             head.Children.Add(new Border
             {
                 Padding = new Thickness(7, 2, 7, 2),
-                CornerRadius = new CornerRadius(8),
+                CornerRadius = ClassicAppearance.CornerRadius(8),
                 Background = ThemeBrushHelper.GetBrush(this, hasAny ? "SakanaSuccessSoftBrush" : "SakanaSurfaceBrush"),
                 VerticalAlignment = VerticalAlignment.Center,
                 Child = new TextBlock
                 {
-                    Text = hasManaged ? "Sakana 已托管" : hasAny ? "本机已就绪" : "未安装",
+                    Text = status,
                     FontSize = 11,
                     FontWeight = hasAny ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal,
                     Foreground = ThemeBrushHelper.GetBrush(this, hasAny ? "SakanaSuccessBrush" : "SakanaMutedBrush")
@@ -1013,26 +1123,6 @@ public sealed partial class SettingsPage : Page
             Grid.SetColumn(details, 1);
             row.Children.Add(details);
 
-            var downloadButton = new Button
-            {
-                Content = hasManaged ? "重新校验" : hasAny ? "下载托管版" : "下载",
-                Tag = choice.MajorVersion,
-                IsEnabled = _javaDownloadCancellation is null,
-                Width = 104,
-                Height = 32,
-                Padding = new Thickness(0),
-                HorizontalContentAlignment = HorizontalAlignment.Center,
-                VerticalContentAlignment = VerticalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            if (!hasAny)
-            {
-                downloadButton.Style = (Style)Microsoft.UI.Xaml.Application.Current.Resources["AccentButtonStyle"];
-                downloadButton.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
-            }
-
-            downloadButton.Click += DownloadJavaRuntime_Click;
-            _javaDownloadButtons.Add(downloadButton);
             Grid.SetColumn(downloadButton, 2);
             row.Children.Add(downloadButton);
             border.Child = row;
@@ -1040,6 +1130,79 @@ public sealed partial class SettingsPage : Page
         }
 
         AppLanguageService.ApplyToElementTree(JavaDownloadOptionsPanel);
+    }
+
+    private Button CreateJavaDownloadButton(int majorVersion, bool hasAny, bool hasManaged)
+    {
+        var classic = App.CurrentApp.IsClassicLayout;
+        var button = new Button
+        {
+            Content = hasManaged ? "重新校验" : hasAny ? "下载托管版" : "下载",
+            Tag = majorVersion,
+            IsEnabled = _javaDownloadCancellation is null,
+            MinWidth = 104,
+            MinHeight = classic ? 26 : 32,
+            Padding = classic ? new Thickness(6, 2, 6, 2) : new Thickness(0),
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            VerticalContentAlignment = VerticalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        if (!classic)
+        {
+            button.Width = 104;
+            button.Height = 32;
+        }
+        if (!hasAny)
+        {
+            button.Style = (Style)Microsoft.UI.Xaml.Application.Current.Resources["SakanaPrimaryButtonStyle"];
+            button.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
+        }
+
+        button.Click += DownloadJavaRuntime_Click;
+        _javaDownloadButtons.Add(button);
+        return button;
+    }
+
+    private Border CreateClassicJavaTableRow(string version, string compatibility, string status, Button? action, bool highlightStatus = false)
+    {
+        var heading = action is null;
+        var edge = ThemeBrushHelper.GetBrush(this, "SakanaStrokeBrush");
+        var row = new Grid { ColumnSpacing = 10, Padding = new Thickness(8, 3, 8, 3) };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(64) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(112) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(124) });
+
+        string[] cells = [version, compatibility, status, heading ? "操作" : string.Empty];
+        for (var column = 0; column < cells.Length; column++)
+        {
+            if (column == 3 && !heading) break;
+            var highlight = column == 2 && highlightStatus;
+            var cell = new TextBlock
+            {
+                Text = cells[column],
+                TextWrapping = TextWrapping.Wrap,
+                VerticalAlignment = VerticalAlignment.Center,
+                FontWeight = heading || highlight ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal
+            };
+            if (highlight) cell.Foreground = ThemeBrushHelper.GetBrush(this, "SakanaAccentBrush");
+            Grid.SetColumn(cell, column);
+            row.Children.Add(cell);
+        }
+
+        if (action is not null)
+        {
+            Grid.SetColumn(action, 3);
+            row.Children.Add(action);
+        }
+
+        return new Border
+        {
+            Background = ThemeBrushHelper.GetBrush(this, heading ? "ClassicFaceBrush" : "ClassicFieldBrush"),
+            BorderBrush = edge,
+            BorderThickness = new Thickness(1, heading ? 1 : 0, 1, 1),
+            Child = row
+        };
     }
 
     private async void DownloadJavaRuntime_Click(object sender, RoutedEventArgs e)
@@ -1185,7 +1348,7 @@ public sealed partial class SettingsPage : Page
             StorageBreakdownPanel.Children.Add(new Border
             {
                 Padding = new Thickness(12, 9, 12, 9),
-                CornerRadius = new CornerRadius(8),
+                CornerRadius = ClassicAppearance.CornerRadius(8),
                 Background = ThemeBrushHelper.GetBrush(this, "SakanaSurfaceRaisedBrush"),
                 Child = row
             });

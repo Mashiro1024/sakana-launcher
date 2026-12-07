@@ -18,7 +18,8 @@ public static class MinecraftSkin3DRenderer
         bool ShowOuterLayer = true,
         bool WalkingPose = false,
         bool PreviewElytra = false,
-        bool DarkCheckerboard = false);
+        bool DarkCheckerboard = false,
+        int CheckerboardCellSize = 12);
 
     public readonly record struct TextureBuffer(byte[] BgraPixels, int Width, int Height)
     {
@@ -35,7 +36,6 @@ public static class MinecraftSkin3DRenderer
         Vector3 Normal,
         TextureBuffer Texture,
         bool IsOuterLayer,
-        bool UseProceduralElytra = false,
         bool TwoSided = false);
 
     private readonly record struct ProjectedVertex(float X, float Y, float Z, float U, float V);
@@ -48,8 +48,17 @@ public static class MinecraftSkin3DRenderer
         float Light,
         float AvgZ,
         TextureBuffer Texture,
-        bool IsOuterLayer,
-        bool UseProceduralElytra);
+        bool IsOuterLayer);
+
+    private const float RasterCoverageTolerance = 0.0001f;
+    private const float WingHingeX = 0.5f;
+    private const float WingHingeY = 23.5f;
+    private const float WingHingeZ = -2.35f;
+    private const int WingWidth = 10;
+    private const int WingHeight = 20;
+    private static readonly (int Y, float Width)[] DefaultWingOutline =
+        [(0, 8f), (2, 10f), (10, 9.5f), (14, 8f), (17, 6.5f), (WingHeight, 4f)];
+    private static readonly TextureBuffer DefaultElytraTexture = CreateDefaultElytraTexture();
 
     /// <summary>
     /// Renders a full 3D Minecraft character (with optional outer layer, cape, or elytra) into a BGRA8 buffer.
@@ -61,20 +70,42 @@ public static class MinecraftSkin3DRenderer
         int outputHeight,
         RenderOptions options)
     {
+        var pixelCount = GetPixelCount(outputWidth, outputHeight);
+        var pixels = new byte[pixelCount * 4];
+        Render3D(skin, cape, outputWidth, outputHeight, options, pixels, skin.IsValid ? new float[pixelCount] : []);
+        return pixels;
+    }
+
+    private static int GetPixelCount(int outputWidth, int outputHeight)
+    {
         if (outputWidth <= 0 || outputHeight <= 0 || (long)outputWidth * outputHeight > Array.MaxLength / 4)
         {
             throw new ArgumentOutOfRangeException(nameof(outputWidth), "Output dimensions must be positive and fit in a BGRA buffer.");
         }
 
-        var pixels = new byte[outputWidth * outputHeight * 4];
-        FillCheckerboard(pixels, outputWidth, outputHeight, options.DarkCheckerboard);
+        return outputWidth * outputHeight;
+    }
+
+    /// <summary>Renders into reusable buffers so dragging and zooming need not allocate a new frame.</summary>
+    public static void Render3D(
+        TextureBuffer skin,
+        TextureBuffer? cape,
+        int outputWidth,
+        int outputHeight,
+        RenderOptions options,
+        Span<byte> pixels,
+        Span<float> depth)
+    {
+        var pixelCount = GetPixelCount(outputWidth, outputHeight);
+        pixels = pixels[..(pixelCount * 4)];
+        FillCheckerboard(pixels, outputWidth, outputHeight, options.DarkCheckerboard, options.CheckerboardCellSize);
         if (!skin.IsValid)
         {
-            return pixels;
+            return;
         }
 
-        var depth = new float[outputWidth * outputHeight];
-        Array.Fill(depth, float.PositiveInfinity);
+        depth = depth[..pixelCount];
+        depth.Fill(float.PositiveInfinity);
 
         var isLegacy = skin.Height * 2 == skin.Width; // 64x32 (or 128x64 HD legacy)
         var armWidth = options.IsSlim && !isLegacy ? 3f : 4f;
@@ -145,29 +176,32 @@ public static class MinecraftSkin3DRenderer
         // Cape or Elytra on back
         if (options.PreviewElytra)
         {
-            var hasCapeElytra = cape is { IsValid: true } c && HasVisiblePixelsInRegion(c, 22, 0, 24, 22, 64, 32);
-            var elytraTex = hasCapeElytra ? cape!.Value : skin;
-            var useProcedural = !hasCapeElytra;
+            // Padding or edge texels alone do not provide a wing face.
+            var wingTexture = cape is { IsValid: true } c &&
+                              (HasVisibleWingFace(c, 24) || HasVisibleWingFace(c, 36)) ? c : (TextureBuffer?)null;
+            var wingPitch = (options.WalkingPose ? 22f : 14f) * MathF.PI / 180f;
+            AddWing(mirror: false);
+            AddWing(mirror: true);
 
-            // Left wing (+X) and Right wing (-X), hinged cleanly at upper back outside the jacket (z=-2.35).
-            // Positive Z-rotation on +X wing (dy < 0) splays the wingtip OUTWARD (+X); negative Z-rotation on -X wing splays it OUTWARD (-X).
-            // Positive Y-rotation on +X wing (dx > 0) sweeps the outer wingtip BACKWARD (-Z) clear of the arms.
-            var wingPitchDeg = options.WalkingPose ? 22f : 14f;
-            var leftWingMatrix =
-                Matrix4x4.CreateTranslation(-0.5f, -23.5f, 2.35f) *
-                Matrix4x4.CreateRotationZ(15f * MathF.PI / 180f) *
-                Matrix4x4.CreateRotationX(wingPitchDeg * MathF.PI / 180f) *
-                Matrix4x4.CreateRotationY(10f * MathF.PI / 180f) *
-                Matrix4x4.CreateTranslation(0.5f, 23.5f, -2.35f);
-            AddElytraWing(quads, elytraTex, x0: 0.5f, y0: 3.5f, z0: -4.35f, w: 10f, h: 20f, d: 2f, mirror: false, leftWingMatrix, useProcedural);
-
-            var rightWingMatrix =
-                Matrix4x4.CreateTranslation(0.5f, -23.5f, 2.35f) *
-                Matrix4x4.CreateRotationZ(-15f * MathF.PI / 180f) *
-                Matrix4x4.CreateRotationX(wingPitchDeg * MathF.PI / 180f) *
-                Matrix4x4.CreateRotationY(-10f * MathF.PI / 180f) *
-                Matrix4x4.CreateTranslation(-0.5f, 23.5f, -2.35f);
-            AddElytraWing(quads, elytraTex, x0: -10.5f, y0: 3.5f, z0: -4.35f, w: 10f, h: 20f, d: 2f, mirror: true, rightWingMatrix, useProcedural);
+            void AddWing(bool mirror)
+            {
+                var side = mirror ? -1f : 1f;
+                var hinge = new Vector3(side * WingHingeX, WingHingeY, WingHingeZ);
+                // Splay the tips outward and sweep them back, clear of the arms.
+                var transform = Matrix4x4.CreateTranslation(-hinge) *
+                                Matrix4x4.CreateRotationZ(side * 15f * MathF.PI / 180f) *
+                                Matrix4x4.CreateRotationX(wingPitch) *
+                                Matrix4x4.CreateRotationY(side * 10f * MathF.PI / 180f) *
+                                Matrix4x4.CreateTranslation(hinge);
+                if (wingTexture is { } texture)
+                {
+                    AddTexturedElytraWing(quads, texture, mirror, transform);
+                }
+                else
+                {
+                    AddDefaultElytraWing(quads, mirror, transform);
+                }
+            }
         }
         else if (cape is { IsValid: true } activeCape)
         {
@@ -181,7 +215,7 @@ public static class MinecraftSkin3DRenderer
         var pitchRad = Math.Clamp(options.PitchDegrees, -80f, 80f) * MathF.PI / 180f;
         var modelRot = Matrix4x4.CreateRotationY(yawRad) * Matrix4x4.CreateRotationX(pitchRad);
 
-        var cameraDistance = options.PreviewElytra ? 76f : 68f;
+        const float cameraDistance = 68f;
         var zoom = Math.Clamp(options.Zoom, 0.5f, 2.2f);
         var focalLength = MathF.Min(outputWidth, outputHeight) * 1.48f * zoom;
         var centerX = outputWidth * 0.5f;
@@ -216,7 +250,7 @@ public static class MinecraftSkin3DRenderer
             var light = 0.78f + 0.24f * ndotl;
             var avgZ = (pv0.Z + pv1.Z + pv2.Z + pv3.Z) * 0.25f;
 
-            var projected = new ProjectedQuad(pv0, pv1, pv2, pv3, light, avgZ, quad.Texture, quad.IsOuterLayer, quad.UseProceduralElytra);
+            var projected = new ProjectedQuad(pv0, pv1, pv2, pv3, light, avgZ, quad.Texture, quad.IsOuterLayer);
             if (quad.IsOuterLayer)
             {
                 outerQuads.Add(projected);
@@ -240,8 +274,6 @@ public static class MinecraftSkin3DRenderer
         {
             RasterizeQuad(pixels, depth, outputWidth, outputHeight, q, writeDepthForTranslucent: false);
         }
-
-        return pixels;
     }
 
     /// <summary>
@@ -394,11 +426,17 @@ public static class MinecraftSkin3DRenderer
                 (u0, u1) = (u1, u0);
             }
 
+            // Keep exact shared-edge samples inside this face's UV rectangle. Otherwise a
+            // pixel on a limb seam can read an unrelated texel from the next atlas region.
+            var leftU = InsetEdge(U(u0), U(u1), tex.Width);
+            var rightU = InsetEdge(U(u1), U(u0), tex.Width);
+            var topV = InsetEdge(V(v0), V(v1), tex.Height);
+            var bottomV = InsetEdge(V(v1), V(v0), tex.Height);
             quads.Add(new Quad3D(
-                new Vertex3D(Vector3.Transform(p0, localTransform), U(u0), V(v0)),
-                new Vertex3D(Vector3.Transform(p1, localTransform), U(u1), V(v0)),
-                new Vertex3D(Vector3.Transform(p2, localTransform), U(u1), V(v1)),
-                new Vertex3D(Vector3.Transform(p3, localTransform), U(u0), V(v1)),
+                new Vertex3D(Vector3.Transform(p0, localTransform), leftU, topV),
+                new Vertex3D(Vector3.Transform(p1, localTransform), rightU, topV),
+                new Vertex3D(Vector3.Transform(p2, localTransform), rightU, bottomV),
+                new Vertex3D(Vector3.Transform(p3, localTransform), leftU, bottomV),
                 Vector3.Normalize(Vector3.TransformNormal(normal, localTransform)),
                 tex,
                 isOuter));
@@ -445,6 +483,9 @@ public static class MinecraftSkin3DRenderer
             new Vector3(0, -1, 0));
     }
 
+    private static float InsetEdge(float edge, float towards, int textureSize) =>
+        edge + MathF.CopySign(MathF.Min(0.002f / textureSize, MathF.Abs(towards - edge) / 2), towards - edge);
+
     private static void AddCapeBox(List<Quad3D> quads, TextureBuffer cape, Matrix4x4 transform)
     {
         const float x0 = -5f, x1 = 5f, y0 = 8f, y1 = 24f, z0 = -3.05f, z1 = -2.05f;
@@ -474,22 +515,12 @@ public static class MinecraftSkin3DRenderer
         Emit(new Vector3(x1, y0, z0), new Vector3(x0, y0, z0), new Vector3(x0, y0, z1), new Vector3(x1, y0, z1), 11, 0, 21, 1, new Vector3(0, -1, 0));
     }
 
-    private static void AddElytraWing(
-        List<Quad3D> quads,
-        TextureBuffer tex,
-        float x0,
-        float y0,
-        float z0,
-        float w,
-        float h,
-        float d,
-        bool mirror,
-        Matrix4x4 transform,
-        bool useProcedural)
+    private static void AddTexturedElytraWing(List<Quad3D> quads, TextureBuffer tex, bool mirror, Matrix4x4 transform)
     {
-        var x1 = x0 + w;
-        var y1 = y0 + h;
-        var z1 = z0 + d;
+        var x0 = mirror ? -WingHingeX - WingWidth : WingHingeX;
+        var x1 = x0 + WingWidth;
+        const float y0 = WingHingeY - WingHeight, y1 = WingHingeY;
+        const float z0 = WingHingeZ - 2f, z1 = WingHingeZ;
 
         static float U(float px) => px / 64f;
         static float V(float py) => py / 32f;
@@ -509,7 +540,6 @@ public static class MinecraftSkin3DRenderer
                 Vector3.Normalize(Vector3.TransformNormal(normal, transform)),
                 tex,
                 IsOuterLayer: false,
-                UseProceduralElytra: useProcedural,
                 TwoSided: true));
         }
 
@@ -526,14 +556,87 @@ public static class MinecraftSkin3DRenderer
         Emit(new Vector3(x1, y0, z0), new Vector3(x0, y0, z0), new Vector3(x0, y0, z1), new Vector3(x1, y0, z1), 34, 0, 44, 2, new Vector3(0, -1, 0));
     }
 
-    private static bool HasVisiblePixelsInRegion(TextureBuffer tex, int u0, int v0, int w, int h, int refW, int refH)
+    private static void AddDefaultElytraWing(List<Quad3D> quads, bool mirror, Matrix4x4 transform)
     {
-        var scaleX = tex.Width / (float)refW;
-        var scaleY = tex.Height / (float)refH;
-        var sx0 = Math.Clamp((int)(u0 * scaleX), 0, tex.Width - 1);
-        var sy0 = Math.Clamp((int)(v0 * scaleY), 0, tex.Height - 1);
-        var sx1 = Math.Clamp((int)((u0 + w) * scaleX), 0, tex.Width);
-        var sy1 = Math.Clamp((int)((v0 + h) * scaleY), 0, tex.Height);
+        const float thickness = 0.9f;
+        var side = mirror ? -1f : 1f;
+
+        // Build the sides from the same outline as the two faces. Cutting holes in a box's face
+        // with alpha leaves disconnected strips when the player or the camera is turned.
+        for (var i = 1; i < DefaultWingOutline.Length; i++)
+        {
+            var (y0, outer0) = DefaultWingOutline[i - 1];
+            var (y1, outer1) = DefaultWingOutline[i];
+            Emit((outer0, y0, thickness), (0, y0, thickness), (0, y1, thickness), (outer1, y1, thickness), face: true);
+            Emit((0, y0, 0), (outer0, y0, 0), (outer1, y1, 0), (0, y1, 0), face: true);
+            Emit((outer0, y0, 0), (outer0, y0, thickness), (outer1, y1, thickness), (outer1, y1, 0), face: false);
+        }
+
+        var shoulder = DefaultWingOutline[0].Width;
+        var tip = DefaultWingOutline[^1].Width;
+        Emit((0, 0, thickness), (0, 0, 0), (0, WingHeight, 0), (0, WingHeight, thickness), face: false);
+        Emit((shoulder, 0, 0), (0, 0, 0), (0, 0, thickness), (shoulder, 0, thickness), face: false);
+        Emit((tip, WingHeight, thickness), (0, WingHeight, thickness), (0, WingHeight, 0), (tip, WingHeight, 0), face: false);
+
+        void Emit((float X, float Y, float Depth) a, (float X, float Y, float Depth) b,
+                  (float X, float Y, float Depth) c, (float X, float Y, float Depth) d, bool face)
+        {
+            if (mirror)
+            {
+                (b, d) = (d, b);
+            }
+
+            var v0 = Vertex(a, face);
+            var v1 = Vertex(b, face);
+            var v2 = Vertex(c, face);
+            var v3 = Vertex(d, face);
+            var normal = Vector3.Normalize(Vector3.Cross(v2.Pos - v0.Pos, v1.Pos - v0.Pos));
+            quads.Add(new Quad3D(v0, v1, v2, v3, normal, DefaultElytraTexture, IsOuterLayer: false));
+        }
+
+        Vertex3D Vertex((float X, float Y, float Depth) point, bool face) => new(
+            Vector3.Transform(new Vector3(side * (WingHingeX + point.X), WingHingeY - point.Y, WingHingeZ - point.Depth), transform),
+            face ? point.X / WingWidth : 0.5f / WingWidth,
+            face ? point.Y / (WingHeight + 1) : (WingHeight + 0.5f) / (WingHeight + 1));
+    }
+
+    private static TextureBuffer CreateDefaultElytraTexture()
+    {
+        // An original, pixel-art slate pattern, with a solid darker texel row for the bevels.
+        var pixels = new byte[WingWidth * (WingHeight + 1) * 4];
+        var segment = 1;
+        for (var y = 0; y <= WingHeight; y++)
+        {
+            while (y >= DefaultWingOutline[segment].Y && segment < DefaultWingOutline.Length - 1)
+            {
+                segment++;
+            }
+
+            var (y0, x0) = DefaultWingOutline[segment - 1];
+            var (y1, x1) = DefaultWingOutline[segment];
+            var outline = x0 + (x1 - x0) * ((y + 0.5f - y0) / (y1 - y0));
+            for (var x = 0; x < WingWidth; x++)
+            {
+                var rim = y is 0 or WingHeight || x == 0 || x + 0.5f > outline - 1.25f || y == WingHeight - 1;
+                var band = (x + y / 3) % 4;
+                var tone = rim ? 99 : 160 - y * 2 + (band == 0 ? -9 : band == 1 ? 4 : 0);
+                var index = (y * WingWidth + x) * 4;
+                pixels[index] = (byte)(tone + 15);
+                pixels[index + 1] = (byte)(tone + 5);
+                pixels[index + 2] = (byte)tone;
+                pixels[index + 3] = 255;
+            }
+        }
+
+        return new TextureBuffer(pixels, WingWidth, WingHeight + 1);
+    }
+
+    private static bool HasVisibleWingFace(TextureBuffer tex, int u)
+    {
+        var sx0 = (int)((long)u * tex.Width / 64);
+        var sx1 = (int)((long)(u + WingWidth) * tex.Width / 64);
+        var sy0 = (int)(2L * tex.Height / 32);
+        var sy1 = (int)((long)(2 + WingHeight) * tex.Height / 32);
         var visibleCount = 0;
         for (var y = sy0; y < sy1; y++)
         {
@@ -590,20 +693,20 @@ public static class MinecraftSkin3DRenderer
     }
 
     private static void RasterizeQuad(
-        byte[] pixels,
-        float[] depthBuffer,
+        Span<byte> pixels,
+        Span<float> depthBuffer,
         int width,
         int height,
         ProjectedQuad q,
         bool writeDepthForTranslucent)
     {
-        RasterizeTriangle(pixels, depthBuffer, width, height, q.V0, q.V1, q.V2, q.Light, q.Texture, q.IsOuterLayer, q.UseProceduralElytra, writeDepthForTranslucent);
-        RasterizeTriangle(pixels, depthBuffer, width, height, q.V0, q.V2, q.V3, q.Light, q.Texture, q.IsOuterLayer, q.UseProceduralElytra, writeDepthForTranslucent);
+        RasterizeTriangle(pixels, depthBuffer, width, height, q.V0, q.V1, q.V2, q.Light, q.Texture, q.IsOuterLayer, writeDepthForTranslucent);
+        RasterizeTriangle(pixels, depthBuffer, width, height, q.V0, q.V2, q.V3, q.Light, q.Texture, q.IsOuterLayer, writeDepthForTranslucent);
     }
 
     private static void RasterizeTriangle(
-        byte[] pixels,
-        float[] depthBuffer,
+        Span<byte> pixels,
+        Span<float> depthBuffer,
         int width,
         int height,
         ProjectedVertex a,
@@ -612,7 +715,6 @@ public static class MinecraftSkin3DRenderer
         float light,
         TextureBuffer tex,
         bool isOuterLayer,
-        bool useProceduralElytra,
         bool writeDepthForTranslucent)
     {
         var minX = Math.Clamp((int)MathF.Floor(MathF.Min(a.X, MathF.Min(b.X, c.X))), 0, width - 1);
@@ -626,6 +728,7 @@ public static class MinecraftSkin3DRenderer
             return;
         }
 
+        var coverageTolerance = RasterCoverageTolerance / MathF.Abs(area);
         var invArea = 1f / area;
         var invZa = 1f / a.Z;
         var invZb = 1f / b.Z;
@@ -652,7 +755,7 @@ public static class MinecraftSkin3DRenderer
                 var w0 = Edge(b.X, b.Y, c.X, c.Y, px, py) * invArea;
                 var w1 = Edge(c.X, c.Y, a.X, a.Y, px, py) * invArea;
                 var w2 = 1f - w0 - w1;
-                if (w0 < -1e-4f || w1 < -1e-4f || w2 < -1e-4f)
+                if (w0 < -coverageTolerance || w1 < -coverageTolerance || w2 < -coverageTolerance)
                 {
                     continue;
                 }
@@ -673,69 +776,20 @@ public static class MinecraftSkin3DRenderer
                 var u = (w0 * uZa + w1 * uZb + w2 * uZc) * z;
                 var v = (w0 * vZa + w1 * vZb + w2 * vZc) * z;
 
-                byte srcB, srcG, srcR, srcA;
-                if (useProceduralElytra)
-                {
-                    // Classic Minecraft gray elytra silhouette covering both outward (24..34), inward (36..46), and edge strips
-                    var pu = u * 64f;
-                    var pv = v * 32f;
-                    var ly = (pv - 2f) / 20f;
-                    float lx;
-                    bool isEdge = false;
-                    if (pv < 2f)
-                    {
-                        isEdge = true;
-                        lx = 0.5f;
-                        ly = 0.05f;
-                    }
-                    else if (pu >= 24f && pu <= 34f)
-                    {
-                        lx = (pu - 24f) / 10f; // 0 = outer wingtip, 1 = inner spine
-                    }
-                    else if (pu >= 36f && pu <= 46f)
-                    {
-                        lx = 1f - (pu - 36f) / 10f; // mirror so 0 = outer wingtip, 1 = inner spine
-                    }
-                    else
-                    {
-                        isEdge = true;
-                        lx = pu < 24f ? 0.05f : 0.95f;
-                    }
-
-                    if (!isEdge && (lx < 0f || lx > 1f || ly < 0f || ly > 1f || (lx < 0.28f && ly > 0.74f) || (lx < 0.14f && ly > 0.58f)))
-                    {
-                        continue;
-                    }
-
-                    if (isEdge && (ly > 0.76f && pu < 24f))
-                    {
-                        continue;
-                    }
-
-                    var rim = isEdge || lx < 0.14f || lx > 0.86f || ly < 0.08f || ly > 0.88f;
-                    byte shade = rim ? (byte)112 : (byte)(156 - (int)(Math.Clamp(ly, 0f, 1f) * 30));
-                    srcB = (byte)(shade + 8);
-                    srcG = shade;
-                    srcR = shade;
-                    srcA = 255;
-                }
-                else
-                {
-                    var tx = Math.Clamp((int)MathF.Floor(u * texW), 0, texW - 1);
-                    var ty = Math.Clamp((int)MathF.Floor(v * texH), 0, texH - 1);
-                    var tidx = (ty * texW + tx) * 4;
-                    srcB = texPixels[tidx];
-                    srcG = texPixels[tidx + 1];
-                    srcR = texPixels[tidx + 2];
-                    srcA = texPixels[tidx + 3];
-                }
+                var tx = Math.Clamp((int)MathF.Floor(u * texW), 0, texW - 1);
+                var ty = Math.Clamp((int)MathF.Floor(v * texH), 0, texH - 1);
+                var tidx = (ty * texW + tx) * 4;
+                var srcB = texPixels[tidx];
+                var srcG = texPixels[tidx + 1];
+                var srcR = texPixels[tidx + 2];
+                var srcA = texPixels[tidx + 3];
 
                 if (srcA == 0)
                 {
                     continue;
                 }
 
-                // Un-premultiply if source was premultiplied? BitmapDecoder gives Straight BGRA8 when requested!
+                // Source textures are straight BGRA; the canvas is opaque after compositing.
                 var litB = (byte)Math.Clamp((int)(srcB * light), 0, 255);
                 var litG = (byte)Math.Clamp((int)(srcG * light), 0, 255);
                 var litR = (byte)Math.Clamp((int)(srcR * light), 0, 255);
@@ -769,11 +823,11 @@ public static class MinecraftSkin3DRenderer
     private static float Edge(float ax, float ay, float bx, float by, float px, float py) =>
         (px - ax) * (by - ay) - (py - ay) * (bx - ax);
 
-    private static void FillCheckerboard(byte[] pixels, int width, int height, bool dark)
+    private static void FillCheckerboard(Span<byte> pixels, int width, int height, bool dark, int cell)
     {
-        byte c1 = dark ? (byte)46 : (byte)184;
-        byte c2 = dark ? (byte)58 : (byte)162;
-        const int cell = 12;
+        byte c1 = dark ? (byte)36 : (byte)245;
+        byte c2 = dark ? (byte)43 : (byte)236;
+        cell = Math.Max(1, cell);
 
         for (var y = 0; y < height; y++)
         {

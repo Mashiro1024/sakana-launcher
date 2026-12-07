@@ -4,6 +4,7 @@ using Sakana.Application;
 using Sakana.Domain;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices.WindowsRuntime;
@@ -16,6 +17,7 @@ public sealed partial class ScreenshotsPage : Page
 {
     private readonly ILauncherService _launcherService;
     private readonly SemaphoreSlim _thumbThrottle = new(4, 4);
+    private readonly Dictionary<SelectorItem, ThumbnailRequest> _thumbnails = [];
     private IReadOnlyList<InstanceProfile> _profiles = [];
     private List<ScreenshotItemViewModel> _allLoadedScreenshots = [];
     private bool _isLoading;
@@ -30,10 +32,26 @@ public sealed partial class ScreenshotsPage : Page
         _launcherService = launcherService;
         InitializeComponent();
         Loaded += Page_Loaded;
-        Unloaded += (_, _) => Interlocked.Increment(ref _refreshGeneration);
+        Unloaded += (_, _) =>
+        {
+            Interlocked.Increment(ref _refreshGeneration);
+            ClearThumbnails();
+        };
     }
 
-    public ObservableCollection<ScreenshotItemViewModel> Screenshots { get; } = [];
+    private ObservableCollection<ScreenshotItemViewModel> Screenshots { get; set; } = [];
+
+    private sealed class ThumbnailRequest(ScreenshotItemViewModel item)
+    {
+        internal ScreenshotItemViewModel Item { get; } = item;
+        internal CancellationTokenSource? Loading { get; set; } = new();
+
+        internal void Release()
+        {
+            Loading?.Cancel();
+            Item.ImageSource = null;
+        }
+    }
 
     private async void Page_Loaded(object sender, RoutedEventArgs e)
     {
@@ -41,6 +59,7 @@ public sealed partial class ScreenshotsPage : Page
         {
             _isLoading = true;
             _profiles = await _launcherService.ListProfilesAsync();
+            if (!IsLoaded) return;
             InstancePicker.Items.Clear();
             InstancePicker.Items.Add(new ComboBoxItem { Content = AppLanguageService.T("全部实例"), Tag = null });
             foreach (var p in _profiles)
@@ -93,7 +112,7 @@ public sealed partial class ScreenshotsPage : Page
     private async Task RefreshScreenshotsAsync()
     {
         var generation = Interlocked.Increment(ref _refreshGeneration);
-        Screenshots.Clear();
+        SetVisibleScreenshots([]);
         _allLoadedScreenshots.Clear();
         if (_profiles.Count == 0)
         {
@@ -112,12 +131,12 @@ public sealed partial class ScreenshotsPage : Page
         EmptyTitle.Text = AppLanguageService.T("正在读取截图…");
         EmptyDescription.Text = AppLanguageService.T("Sakana 正在扫描截图文件。");
 
-        (string Path, Guid ProfileId, string InstanceName)[] files;
+        List<ScreenshotItemViewModel> screenshots;
         try
         {
-            files = await Task.Run(() =>
+            screenshots = await Task.Run(() =>
             {
-                var found = new List<(string Path, Guid ProfileId, string InstanceName)>();
+                var found = new List<ScreenshotItemViewModel>();
                 foreach (var profile in targetProfiles)
                 {
                     var screenshotDirectory = Path.Combine(
@@ -135,12 +154,12 @@ public sealed partial class ScreenshotsPage : Page
                             extension.Equals(".jpg", StringComparison.OrdinalIgnoreCase) ||
                             extension.Equals(".jpeg", StringComparison.OrdinalIgnoreCase))
                         {
-                            found.Add((path, profile.Id, profile.Name));
+                            found.Add(new ScreenshotItemViewModel(path, profile.Id, profile.Name, showInstanceName));
                         }
                     }
                 }
 
-                return found.ToArray();
+                return found;
             });
         }
         catch (Exception exception)
@@ -159,16 +178,13 @@ public sealed partial class ScreenshotsPage : Page
             return;
         }
 
-        _allLoadedScreenshots = files
-            .Select(f => new ScreenshotItemViewModel(f.Path, f.ProfileId, f.InstanceName, showInstanceName))
-            .ToList();
+        _allLoadedScreenshots = screenshots;
 
-        ApplyFilterAndSort(generation);
+        ApplyFilterAndSort();
     }
 
-    private void ApplyFilterAndSort(long? generation = null)
+    private void ApplyFilterAndSort()
     {
-        var activeGen = generation ?? Volatile.Read(ref _refreshGeneration);
         var query = ScreenshotSearchBox.Text?.Trim() ?? string.Empty;
         var oldestFirst = string.Equals((SortPicker.SelectedItem as ComboBoxItem)?.Tag as string, "oldest", StringComparison.OrdinalIgnoreCase);
 
@@ -184,15 +200,7 @@ public sealed partial class ScreenshotsPage : Page
             ? filtered.OrderBy(item => item.CapturedAt)
             : filtered.OrderByDescending(item => item.CapturedAt);
 
-        Screenshots.Clear();
-        foreach (var item in filtered)
-        {
-            Screenshots.Add(item);
-            if (item.ImageSource is null)
-            {
-                _ = LoadThumbnailSafeAsync(item, activeGen);
-            }
-        }
+        SetVisibleScreenshots(filtered);
 
         ScreenshotCountText.Text = _allLoadedScreenshots.Count == 0
             ? AppLanguageService.T("按实例与时间浏览游戏截图，可一键设为实例图标。")
@@ -205,21 +213,61 @@ public sealed partial class ScreenshotsPage : Page
             : "尝试清空搜索词或切换实例。");
     }
 
-    private async Task LoadThumbnailSafeAsync(ScreenshotItemViewModel item, long generation)
+    private void SetVisibleScreenshots(IEnumerable<ScreenshotItemViewModel> items)
     {
-        await _thumbThrottle.WaitAsync();
+        ClearThumbnails();
+        Screenshots = new ObservableCollection<ScreenshotItemViewModel>(items);
+        ScreenshotGrid.ItemsSource = Screenshots;
+    }
+
+    private void ClearThumbnails()
+    {
+        foreach (var request in _thumbnails.Values) request.Release();
+        _thumbnails.Clear();
+    }
+
+    private void ScreenshotGrid_ContainerContentChanging(ListViewBase sender, ContainerContentChangingEventArgs args)
+    {
+        var container = args.ItemContainer;
+        if (_thumbnails.TryGetValue(container, out var previous))
+        {
+            if (!args.InRecycleQueue && ReferenceEquals(previous.Item, args.Item)) return;
+            _thumbnails.Remove(container);
+            previous.Release();
+        }
+
+        if (args.InRecycleQueue || !IsLoaded || args.Item is not ScreenshotItemViewModel item) return;
+        var request = new ThumbnailRequest(item);
+        _thumbnails.Add(container, request);
+        _ = LoadThumbnailAsync(request);
+    }
+
+    private async Task LoadThumbnailAsync(ThumbnailRequest request)
+    {
+        using var loading = request.Loading!;
+        var cancellationToken = loading.Token;
         try
         {
-            if (generation != Volatile.Read(ref _refreshGeneration)) return;
-            await item.LoadThumbnailAsync();
+            await _thumbThrottle.WaitAsync(cancellationToken);
+            try
+            {
+                var thumbnail = await ScreenshotItemViewModel.LoadBitmapAsync(
+                    request.Item.Path, decodePixelWidth: 420, cancellationToken);
+                if (!cancellationToken.IsCancellationRequested) request.Item.ImageSource = thumbnail;
+            }
+            finally
+            {
+                _thumbThrottle.Release();
+            }
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
         catch (Exception exception)
         {
-            await App.CurrentApp.Logger.ErrorAsync("screenshots.image_failed", $"Could not preview screenshot {item.FileName}.", exception);
+            await App.CurrentApp.Logger.ErrorAsync("screenshots.image_failed", $"Could not preview screenshot {request.Item.FileName}.", exception);
         }
         finally
         {
-            _thumbThrottle.Release();
+            request.Loading = null;
         }
     }
 
@@ -258,7 +306,7 @@ public sealed partial class ScreenshotsPage : Page
 
         var prevButton = new Button { Content = "← 上一张" };
         var nextButton = new Button { Content = "下一张 →" };
-        var setIconButton = new Button { Content = "设为实例图标", Style = (Style)Microsoft.UI.Xaml.Application.Current.Resources["AccentButtonStyle"] };
+        var setIconButton = new Button { Content = "设为实例图标", Style = (Style)Microsoft.UI.Xaml.Application.Current.Resources["SakanaPrimaryButtonStyle"] };
         var copyButton = new Button { Content = "复制图片" };
         var renameToggleButton = new Button { Content = "重命名" };
         var locateButton = new Button { Content = "定位文件" };
@@ -319,7 +367,7 @@ public sealed partial class ScreenshotsPage : Page
         var rootPanel = new StackPanel { Spacing = 10, MaxWidth = 880 };
         rootPanel.Children.Add(new Border
         {
-            CornerRadius = new CornerRadius(10),
+            CornerRadius = ClassicAppearance.CornerRadius(10),
             Background = ThemeBrushHelper.GetBrush(this, "SakanaSurfaceRaisedBrush"),
             Padding = new Thickness(8),
             MinHeight = 320,
@@ -359,7 +407,7 @@ public sealed partial class ScreenshotsPage : Page
 
             try
             {
-                preview.Source = await ScreenshotItemViewModel.LoadBitmapFromBytesAsync(item.Path);
+                preview.Source = await ScreenshotItemViewModel.LoadBitmapAsync(item.Path);
             }
             catch (Exception exception)
             {

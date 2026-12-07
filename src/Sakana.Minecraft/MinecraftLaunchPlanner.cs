@@ -1,7 +1,6 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
-using System.Runtime.InteropServices;
 using System.Reflection.PortableExecutable;
 using Sakana.Application;
 using Sakana.Domain;
@@ -15,6 +14,7 @@ public sealed class MinecraftLaunchPlanner : IMinecraftLaunchPlanner
     private readonly string _dataDirectory;
     private readonly MojangMetadataClient _metadataClient;
     private readonly MojangJavaRuntimeManager _javaRuntimeManager;
+    internal Func<SystemMemorySnapshot> ReadMemory { get; init; } = LaunchMemoryAdvisor.ReadSystemMemory;
 
     public MinecraftLaunchPlanner(
         string dataDirectory,
@@ -25,6 +25,9 @@ public sealed class MinecraftLaunchPlanner : IMinecraftLaunchPlanner
         _metadataClient = metadataClient;
         _javaRuntimeManager = javaRuntimeManager;
     }
+
+    private static MinecraftJavaUnavailableException MissingAutomaticJava(int majorVersion) =>
+        new(majorVersion, MojangJavaRuntimeManager.OffersManagedRuntime(majorVersion), MojangJavaRuntimeManager.IncompleteRuntimeMessage);
 
     public async Task<bool> SupportsQuickPlayAsync(string minecraftVersionId, CancellationToken cancellationToken = default)
     {
@@ -37,7 +40,8 @@ public sealed class MinecraftLaunchPlanner : IMinecraftLaunchPlanner
         InstanceProfile profile,
         MinecraftAccountSession session,
         CancellationToken cancellationToken = default,
-        MinecraftQuickPlayTarget? quickPlayTarget = null)
+        MinecraftQuickPlayTarget? quickPlayTarget = null,
+        LaunchMemoryConfirmation? confirmMemory = null)
     {
         ArgumentNullException.ThrowIfNull(profile);
         ArgumentNullException.ThrowIfNull(session);
@@ -73,7 +77,7 @@ public sealed class MinecraftLaunchPlanner : IMinecraftLaunchPlanner
                 $"{profile.LoaderType.ToString().ToLowerInvariant()}-profile.json");
             if (!File.Exists(loaderProfilePath))
             {
-                throw new InvalidOperationException($"The {profile.LoaderType} profile is missing. Repair this instance before launching.");
+                throw new MinecraftGameFilesMissingException($"The {profile.LoaderType} profile is missing. Repair this instance before launching.");
             }
 
             var loaderProfileJson = await File.ReadAllBytesAsync(loaderProfilePath, cancellationToken);
@@ -126,7 +130,7 @@ public sealed class MinecraftLaunchPlanner : IMinecraftLaunchPlanner
         if (string.IsNullOrWhiteSpace(profile.JavaExecutablePath))
         {
             var detectedJava = await _javaRuntimeManager.FindCompatibleInstalledJavaAsync(requiredJava, cancellationToken)
-                ?? throw new FileNotFoundException(MojangJavaRuntimeManager.IncompleteRuntimeMessage);
+                ?? throw MissingAutomaticJava(requiredJavaMajor);
             javaPath = detectedJava.ExecutablePath;
             resolvedJavaMajor = detectedJava.MajorVersion;
         }
@@ -144,9 +148,13 @@ public sealed class MinecraftLaunchPlanner : IMinecraftLaunchPlanner
                     matched = fallback;
                     resolvedJavaMajor = fallback.MajorVersion;
                 }
-                else if (matched is not null)
+                else if (matched is not null && matched.MajorVersion >= requiredJavaMajor)
                 {
                     resolvedJavaMajor = matched.MajorVersion;
+                }
+                else
+                {
+                    throw MissingAutomaticJava(requiredJavaMajor);
                 }
             }
             else if (matched is not null)
@@ -158,38 +166,39 @@ public sealed class MinecraftLaunchPlanner : IMinecraftLaunchPlanner
             {
                 if (_javaRuntimeManager.IsManagedRuntime(javaPath))
                 {
-                    throw new FileNotFoundException(MojangJavaRuntimeManager.IncompleteRuntimeMessage, javaPath);
+                    throw new MinecraftJavaUnavailableException(requiredJavaMajor, canInstall: false,
+                        MojangJavaRuntimeManager.IncompleteRuntimeMessage, javaPath,
+                        canRepair: _javaRuntimeManager.CanRepairManagedRuntime(javaPath, requiredJava));
                 }
 
                 if (!File.Exists(javaPath))
                 {
-                    throw new FileNotFoundException(
+                    throw new MinecraftJavaUnavailableException(requiredJavaMajor, canInstall: false,
                         "The custom Java executable was not found. Update the Java path in this instance's launch settings.",
                         javaPath);
                 }
 
-                throw new InvalidOperationException(
+                throw new MinecraftJavaConfigurationException(requiredJavaMajor,
                     $"The selected Java executable could not be verified as a compatible 64-bit Java {requiredJavaMajor}+ runtime. Choose a valid 64-bit Java executable or switch to automatic selection.");
             }
         }
 
         if (resolvedJavaMajor < requiredJavaMajor)
         {
-            throw new InvalidOperationException($"Minecraft {profile.VersionId} requires Java {requiredJavaMajor} or newer. The selected Java executable uses Java {resolvedJavaMajor}.");
+            throw new MinecraftJavaConfigurationException(requiredJavaMajor, $"Minecraft {profile.VersionId} requires Java {requiredJavaMajor} or newer. The selected Java executable uses Java {resolvedJavaMajor}.");
         }
 
         if (!File.Exists(javaPath))
         {
-            throw new FileNotFoundException(
-                string.IsNullOrWhiteSpace(profile.JavaExecutablePath)
-                    ? MojangJavaRuntimeManager.IncompleteRuntimeMessage
-                    : "The custom Java executable was not found. Update the Java path in this instance's launch settings.",
-                javaPath);
+            throw new MinecraftJavaUnavailableException(requiredJavaMajor,
+                canInstall: (profile.UseGlobalLaunchSettings || string.IsNullOrWhiteSpace(profile.JavaExecutablePath)) &&
+                    MojangJavaRuntimeManager.OffersManagedRuntime(requiredJavaMajor),
+                "The selected Java executable was not found.", javaPath);
         }
 
         if (!File.Exists(clientJarPath))
         {
-            throw new InvalidOperationException(profile.LoaderType is MinecraftLoaderType.Forge or MinecraftLoaderType.NeoForge
+            throw new MinecraftGameFilesMissingException(profile.LoaderType is MinecraftLoaderType.Forge or MinecraftLoaderType.NeoForge
                 ? $"The generated {profile.LoaderType} client file is missing. Repair this instance before launching."
                 : "The Minecraft client file is missing. Retry the instance installation before launching.");
         }
@@ -202,7 +211,7 @@ public sealed class MinecraftLaunchPlanner : IMinecraftLaunchPlanner
         var assetIndexPath = Path.Combine(assetsDirectory, "indexes", $"{assetIndexName}.json");
         if (!File.Exists(assetIndexPath))
         {
-            throw new InvalidOperationException("The Minecraft asset index is missing. Retry the instance installation before launching.");
+            throw new MinecraftGameFilesMissingException("The Minecraft asset index is missing. Retry the instance installation before launching.");
         }
 
         var logConfigPath = GetLoggingConfigPath(metadata, assetsDirectory);
@@ -261,10 +270,30 @@ public sealed class MinecraftLaunchPlanner : IMinecraftLaunchPlanner
             throw new InvalidDataException("The instance memory settings are invalid. Set a minimum and maximum between 256 MB and 65536 MB, with minimum not greater than maximum.");
         }
 
-        var maxMemoryMb = profile.UseAutomaticMemory
-            ? GetAutomaticMemoryLimitMb(profile.LoaderType, gameDirectory, javaPath)
-            : profile.MaxMemoryMb;
-        var minMemoryMb = profile.UseAutomaticMemory ? Math.Min(512, maxMemoryMb) : profile.MinMemoryMb;
+        var advice = LaunchMemoryAdvisor.Estimate(ReadMemory(), profile.LoaderType, gameDirectory,
+            profile.UseAutomaticMemory ? null : profile.MaxMemoryMb, Is32BitJava(javaPath));
+        var useRecommended = profile.UseAutomaticMemory;
+        if (confirmMemory is not null && advice.NeedsConfirmation)
+        {
+            var decision = await confirmMemory(advice, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (decision == LaunchMemoryDecision.Cancel)
+            {
+                throw new LaunchMemoryDeclinedException();
+            }
+
+            if (decision == LaunchMemoryDecision.UseRecommendation && advice.CanUseRecommendation)
+            {
+                useRecommended = true;
+            }
+            else if (decision != LaunchMemoryDecision.UseConfigured)
+            {
+                throw new InvalidOperationException("The selected Java heap recommendation is unavailable.");
+            }
+        }
+
+        var maxMemoryMb = useRecommended ? advice.RecommendedMaxMemoryMb : advice.PlannedMaxMemoryMb;
+        var minMemoryMb = useRecommended ? Math.Min(512, maxMemoryMb) : profile.MinMemoryMb;
         if (!string.IsNullOrWhiteSpace(profile.CustomJavaArguments))
         {
             jvmArguments.AddRange(SplitCommandLine(profile.CustomJavaArguments, "Custom Java arguments"));
@@ -517,7 +546,7 @@ public sealed class MinecraftLaunchPlanner : IMinecraftLaunchPlanner
                 var legacyPath = ResolveSafePath(legacyLibraryDirectory, relativePath);
                 if (!File.Exists(legacyPath))
                 {
-                    throw new InvalidOperationException($"A required Minecraft library is missing: {Path.GetFileName(path)}. Repair this instance before launching.");
+                    throw new MinecraftGameFilesMissingException($"A required Minecraft library is missing: {Path.GetFileName(path)}. Repair this instance before launching.");
                 }
 
                 path = legacyPath;
@@ -531,7 +560,7 @@ public sealed class MinecraftLaunchPlanner : IMinecraftLaunchPlanner
 
         if (!File.Exists(clientJarPath))
         {
-            throw new InvalidOperationException("The Minecraft client jar is missing.");
+            throw new MinecraftGameFilesMissingException("The Minecraft client jar is missing.");
         }
 
         paths.Add(clientJarPath);
@@ -754,7 +783,7 @@ public sealed class MinecraftLaunchPlanner : IMinecraftLaunchPlanner
         var path = Path.Combine(assetsDirectory, "log_configs", id);
         if (!File.Exists(path))
         {
-            throw new InvalidOperationException("The Minecraft logging configuration is missing. Retry the instance installation.");
+            throw new MinecraftGameFilesMissingException("The Minecraft logging configuration is missing. Retry the instance installation.");
         }
 
         return path;
@@ -969,51 +998,6 @@ public sealed class MinecraftLaunchPlanner : IMinecraftLaunchPlanner
         return result;
     }
 
-    private static int GetAutomaticMemoryLimitMb(MinecraftLoaderType loaderType, string gameDirectory, string javaPath)
-    {
-        var availableBytes = TryGetWindowsAvailablePhysicalMemoryBytes(out var windowsAvailableBytes)
-            ? checked((long)windowsAvailableBytes)
-            : GC.GetGCMemoryInfo().TotalAvailableMemoryBytes;
-        var isModded = loaderType != MinecraftLoaderType.Vanilla;
-        var enabledMods = 0;
-        var modsDirectory = Path.Combine(gameDirectory, "mods");
-        if (isModded && Directory.Exists(modsDirectory))
-        {
-            try
-            {
-                enabledMods = Directory.EnumerateFiles(modsDirectory, "*", SearchOption.TopDirectoryOnly)
-                    .Where(path => path.EndsWith(".jar", StringComparison.OrdinalIgnoreCase)).Take(500).Count();
-            }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-            {
-                // Use the loader baseline if files cannot be listed.
-            }
-        }
-
-        return CalculateAutomaticMemoryLimitMb(availableBytes / (1024L * 1024L), isModded, enabledMods, Is32BitJava(javaPath));
-    }
-
-    internal static int CalculateAutomaticMemoryLimitMb(long availableMb, bool isModded, int enabledMods, bool is32BitJava)
-    {
-        const int gib = 1024;
-        if (is32BitJava) return gib;
-
-        var targetMb = (isModded ? enabledMods switch
-        {
-            >= 500 => 16,
-            >= 300 => 12,
-            >= 150 => 10,
-            >= 64 => 8,
-            _ => 6
-        } : 4) * gib;
-
-        if (availableMb <= 0) availableMb = 4 * gib;
-        // Leave room for the OS, the graphics driver, and Java allocations outside the heap.
-        var reserveMb = Math.Min(availableMb / 2, Math.Clamp(availableMb / 4, gib, 4 * gib));
-        var usableMb = (availableMb - reserveMb) / 256 * 256;
-        return (int)Math.Clamp(usableMb, gib, targetMb);
-    }
-
     private static bool Is32BitJava(string executable)
     {
         if (!Environment.Is64BitOperatingSystem) return true;
@@ -1030,45 +1014,6 @@ public sealed class MinecraftLaunchPlanner : IMinecraftLaunchPlanner
             return false;
         }
     }
-
-    private static bool TryGetWindowsAvailablePhysicalMemoryBytes(out ulong availableBytes)
-    {
-        availableBytes = 0;
-        if (!OperatingSystem.IsWindows())
-        {
-            return false;
-        }
-
-        var status = new MemoryStatusEx
-        {
-            Length = (uint)Marshal.SizeOf<MemoryStatusEx>()
-        };
-        if (!GlobalMemoryStatusEx(ref status) || status.AvailablePhysicalBytes == 0)
-        {
-            return false;
-        }
-
-        availableBytes = status.AvailablePhysicalBytes;
-        return true;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct MemoryStatusEx
-    {
-        public uint Length;
-        public uint MemoryLoad;
-        public ulong TotalPhysicalBytes;
-        public ulong AvailablePhysicalBytes;
-        public ulong TotalPageFileBytes;
-        public ulong AvailablePageFileBytes;
-        public ulong TotalVirtualBytes;
-        public ulong AvailableVirtualBytes;
-        public ulong AvailableExtendedVirtualBytes;
-    }
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool GlobalMemoryStatusEx(ref MemoryStatusEx buffer);
 
     private static async Task SetFullscreenOptionAsync(string gameDirectory, bool fullscreen, CancellationToken cancellationToken)
     {

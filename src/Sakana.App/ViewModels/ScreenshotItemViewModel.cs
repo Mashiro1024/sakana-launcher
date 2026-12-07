@@ -30,7 +30,7 @@ public sealed class ScreenshotItemViewModel : ViewModelBase
     public BitmapImage? ImageSource
     {
         get => _imageSource;
-        private set
+        internal set
         {
             if (ReferenceEquals(_imageSource, value)) return;
             _imageSource = value;
@@ -42,11 +42,6 @@ public sealed class ScreenshotItemViewModel : ViewModelBase
         ? $"{InstanceName} · {CapturedAt:yyyy/MM/dd HH:mm}"
         : CapturedAt.ToString("yyyy/MM/dd HH:mm");
 
-    public async Task LoadThumbnailAsync()
-    {
-        ImageSource = await LoadBitmapFromBytesAsync(_path, decodePixelWidth: 420);
-    }
-
     public void UpdateRenamedPath(string newPath)
     {
         _path = newPath;
@@ -55,19 +50,19 @@ public sealed class ScreenshotItemViewModel : ViewModelBase
         OnPropertyChanged(nameof(FileName));
     }
 
-    public static async Task<BitmapImage> LoadBitmapFromBytesAsync(string filePath, int decodePixelWidth = 0)
+    internal static async Task<BitmapImage> LoadBitmapAsync(
+        string filePath, int decodePixelWidth = 0, CancellationToken cancellationToken = default)
     {
-        var bytes = await File.ReadAllBytesAsync(filePath);
-        using var stream = new InMemoryRandomAccessStream();
-        await stream.WriteAsync(bytes.AsBuffer());
-        stream.Seek(0);
+        cancellationToken.ThrowIfCancellationRequested();
+        using var file = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var stream = file.AsRandomAccessStream();
         var bitmap = new BitmapImage();
         if (decodePixelWidth > 0)
         {
             bitmap.DecodePixelWidth = decodePixelWidth;
         }
 
-        await bitmap.SetSourceAsync(stream);
+        await bitmap.SetSourceAsync(stream).AsTask(cancellationToken);
         return bitmap;
     }
 }

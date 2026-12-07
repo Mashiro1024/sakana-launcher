@@ -10,5 +10,6 @@ public interface IMinecraftLaunchPlanner
         InstanceProfile profile,
         MinecraftAccountSession session,
         CancellationToken cancellationToken = default,
-        MinecraftQuickPlayTarget? quickPlayTarget = null);
+        MinecraftQuickPlayTarget? quickPlayTarget = null,
+        LaunchMemoryConfirmation? confirmMemory = null);
 }

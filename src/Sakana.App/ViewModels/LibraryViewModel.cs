@@ -141,6 +141,8 @@ public sealed class LibraryViewModel : ViewModelBase, IDisposable
         .OrderBy(tag => tag, StringComparer.CurrentCultureIgnoreCase)
         .ToArray();
 
+    internal event Action? VisibleProfilesRefreshed;
+
     public void ApplyLibraryFilter(
         string? searchQuery,
         string? groupFilter,
@@ -178,7 +180,7 @@ public sealed class LibraryViewModel : ViewModelBase, IDisposable
         }
     }
 
-    public async Task RefreshAsync(CancellationToken cancellationToken = default)
+    public async Task<LauncherSettings> RefreshAsync(CancellationToken cancellationToken = default, bool refreshVisibleProfiles = true)
     {
         var settings = await _launcherService.GetSettingsAsync(cancellationToken);
         _globalLaunchSettings = settings.GlobalLaunchSettings;
@@ -235,8 +237,9 @@ public sealed class LibraryViewModel : ViewModelBase, IDisposable
         }
 
         HasProfiles = Profiles.Count > 0;
-        RefreshVisibleProfiles();
+        if (refreshVisibleProfiles) RefreshVisibleProfiles();
         _ = RefreshQuickPlaySupportAsync(cancellationToken);
+        return settings;
     }
 
     private async Task RefreshQuickPlaySupportAsync(CancellationToken cancellationToken)
@@ -690,7 +693,8 @@ public sealed class LibraryViewModel : ViewModelBase, IDisposable
         _launcherService.CancelInstall(profileId);
     }
 
-    public async Task LaunchProfileAsync(Guid profileId, CancellationToken cancellationToken = default, MinecraftQuickPlayTarget? quickPlayTarget = null)
+    public async Task LaunchProfileAsync(Guid profileId, CancellationToken cancellationToken = default,
+        MinecraftQuickPlayTarget? quickPlayTarget = null, LaunchMemoryConfirmation? confirmMemory = null)
     {
         var profile = Profiles.FirstOrDefault(item => item.Id == profileId)
             ?? throw new KeyNotFoundException("The selected instance profile no longer exists.");
@@ -706,10 +710,10 @@ public sealed class LibraryViewModel : ViewModelBase, IDisposable
             {
                 throw new MinecraftAccountRequiredException(profile.MinecraftAccountUuid is null
                     ? "先连接 Microsoft 账户，再启动 Minecraft。"
-                    : "此实例指定的账户需要重新登录。请在账户页重新连接该账户后再启动。");
+                    : "此实例指定的账户需要重新登录。请在账户页重新连接该账户后再启动。", profile.MinecraftAccountUuid);
             }
 
-            var process = await _launcherService.LaunchGameAsync(profileId, session, cancellationToken, quickPlayTarget);
+            var process = await _launcherService.LaunchGameAsync(profileId, session, cancellationToken, quickPlayTarget, confirmMemory);
             if (!process.HasExited)
             {
                 profile.SetRunning(true, process.ProcessId);
@@ -795,6 +799,7 @@ public sealed class LibraryViewModel : ViewModelBase, IDisposable
             _ => matches.OrderByDescending(profile => profile.CreatedAtUtc)
         };
         ReconcileCollection(VisibleProfiles, sorted.ToList());
+        VisibleProfilesRefreshed?.Invoke();
     }
 
     private static void ReconcileCollection<T>(ObservableCollection<T> collection, IReadOnlyList<T> desired)
@@ -806,7 +811,7 @@ public sealed class LibraryViewModel : ViewModelBase, IDisposable
                 continue;
             }
 
-            var existingIndex = collection.IndexOf(desired[index]);
+            var existingIndex = index < collection.Count ? collection.IndexOf(desired[index]) : -1;
             if (existingIndex >= 0)
             {
                 collection.Move(existingIndex, index);

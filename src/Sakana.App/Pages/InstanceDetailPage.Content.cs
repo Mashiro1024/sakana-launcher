@@ -2,6 +2,7 @@ using System.Diagnostics;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.Windows.Storage.Pickers;
+using Sakana.App.Controls;
 using Sakana.App.Services;
 using Sakana.Domain;
 using Windows.ApplicationModel.DataTransfer;
@@ -15,6 +16,38 @@ public sealed partial class InstanceDetailPage
     private void SwitchToOverviewForLoader_Click(object sender, RoutedEventArgs e)
     {
         SelectInitialTab("overview");
+    }
+
+    private const double WideItemRowWidth = 540;
+
+    private void ModRow_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (sender is Grid row && row.Children[^1] is ActionWrapPanel actions)
+        {
+            UpdateItemRowActions(actions, e.NewSize.Width, wideColumn: 2);
+        }
+    }
+
+    private static void AddResponsiveItemActions(Grid row, ActionWrapPanel actions)
+    {
+        row.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        row.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        const int actionColumn = 1;
+        Grid.SetColumn(actions, actionColumn);
+        row.Children.Add(actions);
+        row.SizeChanged += (_, e) => UpdateItemRowActions(actions, e.NewSize.Width, actionColumn);
+    }
+
+    private static void UpdateItemRowActions(FrameworkElement actions, double width, int wideColumn)
+    {
+        if (width <= 0) return;
+        var compact = width < WideItemRowWidth;
+        var row = compact ? 1 : 0;
+        if (Grid.GetRow(actions) == row) return;
+        Grid.SetRow(actions, row);
+        Grid.SetColumn(actions, compact ? 0 : wideColumn);
+        Grid.SetColumnSpan(actions, compact ? wideColumn + 1 : 1);
+        actions.Margin = compact ? new Thickness(0, 8, 0, 0) : new Thickness(0);
     }
 
     private async Task LoadModsTabAsync()
@@ -366,7 +399,7 @@ public sealed partial class InstanceDetailPage
             body.Children.Add(new Border
             {
                 Padding = new Thickness(12, 8, 12, 8),
-                CornerRadius = new CornerRadius(8),
+                CornerRadius = ClassicAppearance.CornerRadius(8),
                 Background = ThemeBrushHelper.GetBrush(this, "SakanaSurfaceRaisedBrush"),
                 Child = new TextBlock { Text = mod.Description, FontSize = 13, TextWrapping = TextWrapping.Wrap }
             });
@@ -975,7 +1008,7 @@ public sealed partial class InstanceDetailPage
         return new Border
         {
             Padding = new Thickness(12, 9, 12, 9),
-            CornerRadius = new CornerRadius(10),
+            CornerRadius = ClassicAppearance.CornerRadius(10),
             Background = ThemeBrushHelper.GetBrush(this, "SakanaSurfaceRaisedBrush"),
             Child = grid
         };
@@ -1132,17 +1165,17 @@ public sealed partial class InstanceDetailPage
 
         var info = new StackPanel { Spacing = 3 };
         var title = world.IsHardcore ? $"{world.DisplayName}（极限模式）" : world.DisplayName;
-        info.Children.Add(new TextBlock { Text = title, FontSize = 14, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = ThemeBrushHelper.GetBrush(this, "SakanaTextBrush") });
+        info.Children.Add(new TextBlock { Text = title, TextTrimming = TextTrimming.CharacterEllipsis, FontSize = 14, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = ThemeBrushHelper.GetBrush(this, "SakanaTextBrush") });
         var subtitleParts = new List<string> { world.GameModeLabel, world.DifficultyLabel, PlaytimeFormatter.FormatFileSize(world.SizeBytes) };
         if (!string.IsNullOrWhiteSpace(world.MinecraftVersion)) subtitleParts.Add($"MC {world.MinecraftVersion}");
         if (world.LastPlayedUtc is not null) subtitleParts.Add($"上次游玩：{PlaytimeFormatter.FormatLastPlayed(world.LastPlayedUtc)}");
-        info.Children.Add(new TextBlock { Text = string.Join(" · ", subtitleParts), FontSize = 12, Foreground = ThemeBrushHelper.GetBrush(this, "SakanaMutedBrush") });
+        info.Children.Add(new TextBlock { Text = string.Join(" · ", subtitleParts), TextTrimming = TextTrimming.CharacterEllipsis, FontSize = 12, Foreground = ThemeBrushHelper.GetBrush(this, "SakanaMutedBrush") });
         grid.Children.Add(info);
 
-        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
+        var actions = new ActionWrapPanel { Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
         if (_supportsQuickPlay && _profile?.State == InstanceProfileState.Installed)
         {
-            var playBtn = new Button { Content = "直连进入", Style = (Style)Microsoft.UI.Xaml.Application.Current.Resources["AccentButtonStyle"] };
+            var playBtn = new Button { Content = "直连进入", Style = (Style)Microsoft.UI.Xaml.Application.Current.Resources["SakanaPrimaryButtonStyle"] };
             playBtn.Click += async (_, _) => await LaunchWithQuickPlayAsync(new MinecraftQuickPlayTarget(MinecraftQuickPlayKind.SingleplayerWorld, world.FolderName), world.DisplayName);
             actions.Children.Add(playBtn);
         }
@@ -1193,13 +1226,12 @@ public sealed partial class InstanceDetailPage
         };
         actions.Children.Add(deleteBtn);
 
-        Grid.SetColumn(actions, 1);
-        grid.Children.Add(actions);
+        AddResponsiveItemActions(grid, actions);
 
         return new Border
         {
             Padding = new Thickness(12, 10, 12, 10),
-            CornerRadius = new CornerRadius(10),
+            CornerRadius = ClassicAppearance.CornerRadius(10),
             Background = ThemeBrushHelper.GetBrush(this, "SakanaSurfaceRaisedBrush"),
             Child = grid
         };
@@ -1276,15 +1308,16 @@ public sealed partial class InstanceDetailPage
         info.Children.Add(new TextBlock
         {
             Text = server.IsPinned ? $"★ {server.Name}" : server.Name,
+            TextTrimming = TextTrimming.CharacterEllipsis,
             FontSize = 14,
             FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
             Foreground = ThemeBrushHelper.GetBrush(this, "SakanaTextBrush")
         });
-        var statusLine = new TextBlock { Text = server.Address, FontSize = 12, Foreground = ThemeBrushHelper.GetBrush(this, "SakanaMutedBrush") };
+        var statusLine = new TextBlock { Text = server.Address, TextTrimming = TextTrimming.CharacterEllipsis, FontSize = 12, Foreground = ThemeBrushHelper.GetBrush(this, "SakanaMutedBrush") };
         info.Children.Add(statusLine);
         grid.Children.Add(info);
 
-        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
+        var actions = new ActionWrapPanel { Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
         if (_supportsQuickPlay && _profile?.State == InstanceProfileState.Installed)
         {
             var joinBtn = new Button
@@ -1293,7 +1326,7 @@ public sealed partial class InstanceDetailPage
                 Width = 84,
                 Height = 32,
                 Padding = new Thickness(0),
-                Style = (Style)Microsoft.UI.Xaml.Application.Current.Resources["AccentButtonStyle"]
+                Style = (Style)Microsoft.UI.Xaml.Application.Current.Resources["SakanaPrimaryButtonStyle"]
             };
             joinBtn.Click += async (_, _) => await LaunchWithQuickPlayAsync(new MinecraftQuickPlayTarget(MinecraftQuickPlayKind.MultiplayerServer, server.Address), server.Name);
             actions.Children.Add(joinBtn);
@@ -1363,13 +1396,12 @@ public sealed partial class InstanceDetailPage
         };
         actions.Children.Add(delBtn);
 
-        Grid.SetColumn(actions, 1);
-        grid.Children.Add(actions);
+        AddResponsiveItemActions(grid, actions);
 
         return new Border
         {
             Padding = new Thickness(12, 10, 12, 10),
-            CornerRadius = new CornerRadius(10),
+            CornerRadius = ClassicAppearance.CornerRadius(10),
             Background = ThemeBrushHelper.GetBrush(this, "SakanaSurfaceRaisedBrush"),
             Child = grid
         };

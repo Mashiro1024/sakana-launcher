@@ -14,6 +14,8 @@ await SecurityHardeningTests.RunAllAsync(runner);
 await DataAuditTests.RunAsync(runner);
 await StorageMigrationTests.RunAsync(runner);
 await InstalledGameDataTests.RunAsync(runner);
+await ClassicNavigationTests.RunAsync(runner);
+await SkinPreviewTests.RunAsync(runner);
 await JavaRuntimeTests.RunAsync(runner);
 await Audit2614RegressionTests.RunAsync(runner);
 

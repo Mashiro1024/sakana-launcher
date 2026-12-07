@@ -63,6 +63,58 @@
                 </ResourceDictionary>
             </ResourceDictionary.ThemeDictionaries>
 
+        <Style x:Key="LibraryToolbarButtonStyle" TargetType="Button">
+            <Setter Property="MinHeight" Value="34" />
+            <Setter Property="Padding" Value="10,3" />
+            <Setter Property="CornerRadius" Value="{ThemeResource SakanaRadius16}" />
+            <Setter Property="Background" Value="{ThemeResource SakanaPagerSurfaceBrush}" />
+            <Setter Property="BorderBrush" Value="{ThemeResource ControlStrokeColorDefaultBrush}" />
+        </Style>
+        <Style x:Key="LibraryViewToggleStyle" TargetType="ToggleButton">
+            <Setter Property="Width" Value="31" />
+            <Setter Property="Height" Value="28" />
+            <Setter Property="MinHeight" Value="0" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="CornerRadius" Value="{ThemeResource SakanaRadius14}" />
+        </Style>
+        <Style x:Key="LibraryFilterChipStyle" TargetType="Button" BasedOn="{StaticResource LibraryToolbarButtonStyle}">
+            <Setter Property="MinHeight" Value="26" />
+            <Setter Property="CornerRadius" Value="{ThemeResource SakanaRadius12}" />
+            <Setter Property="Padding" Value="8,2" />
+            <Setter Property="Visibility" Value="Collapsed" />
+            <Setter Property="Tag" Value="LangPreserve" />
+            <Setter Property="ContentTemplate">
+                <Setter.Value>
+                    <DataTemplate>
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <TextBlock Text="{Binding}" Tag="LangPreserve" FontSize="12" MaxWidth="148" TextTrimming="CharacterEllipsis" />
+                            <FontIcon Glyph="&#xE711;" FontSize="9" />
+                        </StackPanel>
+                    </DataTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="LibraryInstanceCardStyle" TargetType="Border">
+            <Setter Property="CornerRadius" Value="12" />
+            <Setter Property="Background" Value="{ThemeResource SakanaSurfaceBrush}" />
+            <Setter Property="BorderBrush" Value="{ThemeResource SakanaStrokeBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+        </Style>
+        <Style x:Key="LibraryInstanceTitleStyle" TargetType="Button">
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="MinHeight" Value="0" />
+            <Setter Property="MinWidth" Value="0" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="{ThemeResource SakanaTextBrush}" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="HorizontalContentAlignment" Value="Left" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+
             <UniformGridLayout
                 x:Key="GridInstancesLayout"
                 Orientation="Horizontal"
@@ -80,10 +132,7 @@
         <DataTemplate x:Key="GridInstanceTemplate" x:DataType="vm:InstanceCardViewModel">
             <Border
                 Padding="14,12"
-                CornerRadius="12"
-                Background="{ThemeResource SakanaSurfaceBrush}"
-                BorderBrush="{ThemeResource SakanaStrokeBrush}"
-                BorderThickness="1"
+                Style="{StaticResource LibraryInstanceCardStyle}"
                 VerticalAlignment="Stretch"
                 Tag="{x:Bind Id}"
                 DoubleTapped="InstanceCard_DoubleTapped"
@@ -159,13 +208,12 @@
                         </Grid>
 
                         <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
-                            <TextBlock
-                                Text="{x:Bind Name, Mode=OneWay}"
-                                FontSize="16"
-                                FontWeight="SemiBold"
-                                Foreground="{ThemeResource SakanaTextBrush}"
-                                TextTrimming="CharacterEllipsis"
-                                ToolTipService.ToolTip="{x:Bind Name, Mode=OneWay}" />
+                            <Button x:Name="InstanceTitleButton" Style="{StaticResource LibraryInstanceTitleStyle}" FontSize="16"
+                                    Tag="{x:Bind Id}" Click="OpenInstanceDetail_Click" KeyDown="InstanceTitle_KeyDown"
+                                    AutomationProperties.Name="{x:Bind Name, Mode=OneWay}">
+                                <TextBlock Text="{x:Bind Name, Mode=OneWay}" Tag="LangPreserve" TextTrimming="CharacterEllipsis"
+                                           ToolTipService.ToolTip="{x:Bind Name, Mode=OneWay}" />
+                            </Button>
                             <TextBlock
                                 Text="{x:Bind VersionLabel, Mode=OneWay}"
                                 FontSize="12"
@@ -396,10 +444,7 @@
         <DataTemplate x:Key="ListInstanceTemplate" x:DataType="vm:InstanceCardViewModel">
             <Border
                 Padding="16,12"
-                CornerRadius="12"
-                Background="{ThemeResource SakanaSurfaceBrush}"
-                BorderBrush="{ThemeResource SakanaStrokeBrush}"
-                BorderThickness="1"
+                Style="{StaticResource LibraryInstanceCardStyle}"
                 Tag="{x:Bind Id}"
                 DoubleTapped="InstanceCard_DoubleTapped"
                 RightTapped="InstanceCard_RightTapped"
@@ -469,13 +514,12 @@
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
-                                <TextBlock
-                                    Text="{x:Bind Name, Mode=OneWay}"
-                                    FontSize="15"
-                                    FontWeight="SemiBold"
-                                    VerticalAlignment="Center"
-                                    Foreground="{ThemeResource SakanaTextBrush}"
-                                    TextTrimming="CharacterEllipsis" />
+                                <Button x:Name="InstanceTitleButton" Style="{StaticResource LibraryInstanceTitleStyle}" FontSize="15"
+                                        Tag="{x:Bind Id}" Click="OpenInstanceDetail_Click" KeyDown="InstanceTitle_KeyDown"
+                                        AutomationProperties.Name="{x:Bind Name, Mode=OneWay}">
+                                    <TextBlock Text="{x:Bind Name, Mode=OneWay}" Tag="LangPreserve" TextTrimming="CharacterEllipsis"
+                                           ToolTipService.ToolTip="{x:Bind Name, Mode=OneWay}" />
+                                </Button>
                                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                                     <Border Padding="8,2" CornerRadius="99" Background="{ThemeResource SakanaSuccessSoftBrush}" Visibility="{x:Bind StateReadyVisibility, Mode=OneWay}">
                                         <StackPanel Orientation="Horizontal" Spacing="5">
@@ -564,275 +608,324 @@
         </ResourceDictionary>
     </Page.Resources>
 
-    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-        <Grid Padding="28,24,28,32" AllowDrop="True" DragOver="LibraryRoot_DragOver" Drop="LibraryRoot_Drop">
-            <Grid.KeyboardAccelerators>
-                <KeyboardAccelerator Key="F" Modifiers="Control" Invoked="FocusSearchAccelerator_Invoked" />
-                <KeyboardAccelerator Key="N" Modifiers="Control" Invoked="NewInstanceAccelerator_Invoked" />
-            </Grid.KeyboardAccelerators>
-            <VisualStateManager.VisualStateGroups>
-                <VisualStateGroup>
-                    <VisualState x:Name="WideState">
-                        <VisualState.StateTriggers>
-                            <AdaptiveTrigger MinWindowWidth="920" />
-                        </VisualState.StateTriggers>
-                    </VisualState>
-                    <VisualState x:Name="NarrowState">
-                        <VisualState.StateTriggers>
-                            <AdaptiveTrigger MinWindowWidth="0" />
-                        </VisualState.StateTriggers>
-                        <VisualState.Setters>
-                            <Setter Target="HeaderActionsPanel.(Grid.Row)" Value="1" />
-                            <Setter Target="HeaderActionsPanel.(Grid.Column)" Value="0" />
-                            <Setter Target="HeaderActionsPanel.HorizontalAlignment" Value="Left" />
-                            <Setter Target="HeaderActionsPanel.Margin" Value="0,12,0,0" />
-                            <Setter Target="ToolbarRightPanel.(Grid.Row)" Value="1" />
-                            <Setter Target="ToolbarRightPanel.(Grid.Column)" Value="0" />
-                            <Setter Target="ToolbarRightPanel.HorizontalAlignment" Value="Left" />
-                            <Setter Target="ToolbarRightPanel.Margin" Value="0,8,0,0" />
-                        </VisualState.Setters>
-                    </VisualState>
-                </VisualStateGroup>
-            </VisualStateManager.VisualStateGroups>
+    <Grid>
+    <Grid x:Name="ModernLibraryRoot" RowDefinitions="Auto,Auto,Auto,*"
+          AllowDrop="True" DragOver="LibraryRoot_DragOver" Drop="LibraryRoot_Drop">
+        <Grid.KeyboardAccelerators>
+            <KeyboardAccelerator Key="F" Modifiers="Control" Invoked="FocusSearchAccelerator_Invoked" />
+            <KeyboardAccelerator Key="N" Modifiers="Control" Invoked="NewInstanceAccelerator_Invoked" />
+        </Grid.KeyboardAccelerators>
 
-            <StackPanel MaxWidth="1360" HorizontalAlignment="Stretch" Spacing="18">
-                <!-- Header -->
-                <Grid>
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
-                    </Grid.RowDefinitions>
-
-                    <StackPanel Spacing="2">
-                        <TextBlock Text="实例库" FontSize="26" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}" />
-                        <TextBlock Text="双击或点击设置图标进入实例详情。" FontSize="13" Foreground="{ThemeResource SakanaMutedBrush}" />
+        <Grid x:Name="LibraryToolbar" MaxWidth="1360" Margin="24,12,24,0" RowDefinitions="Auto,Auto"
+              ColumnDefinitions="Auto,*" ColumnSpacing="8" SizeChanged="LibraryToolbar_SizeChanged">
+            <StackPanel x:Name="LibraryToolbarActions" Orientation="Horizontal" Spacing="8"
+                        HorizontalAlignment="Left" VerticalAlignment="Center" SizeChanged="LibraryToolbar_SizeChanged">
+                <Border Background="{ThemeResource SakanaPagerSurfaceBrush}" BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
+                        BorderThickness="1" CornerRadius="{ThemeResource SakanaRadius16}" Padding="2">
+                    <StackPanel Orientation="Horizontal" Spacing="2">
+                        <ToggleButton x:Name="GridViewButton" Style="{StaticResource LibraryViewToggleStyle}" IsChecked="True"
+                                      Click="GridViewButton_Click" ToolTipService.ToolTip="卡片网格视图"
+                                      AutomationProperties.Name="卡片网格视图">
+                            <FontIcon Glyph="&#xF0E2;" FontSize="13" />
+                        </ToggleButton>
+                        <ToggleButton x:Name="ListViewButton" Style="{StaticResource LibraryViewToggleStyle}"
+                                      Click="ListViewButton_Click" ToolTipService.ToolTip="紧凑列表视图"
+                                      AutomationProperties.Name="紧凑列表视图">
+                            <FontIcon Glyph="&#xE8FD;" FontSize="13" />
+                        </ToggleButton>
                     </StackPanel>
-
-                    <StackPanel
-                        x:Name="HeaderActionsPanel"
-                        Grid.Column="1"
-                        Orientation="Horizontal"
-                        Spacing="8"
-                        HorizontalAlignment="Right"
-                        VerticalAlignment="Center">
-                        <Button Content="在线浏览整合包" Click="BrowseModrinthPacks_Click" Padding="13,8" />
-                        <DropDownButton Content="导入" Padding="13,8" ToolTipService.ToolTip="自动识别导入本地整合包、实例备份或 .minecraft / PCL2 / HMCL 目录">
-                            <DropDownButton.Flyout>
-                                <MenuFlyout Placement="BottomEdgeAlignedRight">
-                                    <MenuFlyoutItem Text="本地整合包或备份 (.zip / .mrpack / .sakanapack)" Click="ImportModpack_Click" />
-                                    <MenuFlyoutSeparator />
-                                    <MenuFlyoutItem Text="从 .minecraft / PCL2 / HMCL 目录导入…" Click="ImportExternalMinecraft_Click" />
-                                </MenuFlyout>
-                            </DropDownButton.Flyout>
-                        </DropDownButton>
-                        <Button Content="＋  新建实例" Click="CreateProfile_Click" Padding="15,8" Style="{ThemeResource AccentButtonStyle}" FontWeight="SemiBold" />
-                    </StackPanel>
-                </Grid>
-
-                <!-- InfoBars -->
-                <InfoBar
-                    x:Name="PreviewInfoBar"
-                    IsOpen="False"
-                    Visibility="{x:Bind PreviewInfoBar.IsOpen, Mode=OneWay}"
-                    IsClosable="True"
-                    CloseButtonClick="PreviewInfoBar_CloseButtonClick"
-                    Severity="Informational"
-                    Title="实例安装器"
-                    Message="可创建原版、Fabric、Quilt、Forge 或 NeoForge 实例，也可自动识别导入 Modrinth .mrpack、CurseForge / Prism / MultiMC / 普通整合包 .zip 与 Sakana 备份；支持直接将整合包或 .jar 模组拖放到此窗口。" />
-                <InfoBar x:Name="RepairInfoBar" IsOpen="False" Visibility="{x:Bind RepairInfoBar.IsOpen, Mode=OneWay}" Severity="Success" IsClosable="True" />
-                <InfoBar x:Name="ErrorInfoBar" IsOpen="False" Visibility="{x:Bind ErrorInfoBar.IsOpen, Mode=OneWay}" Severity="Error" Title="操作失败" />
-
-                <!-- Streamlined Single-Row Toolbar -->
-                <Grid x:Name="OrganizationToolbar" ColumnSpacing="12" Visibility="Collapsed">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
-                    </Grid.RowDefinitions>
-
-                    <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                        <AutoSuggestBox
-                            x:Name="LibrarySearchBox"
-                            Width="240"
-                            QueryIcon="Find"
-                            PlaceholderText="搜索名称、版本、分组或标签"
-                            TextChanged="LibrarySearch_TextChanged" />
-
-                        <ComboBox
-                            x:Name="LoaderFilterComboBox"
-                            Width="136"
-                            SelectedIndex="0"
-                            SelectionChanged="LibraryFilter_SelectionChanged"
-                            ToolTipService.ToolTip="按加载器筛选">
-                            <ComboBoxItem Content="全部加载器" Tag="" />
-                            <ComboBoxItem Content="原版（Vanilla）" Tag="vanilla" />
-                            <ComboBoxItem Content="Fabric" Tag="fabric" />
-                            <ComboBoxItem Content="Quilt" Tag="quilt" />
-                            <ComboBoxItem Content="Forge" Tag="forge" />
-                            <ComboBoxItem Content="NeoForge" Tag="neoforge" />
-                        </ComboBox>
-                    </StackPanel>
-
-                    <StackPanel
-                        x:Name="ToolbarRightPanel"
-                        Grid.Column="1"
-                        Orientation="Horizontal"
-                        Spacing="8"
-                        HorizontalAlignment="Right"
-                        VerticalAlignment="Center">
-                        <TextBlock
-                            x:Name="LibraryCountText"
-                            FontSize="12"
-                            VerticalAlignment="Center"
-                            Foreground="{ThemeResource SakanaMutedBrush}" />
-
-                        <Button
-                            x:Name="ClearFiltersButton"
-                            Content="清除筛选"
-                            Visibility="Collapsed"
-                            Click="ClearLibraryFilters_Click" />
-
-                        <Button x:Name="FilterFlyoutButton" ToolTipService.ToolTip="分组、状态、标签、排序与已保存视图">
-                            <StackPanel Orientation="Horizontal" Spacing="6">
-                                <FontIcon Glyph="&#xE71C;" FontSize="13" />
-                                <TextBlock Text="筛选与排序" />
-                                <InfoBadge x:Name="ActiveFilterBadge" Visibility="Collapsed" />
-                            </StackPanel>
-                            <Button.Flyout>
-                                <Flyout Placement="BottomEdgeAlignedRight">
-                                    <StackPanel Width="290" Spacing="12">
-                                        <Grid>
-                                            <TextBlock Text="筛选与排序" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center" Foreground="{ThemeResource SakanaTextBrush}" />
-                                            <HyperlinkButton Content="重置全部" Click="ClearLibraryFilters_Click" HorizontalAlignment="Right" Padding="4,2" />
-                                        </Grid>
-
-                                        <ComboBox x:Name="GroupFilterComboBox" Header="分组" HorizontalAlignment="Stretch" SelectionChanged="LibraryFilter_SelectionChanged" />
-
-                                        <ComboBox x:Name="StateFilterComboBox" Header="状态" HorizontalAlignment="Stretch" SelectedIndex="0" SelectionChanged="LibraryFilter_SelectionChanged">
-                                            <ComboBoxItem Content="全部状态" Tag="" />
-                                            <ComboBoxItem Content="已安装" Tag="installed" />
-                                            <ComboBoxItem Content="需要安装" Tag="uninstalled" />
-                                            <ComboBoxItem Content="安装中" Tag="installing" />
-                                            <ComboBoxItem Content="安装失败" Tag="failed" />
-                                            <ComboBoxItem Content="运行中" Tag="running" />
-                                        </ComboBox>
-
-                                        <ComboBox x:Name="TagFilterComboBox" Header="标签" HorizontalAlignment="Stretch" SelectionChanged="LibraryFilter_SelectionChanged" />
-
-                                        <ComboBox x:Name="SortFilterComboBox" Header="排序方式" HorizontalAlignment="Stretch" SelectedIndex="0" SelectionChanged="LibraryFilter_SelectionChanged">
-                                            <ComboBoxItem Content="创建时间（新到旧）" Tag="created-desc" />
-                                            <ComboBoxItem Content="名称 A–Z" Tag="name-asc" />
-                                            <ComboBoxItem Content="名称 Z–A" Tag="name-desc" />
-                                            <ComboBoxItem Content="Minecraft 版本" Tag="version-desc" />
-                                        </ComboBox>
-
-                                        <Border Height="1" Background="{ThemeResource SakanaStrokeBrush}" Margin="0,2" />
-
-                                        <ComboBox x:Name="SavedLibraryViewComboBox" Header="已保存的视图" HorizontalAlignment="Stretch" SelectionChanged="SavedLibraryView_SelectionChanged" />
-
-                                        <Grid ColumnSpacing="6">
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="*" />
-                                                <ColumnDefinition Width="Auto" />
-                                                <ColumnDefinition Width="Auto" />
-                                            </Grid.ColumnDefinitions>
-                                            <Button Content="保存当前…" Click="SaveCurrentLibraryView_Click" HorizontalAlignment="Stretch" />
-                                            <Button Grid.Column="1" Content="重命名" Click="RenameSavedLibraryView_Click" />
-                                            <Button Grid.Column="2" Content="删除" Click="DeleteSavedLibraryView_Click" />
-                                        </Grid>
-                                    </StackPanel>
-                                </Flyout>
-                            </Button.Flyout>
-                        </Button>
-
-                        <!-- Grid / List View Switcher -->
-                        <StackPanel Orientation="Horizontal" Spacing="2">
-                            <ToggleButton
-                                x:Name="GridViewButton"
-                                Width="34"
-                                Height="32"
-                                Padding="0"
-                                IsChecked="True"
-                                Click="GridViewButton_Click"
-                                ToolTipService.ToolTip="卡片网格视图"
-                                AutomationProperties.Name="卡片网格视图">
-                                <FontIcon Glyph="&#xF0E2;" FontSize="13" />
-                            </ToggleButton>
-                            <ToggleButton
-                                x:Name="ListViewButton"
-                                Width="34"
-                                Height="32"
-                                Padding="0"
-                                IsChecked="False"
-                                Click="ListViewButton_Click"
-                                ToolTipService.ToolTip="紧凑列表视图"
-                                AutomationProperties.Name="紧凑列表视图">
-                                <FontIcon Glyph="&#xE8FD;" FontSize="13" />
-                            </ToggleButton>
+                </Border>
+                <Button Content="＋  新建实例" Click="CreateProfile_Click" Style="{ThemeResource AccentButtonStyle}"
+                        MinHeight="34" Padding="13,4" BorderThickness="0" CornerRadius="{ThemeResource SakanaRadius16}" FontWeight="SemiBold" />
+                <StackPanel x:Name="LibraryWideActions" Orientation="Horizontal" Spacing="8" Visibility="Collapsed">
+                    <Button x:Name="LibraryImportButton" Style="{StaticResource LibraryToolbarButtonStyle}" AutomationProperties.Name="导入">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <TextBlock Text="导入" />
+                            <FontIcon Glyph="&#xE70D;" FontSize="11" />
                         </StackPanel>
-
-                        <Button
-                            x:Name="ShowGuideButton"
-                            Width="34"
-                            Height="32"
-                            Padding="0"
-                            Visibility="Collapsed"
-                            Click="ShowGuideButton_Click"
-                            ToolTipService.ToolTip="显示实例安装器说明"
-                            AutomationProperties.Name="显示实例安装器说明">
-                            <FontIcon Glyph="&#xE946;" FontSize="13" Foreground="{ThemeResource SakanaMutedBrush}" />
-                        </Button>
-                    </StackPanel>
-                </Grid>
-
-                <!-- Empty State -->
-                <Border
-                    x:Name="EmptyState"
-                    Padding="36"
-                    CornerRadius="16"
-                    Background="{ThemeResource SakanaSurfaceBrush}"
-                    BorderBrush="{ThemeResource SakanaStrokeBrush}"
-                    BorderThickness="1">
-                    <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="12" MaxWidth="460">
-                        <Border Width="64" Height="64" CornerRadius="18" Background="{ThemeResource SakanaAccentSoftBrush}" HorizontalAlignment="Center">
-                            <SymbolIcon Symbol="Library" Foreground="{ThemeResource SakanaAccentBrush}" />
-                        </Border>
-                        <TextBlock Text="实例库还是空的" FontSize="22" FontWeight="SemiBold" HorizontalAlignment="Center" Foreground="{ThemeResource SakanaTextBrush}" />
-                        <TextBlock Text="创建一个实例，选择 Minecraft 版本，然后安装游戏文件；也可以直接浏览或导入整合包。" FontSize="13" TextWrapping="Wrap" TextAlignment="Center" Foreground="{ThemeResource SakanaMutedBrush}" />
-                    </StackPanel>
-                </Border>
-
-                <!-- No Search/Filter Results -->
-                <Border
-                    x:Name="NoResultsState"
-                    Padding="28"
-                    CornerRadius="14"
-                    Background="{ThemeResource SakanaSurfaceBrush}"
-                    BorderBrush="{ThemeResource SakanaStrokeBrush}"
-                    BorderThickness="1"
-                    Visibility="Collapsed">
-                    <StackPanel HorizontalAlignment="Center" Spacing="8">
-                        <TextBlock Text="没有匹配的实例" FontSize="17" FontWeight="SemiBold" HorizontalAlignment="Center" Foreground="{ThemeResource SakanaTextBrush}" />
-                        <TextBlock Text="调整搜索内容或筛选条件，再试一次。" FontSize="13" HorizontalAlignment="Center" Foreground="{ThemeResource SakanaMutedBrush}" />
-                        <Button Content="清除全部筛选" Click="ClearLibraryFilters_Click" HorizontalAlignment="Center" Margin="0,4,0,0" />
-                    </StackPanel>
-                </Border>
-
-                <!-- Responsive Instances Repeater -->
-                <ItemsRepeater
-                    x:Name="ProfileItems"
-                    ItemsSource="{x:Bind ViewModel.VisibleProfiles, Mode=OneWay}"
-                    Layout="{StaticResource GridInstancesLayout}"
-                    ItemTemplate="{StaticResource GridInstanceTemplate}"
-                    Visibility="Collapsed" />
+                        <Button.Flyout>
+                            <MenuFlyout Placement="BottomEdgeAlignedLeft">
+                                <MenuFlyoutItem Text="本地整合包或备份 (.zip / .mrpack / .sakanapack)" Click="ImportModpack_Click" />
+                                <MenuFlyoutItem Text="从 .minecraft / PCL2 / HMCL 目录导入…" Click="ImportExternalMinecraft_Click" />
+                            </MenuFlyout>
+                        </Button.Flyout>
+                    </Button>
+                    <Button x:Name="LibraryBrowsePacksButton" Click="BrowseModrinthPacks_Click"
+                            Style="{StaticResource LibraryToolbarButtonStyle}" AutomationProperties.Name="在线浏览整合包">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <FontIcon Glyph="&#xE774;" FontSize="13" />
+                            <TextBlock Text="在线浏览整合包" />
+                        </StackPanel>
+                    </Button>
+                </StackPanel>
+                <Button x:Name="LibraryOverflowButton" Width="34" Padding="0" Style="{StaticResource LibraryToolbarButtonStyle}"
+                        ToolTipService.ToolTip="更多操作" AutomationProperties.Name="更多操作">
+                    <FontIcon Glyph="&#xE712;" FontSize="14" />
+                    <Button.Flyout>
+                        <MenuFlyout Placement="BottomEdgeAlignedLeft">
+                            <MenuFlyoutItem Text="本地整合包或备份 (.zip / .mrpack / .sakanapack)" Click="ImportModpack_Click" />
+                            <MenuFlyoutItem Text="从 .minecraft / PCL2 / HMCL 目录导入…" Click="ImportExternalMinecraft_Click" />
+                            <MenuFlyoutSeparator />
+                            <MenuFlyoutItem Text="在线浏览整合包" Click="BrowseModrinthPacks_Click" />
+                        </MenuFlyout>
+                    </Button.Flyout>
+                </Button>
             </StackPanel>
+
+            <Grid x:Name="LibrarySearchTools" Grid.Column="1" ColumnDefinitions="*,Auto" ColumnSpacing="8"
+                  HorizontalAlignment="Right" VerticalAlignment="Center">
+                <AutoSuggestBox x:Name="LibrarySearchBox" QueryIcon="Find" PlaceholderText="搜索实例…"
+                                CornerRadius="{ThemeResource SakanaRadius16}" VerticalAlignment="Center"
+                                Background="{ThemeResource SakanaPagerSurfaceBrush}" BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
+                                ToolTipService.ToolTip="搜索名称、版本、分组或标签" TextChanged="LibrarySearch_TextChanged" />
+                <Button x:Name="FilterFlyoutButton" Grid.Column="1" Style="{StaticResource LibraryToolbarButtonStyle}"
+                        ToolTipService.ToolTip="筛选与排序" AutomationProperties.Name="筛选与排序">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <FontIcon Glyph="&#xE71C;" FontSize="13" />
+                        <TextBlock Text="筛选" />
+                    </StackPanel>
+                    <Button.Flyout>
+                        <Flyout Placement="BottomEdgeAlignedRight" Opening="LibraryFilterFlyout_Opening">
+                            <Flyout.FlyoutPresenterStyle>
+                                <Style TargetType="FlyoutPresenter" BasedOn="{StaticResource DefaultFlyoutPresenterStyle}">
+                                    <Setter Property="Padding" Value="0" />
+                                    <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled" />
+                                    <Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Disabled" />
+                                </Style>
+                            </Flyout.FlyoutPresenterStyle>
+                            <ScrollViewer x:Name="LibraryFilterScrollViewer" Width="320" MaxHeight="492" VerticalScrollBarVisibility="Auto"
+                                          AutomationProperties.Name="筛选与排序"
+                                          HorizontalScrollBarVisibility="Disabled" IsVerticalScrollChainingEnabled="False">
+                                <ScrollViewer.Template>
+                                    <ControlTemplate TargetType="ScrollViewer">
+                                        <Grid ColumnDefinitions="*,Auto" Background="{TemplateBinding Background}">
+                                            <ScrollContentPresenter x:Name="ScrollContentPresenter"
+                                                                    ContentTemplate="{TemplateBinding ContentTemplate}" />
+                                            <!-- Keep the native draggable thumb visible when the filters overflow. -->
+                                            <ScrollBar x:Name="VerticalScrollBar" Grid.Column="1" Margin="0,5,1,5"
+                                                       Orientation="Vertical" IndicatorMode="MouseIndicator" IsTabStop="False"
+                                                       Visibility="{TemplateBinding ComputedVerticalScrollBarVisibility}"
+                                                       Maximum="{TemplateBinding ScrollableHeight}"
+                                                       Value="{TemplateBinding VerticalOffset}"
+                                                       ViewportSize="{TemplateBinding ViewportHeight}">
+                                                <ScrollBar.Resources>
+                                                    <ResourceDictionary>
+                                                        <ResourceDictionary.ThemeDictionaries>
+                                                            <ResourceDictionary x:Key="Light">
+                                                                <SolidColorBrush x:Key="ScrollBarPanningThumbBackground" Color="#34000000" />
+                                                            </ResourceDictionary>
+                                                            <ResourceDictionary x:Key="Default">
+                                                                <SolidColorBrush x:Key="ScrollBarPanningThumbBackground" Color="#80FFFFFF" />
+                                                            </ResourceDictionary>
+                                                            <ResourceDictionary x:Key="HighContrast">
+                                                                <SolidColorBrush x:Key="ScrollBarPanningThumbBackground" Color="{ThemeResource SystemColorButtonTextColor}" />
+                                                            </ResourceDictionary>
+                                                        </ResourceDictionary.ThemeDictionaries>
+                                                    </ResourceDictionary>
+                                                </ScrollBar.Resources>
+                                            </ScrollBar>
+                                        </Grid>
+                                    </ControlTemplate>
+                                </ScrollViewer.Template>
+                                <StackPanel Margin="16,15,8,17" Spacing="9">
+                                    <Grid>
+                                        <TextBlock Text="筛选与排序" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center" Foreground="{ThemeResource SakanaTextBrush}" />
+                                        <HyperlinkButton Content="重置全部" Click="ClearLibraryFilters_Click" HorizontalAlignment="Right" Padding="4,2" />
+                                    </Grid>
+                                    <ComboBox x:Name="LoaderFilterComboBox" Header="加载器" HorizontalAlignment="Stretch"
+                                              SelectedIndex="0" SelectionChanged="LibraryFilter_SelectionChanged">
+                                        <ComboBoxItem Content="全部加载器" Tag="" />
+                                        <ComboBoxItem Content="原版（Vanilla）" Tag="vanilla" />
+                                        <ComboBoxItem Content="Fabric" Tag="fabric" />
+                                        <ComboBoxItem Content="Quilt" Tag="quilt" />
+                                        <ComboBoxItem Content="Forge" Tag="forge" />
+                                        <ComboBoxItem Content="NeoForge" Tag="neoforge" />
+                                    </ComboBox>
+
+                                    <ComboBox x:Name="GroupFilterComboBox" Header="分组" HorizontalAlignment="Stretch" SelectionChanged="LibraryFilter_SelectionChanged" />
+
+                                    <ComboBox x:Name="StateFilterComboBox" Header="状态" HorizontalAlignment="Stretch" SelectedIndex="0" SelectionChanged="LibraryFilter_SelectionChanged">
+                                        <ComboBoxItem Content="全部状态" Tag="" />
+                                        <ComboBoxItem Content="已安装" Tag="installed" />
+                                        <ComboBoxItem Content="需要安装" Tag="uninstalled" />
+                                        <ComboBoxItem Content="安装中" Tag="installing" />
+                                        <ComboBoxItem Content="安装失败" Tag="failed" />
+                                        <ComboBoxItem Content="运行中" Tag="running" />
+                                    </ComboBox>
+
+                                    <ComboBox x:Name="TagFilterComboBox" Header="标签" HorizontalAlignment="Stretch" SelectionChanged="LibraryFilter_SelectionChanged" />
+
+                                    <ComboBox x:Name="SortFilterComboBox" Header="排序方式" HorizontalAlignment="Stretch" SelectedIndex="0" SelectionChanged="LibraryFilter_SelectionChanged">
+                                        <ComboBoxItem Content="创建时间（新到旧）" Tag="created-desc" />
+                                        <ComboBoxItem Content="名称 A–Z" Tag="name-asc" />
+                                        <ComboBoxItem Content="名称 Z–A" Tag="name-desc" />
+                                        <ComboBoxItem Content="Minecraft 版本" Tag="version-desc" />
+                                    </ComboBox>
+
+                                    <Border Height="1" Background="{ThemeResource SakanaStrokeBrush}" Margin="0,2" />
+
+                                    <ComboBox x:Name="SavedLibraryViewComboBox" Header="已保存的视图" HorizontalAlignment="Stretch" SelectionChanged="SavedLibraryView_SelectionChanged" />
+
+                                    <Grid ColumnSpacing="6">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <Button Content="保存当前…" Click="SaveCurrentLibraryView_Click" HorizontalAlignment="Stretch" />
+                                        <Button Grid.Column="1" Content="重命名" Click="RenameSavedLibraryView_Click" />
+                                        <Button Grid.Column="2" Content="删除" Click="DeleteSavedLibraryView_Click" />
+                                    </Grid>
+
+                                    <Button x:Name="ShowGuideButton" Content="显示实例安装器说明" Click="ShowGuideButton_Click"
+                                            Visibility="Collapsed" HorizontalAlignment="Left" />
+                                </StackPanel>
+                            </ScrollViewer>
+                        </Flyout>
+                    </Button.Flyout>
+                </Button>
+            </Grid>
         </Grid>
-    </ScrollViewer>
+
+        <Grid x:Name="LibrarySummary" Grid.Row="1" MaxWidth="1360" Margin="24,6,24,0" MinHeight="24"
+              ColumnDefinitions="*,Auto" ColumnSpacing="8" Visibility="Collapsed">
+            <ScrollViewer HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Auto" VerticalScrollMode="Disabled"
+                          VerticalScrollBarVisibility="Disabled">
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                    <Button x:Name="LoaderFilterChip" Style="{StaticResource LibraryFilterChipStyle}" Click="RemoveLibraryFilter_Click" />
+                    <Button x:Name="StateFilterChip" Style="{StaticResource LibraryFilterChipStyle}" Click="RemoveLibraryFilter_Click" />
+                    <Button x:Name="GroupFilterChip" Style="{StaticResource LibraryFilterChipStyle}" Click="RemoveLibraryFilter_Click" />
+                    <Button x:Name="TagFilterChip" Style="{StaticResource LibraryFilterChipStyle}" Click="RemoveLibraryFilter_Click" />
+                    <Button x:Name="SortFilterChip" Style="{StaticResource LibraryFilterChipStyle}" Click="RemoveLibraryFilter_Click" />
+                </StackPanel>
+            </ScrollViewer>
+            <TextBlock x:Name="LibraryCountText" Grid.Column="1" FontSize="12" VerticalAlignment="Center"
+                       Foreground="{ThemeResource SakanaMutedBrush}" />
+        </Grid>
+
+        <StackPanel Grid.Row="2" MaxWidth="1360" Margin="24,0,24,0" Spacing="6">
+            <!-- InfoBars -->
+            <InfoBar
+                x:Name="PreviewInfoBar"
+                IsOpen="False"
+                Visibility="{x:Bind PreviewInfoBar.IsOpen, Mode=OneWay}"
+                IsClosable="True"
+                CloseButtonClick="PreviewInfoBar_CloseButtonClick"
+                Severity="Informational"
+                Title="实例安装器"
+                Message="可创建原版、Fabric、Quilt、Forge 或 NeoForge 实例，也可自动识别导入 Modrinth .mrpack、CurseForge / Prism / MultiMC / 普通整合包 .zip 与 Sakana 备份；支持直接将整合包或 .jar 模组拖放到此窗口。" />
+            <InfoBar x:Name="RepairInfoBar" IsOpen="False" Visibility="{x:Bind RepairInfoBar.IsOpen, Mode=OneWay}" Severity="Success" IsClosable="True" />
+            <InfoBar x:Name="ErrorInfoBar" IsOpen="False" Visibility="{x:Bind ErrorInfoBar.IsOpen, Mode=OneWay}" Severity="Error" Title="操作失败" />
+        </StackPanel>
+
+        <ScrollViewer x:Name="ModernLibrary" Grid.Row="3" VerticalScrollBarVisibility="Auto"
+                      HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled" HorizontalContentAlignment="Stretch">
+            <Grid Padding="24,8,24,24">
+                <StackPanel x:Name="LibraryScrollContent" MaxWidth="1360" HorizontalAlignment="Center" Spacing="12">
+                    <!-- Empty State -->
+                    <Border
+                        x:Name="EmptyState"
+                        Padding="36"
+                        CornerRadius="16"
+                        Background="{ThemeResource SakanaSurfaceBrush}"
+                        BorderBrush="{ThemeResource SakanaStrokeBrush}"
+                        BorderThickness="1">
+                        <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="12" MaxWidth="460">
+                            <Border Width="64" Height="64" CornerRadius="18" Background="{ThemeResource SakanaAccentSoftBrush}" HorizontalAlignment="Center">
+                                <SymbolIcon Symbol="Library" Foreground="{ThemeResource SakanaAccentBrush}" />
+                            </Border>
+                            <TextBlock Text="实例库还是空的" FontSize="22" FontWeight="SemiBold" HorizontalAlignment="Center" Foreground="{ThemeResource SakanaTextBrush}" />
+                            <TextBlock Text="创建一个实例，选择 Minecraft 版本，然后安装游戏文件；也可以直接浏览或导入整合包。" FontSize="13" TextWrapping="Wrap" TextAlignment="Center" Foreground="{ThemeResource SakanaMutedBrush}" />
+                        </StackPanel>
+                    </Border>
+
+                    <!-- No Search/Filter Results -->
+                    <Border
+                        x:Name="NoResultsState"
+                        Padding="28"
+                        CornerRadius="14"
+                        Background="{ThemeResource SakanaSurfaceBrush}"
+                        BorderBrush="{ThemeResource SakanaStrokeBrush}"
+                        BorderThickness="1"
+                        Visibility="Collapsed">
+                        <StackPanel HorizontalAlignment="Center" Spacing="8">
+                            <TextBlock Text="没有匹配的实例" FontSize="17" FontWeight="SemiBold" HorizontalAlignment="Center" Foreground="{ThemeResource SakanaTextBrush}" />
+                            <TextBlock Text="调整搜索内容或筛选条件，再试一次。" FontSize="13" HorizontalAlignment="Center" Foreground="{ThemeResource SakanaMutedBrush}" />
+                            <Button Content="清除全部筛选" Click="ClearLibraryFilters_Click" HorizontalAlignment="Center" Margin="0,4,0,0" />
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Responsive Instances Repeater -->
+                    <ItemsRepeater
+                        x:Name="ProfileItems"
+                        ItemsSource="{x:Bind ViewModel.VisibleProfiles, Mode=OneWay}"
+                        Layout="{StaticResource GridInstancesLayout}"
+                        ItemTemplate="{StaticResource GridInstanceTemplate}"
+                        ElementClearing="ProfileItems_ElementClearing"
+                        Visibility="Collapsed" />
+                </StackPanel>
+            </Grid>
+        </ScrollViewer>
+    </Grid>
+    <Grid x:Name="ClassicLibrary" Visibility="Collapsed" RowDefinitions="Auto,Auto,*" Padding="0,0,0,4">
+        <Grid.Resources>
+            <StaticResource x:Key="ListViewItemBackgroundSelected" ResourceKey="ClassicNavy"/>
+            <StaticResource x:Key="ListViewItemBackgroundSelectedPointerOver" ResourceKey="ClassicNavy"/>
+            <StaticResource x:Key="ListViewItemBackgroundSelectedPressed" ResourceKey="ClassicNavy"/>
+            <StaticResource x:Key="ListViewItemForegroundSelected" ResourceKey="ClassicCaptionText"/>
+            <StaticResource x:Key="ListViewItemForegroundSelectedPointerOver" ResourceKey="ClassicCaptionText"/>
+            <StaticResource x:Key="ListViewItemForegroundSelectedPressed" ResourceKey="ClassicCaptionText"/>
+        </Grid.Resources>
+        <Grid x:Name="ClassicDetailsHeader" ColumnDefinitions="3*,1.35*,1.45*,2*" ColumnSpacing="8" Padding="10,5,12,5"
+              Background="{ThemeResource ClassicChrome}" BorderBrush="{ThemeResource ClassicEdge}" BorderThickness="0,0,0,1">
+            <TextBlock Text="名称" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+            <TextBlock Grid.Column="1" Text="版本" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+            <TextBlock Grid.Column="2" Text="加载器" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+            <TextBlock Grid.Column="3" Text="状态" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+        </Grid>
+        <InfoBar x:Name="ClassicErrorBar" Grid.Row="1" Margin="6,4" IsOpen="False" Severity="Error"/>
+        <ListView x:Name="ClassicList" Grid.Row="2" ItemsSource="{x:Bind ViewModel.VisibleProfiles, Mode=OneWay}"
+                  DoubleTapped="ClassicInstance_DoubleTapped" RightTapped="ClassicInstance_RightTapped"
+                  KeyDown="ClassicInstance_KeyDown" SelectionChanged="ClassicSelection_Changed" SelectionMode="Single"
+                  AutomationProperties.Name="实例详细列表">
+            <ListView.ItemContainerStyle>
+                <Style TargetType="ListViewItem">
+                    <Setter Property="Padding" Value="10,0,12,0"/>
+                    <Setter Property="MinHeight" Value="31"/>
+                    <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                    <Setter Property="CornerRadius" Value="0"/>
+                </Style>
+            </ListView.ItemContainerStyle>
+            <ListView.ItemTemplate>
+                <DataTemplate x:DataType="vm:InstanceCardViewModel">
+                    <Grid ColumnDefinitions="3*,1.35*,1.45*,2*" ColumnSpacing="8" MinHeight="30">
+                        <Grid ColumnDefinitions="Auto,*" ColumnSpacing="7" VerticalAlignment="Center">
+                            <SymbolIcon Symbol="Folder" Foreground="{ThemeResource ClassicFolderBrush}"/>
+                            <TextBlock Grid.Column="1" Text="{x:Bind Name, Mode=OneWay}" TextTrimming="CharacterEllipsis" Tag="LangPreserve"/>
+                        </Grid>
+                        <TextBlock Grid.Column="1" Text="{x:Bind VersionId, Mode=OneWay}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                        <TextBlock Grid.Column="2" Text="{x:Bind LoaderDisplayName, Mode=OneWay}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                        <TextBlock Grid.Column="3" Text="{x:Bind StateBadgeText, Mode=OneWay}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                    </Grid>
+                </DataTemplate>
+            </ListView.ItemTemplate>
+        </ListView>
+        <GridView x:Name="ClassicIconsView" Grid.Row="2" Visibility="Collapsed" ItemsSource="{x:Bind ViewModel.VisibleProfiles, Mode=OneWay}"
+                  DoubleTapped="ClassicInstance_DoubleTapped" RightTapped="ClassicInstance_RightTapped"
+                  KeyDown="ClassicInstance_KeyDown" SelectionChanged="ClassicSelection_Changed" SelectionMode="Single"
+                  AutomationProperties.Name="实例大图标">
+            <GridView.ItemTemplate>
+                <DataTemplate x:DataType="vm:InstanceCardViewModel">
+                    <StackPanel Width="134" Padding="6,10" Spacing="5">
+                        <Viewbox Width="31" Height="31"><SymbolIcon Symbol="Folder" Foreground="{ThemeResource ClassicFolderBrush}"/></Viewbox>
+                        <TextBlock Text="{x:Bind Name, Mode=OneWay}" Tag="LangPreserve" TextTrimming="CharacterEllipsis" TextAlignment="Center"/>
+                        <TextBlock Text="{x:Bind VersionId, Mode=OneWay}" FontSize="12" TextAlignment="Center"/>
+                    </StackPanel>
+                </DataTemplate>
+            </GridView.ItemTemplate>
+        </GridView>
+        <TextBlock x:Name="ClassicEmpty" Grid.Row="2" Text="此处没有实例" Visibility="Collapsed" Margin="12"
+                   HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/>
+    </Grid>
+    </Grid>
 </Page>

@@ -663,7 +663,7 @@ internal static class Audit2614RegressionTests
             }
         });
 
-        await runner.CheckAsync("MinecraftLaunchPlanner rejects an unprobed or corrupt custom java.exe", async () =>
+        await runner.CheckAsync("MinecraftLaunchPlanner distinguishes invalid Java, missing Java and repairable game files", async () =>
         {
             var tempDir = Directory.CreateTempSubdirectory("sakana-bad-java-");
             try
@@ -705,13 +705,35 @@ internal static class Audit2614RegressionTests
                     var body = req.RequestUri?.AbsoluteUri == MojangMetadataClient.VersionManifestUrl ? manifestJson : vJson;
                     return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
                 }));
-                var planner = new MinecraftLaunchPlanner(tempDir.FullName, new MojangMetadataClient(http, tempDir.FullName), new MojangJavaRuntimeManager(http, tempDir.FullName));
+                string? usableJava = null;
+                var runtimeManager = new MojangJavaRuntimeManager(http, tempDir.FullName)
+                {
+                    ProbeOverride = (path, _) => Task.FromResult(path == usableJava
+                        ? new JavaInstallation("21.0.8", 21, path)
+                        : null)
+                };
+                var planner = new MinecraftLaunchPlanner(tempDir.FullName, new MojangMetadataClient(http, tempDir.FullName), runtimeManager);
                 var session = new MinecraftAccountSession("PlayerOne", "01234567-89ab-cdef-0123-456789abcdef", "tok", "00000000-0000-0000-0000-000000000001", "msa");
 
                 var rejected = false;
                 try { await planner.CreatePlanAsync(profile, session); }
-                catch (InvalidOperationException) { rejected = true; }
-                TestRunner.Assert(rejected, "Corrupt or 32-bit custom java.exe must be rejected rather than bypassing version validation.");
+                catch (MinecraftJavaConfigurationException exception) when (exception.MajorVersion == 21) { rejected = true; }
+                TestRunner.Assert(rejected, "An unverified custom executable should direct the player to Java settings.");
+
+                var downloadOffered = false;
+                try { await planner.CreatePlanAsync(profile with { JavaExecutablePath = null }, session); }
+                catch (MinecraftJavaUnavailableException exception) when (exception is { MajorVersion: 21, CanInstall: true, CanRepair: false })
+                {
+                    downloadOffered = true;
+                }
+                TestRunner.Assert(downloadOffered, "Automatic selection should offer the recommended Java major.");
+
+                usableJava = corruptJava;
+                File.Delete(Path.Combine(gameDir, "versions", "1.21.4", "1.21.4.jar"));
+                var repairOffered = false;
+                try { await planner.CreatePlanAsync(profile, session); }
+                catch (MinecraftGameFilesMissingException) { repairOffered = true; }
+                TestRunner.Assert(repairOffered, "A missing Minecraft client must offer repair with working Java.");
             }
             finally
             {

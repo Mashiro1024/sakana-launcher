@@ -5,6 +5,7 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
     xmlns:local="using:Sakana.App"
+    xmlns:controls="using:Sakana.App.Controls"
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
     Title="Sakana Launcher"
     mc:Ignorable="d">
@@ -75,7 +76,25 @@
                         <SymbolIcon Symbol="People" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
-                <NavigationViewItem Content="下载" Tag="downloads">
+                <NavigationViewItem
+                    x:Name="DownloadsNavigationItem"
+                    Content="下载"
+                    Tag="downloads"
+                    PointerEntered="DownloadsNavigationItem_PointerEntered"
+                    PointerExited="DownloadsPreviewArea_PointerExited"
+                    Unloaded="DownloadsNavigationItem_Unloaded">
+                    <FlyoutBase.AttachedFlyout>
+                        <Flyout x:Name="DownloadsPreviewFlyout" Placement="RightEdgeAlignedTop"
+                                ShowMode="Transient" LightDismissOverlayMode="Off" Closed="DownloadsPreviewFlyout_Closed">
+                            <Flyout.FlyoutPresenterStyle>
+                                <Style TargetType="FlyoutPresenter" BasedOn="{StaticResource DefaultFlyoutPresenterStyle}">
+                                    <Setter Property="Padding" Value="0" />
+                                </Style>
+                            </Flyout.FlyoutPresenterStyle>
+                            <controls:DownloadsPreview PointerEntered="DownloadsPreview_PointerEntered"
+                                                       PointerExited="DownloadsPreviewArea_PointerExited" />
+                        </Flyout>
+                    </FlyoutBase.AttachedFlyout>
                     <NavigationViewItem.Icon>
                         <SymbolIcon Symbol="Download" />
                     </NavigationViewItem.Icon>
@@ -170,13 +189,14 @@
                     </Button>
                 </Grid>
             </NavigationView.PaneFooter>
-            <Frame x:Name="NavFrame" Navigated="NavFrame_Navigated">
-                <Frame.ContentTransitions>
-                    <TransitionCollection>
-                        <NavigationThemeTransition />
-                    </TransitionCollection>
-                </Frame.ContentTransitions>
-            </Frame>
+            <Grid x:Name="ModernFrameHost">
+                <Frame x:Name="NavFrame" Navigated="NavFrame_Navigated">
+                    <Frame.ContentTransitions>
+                        <TransitionCollection><NavigationThemeTransition /></TransitionCollection>
+                    </Frame.ContentTransitions>
+                </Frame>
+            </Grid>
         </NavigationView>
+        <local:ClassicWorkspace x:Name="ClassicShell" Grid.RowSpan="2" Visibility="Collapsed"/>
     </Grid>
 </Window>

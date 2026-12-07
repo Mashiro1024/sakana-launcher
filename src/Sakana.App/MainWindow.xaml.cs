@@ -3,10 +3,12 @@ using Sakana.App.Pages;
 using Sakana.App.Services;
 using Sakana.Domain;
 using Microsoft.UI.Dispatching;
+using Microsoft.UI.Input;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
 using Microsoft.UI.Xaml.Navigation;
@@ -18,6 +20,7 @@ namespace Sakana.App;
 public sealed partial class MainWindow : Window
 {
     private readonly DispatcherQueue _dispatcherQueue;
+    private readonly DispatcherQueueTimer _downloadsPreviewHoverTimer;
     private readonly WindowsTrayIconService _trayIconService;
     private object? _currentNavigationParameter;
     private bool _suppressNavSelection;
@@ -30,11 +33,18 @@ public sealed partial class MainWindow : Window
     private string? _lastLoadedAvatarUuid;
     private int _accountFooterGeneration;
     private Guid? _trayQuickLaunchProfileId;
+    private LibraryPage? _classicObservedLibrary;
+    private SettingsPage? _classicObservedSettings;
+    private InstanceDetailPage? _classicObservedDetail;
 
     public MainWindow(ThemePreference theme)
     {
-        InitializeComponent();
         _dispatcherQueue = DispatcherQueue.GetForCurrentThread();
+        _downloadsPreviewHoverTimer = _dispatcherQueue.CreateTimer();
+        _downloadsPreviewHoverTimer.IsRepeating = false;
+        _downloadsPreviewHoverTimer.Tick += DownloadsPreviewHoverTimer_Tick;
+        InitializeComponent();
+        DownloadsPreviewFlyout.OverlayInputPassThroughElement = RootGrid;
 
         var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
         var iconPath = Path.Combine(AppContext.BaseDirectory, "Assets", "AppIcon.ico");
@@ -67,40 +77,73 @@ public sealed partial class MainWindow : Window
         AppWindow.Closing += AppWindow_Closing;
 
         RootGrid.RequestedTheme = ToElementTheme(theme);
+        ApplyCaptionButtonColors(classic: false);
+        RootGrid.ActualThemeChanged += RootGrid_ActualThemeChanged;
         App.CurrentApp.NavigationRequested += OnNavigationRequested;
         App.CurrentApp.ThemeChanged += OnThemeChanged;
         App.CurrentApp.FontChanged += OnFontChanged;
         App.CurrentApp.LanguageChanged += OnLanguageChanged;
+        App.CurrentApp.LayoutChanged += OnLayoutChanged;
         App.CurrentApp.AccountStateChanged += OnAccountStateChanged;
         App.CurrentApp.LauncherService.DownloadTaskChanged += OnDownloadTaskChanged;
         App.CurrentApp.LauncherService.GameProcessStatusChanged += OnGameProcessStatusChanged;
         App.CurrentApp.PlayerAvatarService.AvatarUpdated += OnAvatarUpdated;
+        Activated += MainWindow_Activated;
         Closed += MainWindow_Closed;
 
         UpdateDownloadsBadge();
-        ShowPage("home", parameter: null);
+        ClassicShell.DestinationRequested += ShowPage;
+        ClassicShell.CommandRequested += OnClassicCommand;
+        if (App.CurrentApp.IsClassicLayout)
+        {
+            RootGrid.Loaded += LoadInitialClassicLayout;
+        }
+        else
+        {
+            ShowPage("home", parameter: null);
+        }
+        _ = RefreshAccountFooterAsync();
+    }
+
+    private void LoadInitialClassicLayout(object sender, RoutedEventArgs e)
+    {
+        RootGrid.Loaded -= LoadInitialClassicLayout;
+        // Change the custom title bar and move the frame after the window has a XamlRoot.
+        OnLayoutChanged(true);
+    }
+
+    private void MainWindow_Activated(object sender, WindowActivatedEventArgs args)
+    {
+        if (args.WindowActivationState == WindowActivationState.Deactivated) CloseDownloadsPreview();
     }
 
     private void MainWindow_Closed(object sender, WindowEventArgs args)
     {
+        CloseDownloadsPreview();
+        _downloadsPreviewHoverTimer.Tick -= DownloadsPreviewHoverTimer_Tick;
+        Activated -= MainWindow_Activated;
+        RootGrid.ActualThemeChanged -= RootGrid_ActualThemeChanged;
         App.CurrentApp.NavigationRequested -= OnNavigationRequested;
         App.CurrentApp.ThemeChanged -= OnThemeChanged;
         App.CurrentApp.FontChanged -= OnFontChanged;
         App.CurrentApp.LanguageChanged -= OnLanguageChanged;
+        App.CurrentApp.LayoutChanged -= OnLayoutChanged;
         App.CurrentApp.AccountStateChanged -= OnAccountStateChanged;
         App.CurrentApp.LauncherService.DownloadTaskChanged -= OnDownloadTaskChanged;
         App.CurrentApp.LauncherService.GameProcessStatusChanged -= OnGameProcessStatusChanged;
         App.CurrentApp.PlayerAvatarService.AvatarUpdated -= OnAvatarUpdated;
+        TrackClassicLibrary(null);
+        TrackClassicLocation(null, null);
         _trayIconService.Dispose();
         SaveWindowBounds();
     }
 
-    private void OnAccountStateChanged()
+    private void OnAccountStateChanged(IReadOnlyList<MinecraftAccountInfo> accounts)
     {
         _dispatcherQueue.TryEnqueue(() =>
         {
             _lastLoadedAvatarUuid = null;
-            _ = RefreshAccountFooterAsync();
+            _ = RefreshAccountFooterAsync(accounts);
         });
     }
 
@@ -115,6 +158,7 @@ public sealed partial class MainWindow : Window
 
     private void MinimizeToTray(string? gameVersion = null)
     {
+        CloseDownloadsPreview();
         _isHiddenInTray = true;
         _trayTooltip = gameVersion is null
             ? () => AppLanguageService.T("Sakana Launcher · 已在后台运行")
@@ -188,7 +232,15 @@ public sealed partial class MainWindow : Window
                 return;
             }
 
-            await App.CurrentApp.LauncherService.LaunchGameAsync(profile.Id, session);
+            await App.CurrentApp.LauncherService.LaunchGameAsync(profile.Id, session,
+                confirmMemory: LaunchMemoryDialogs.CreateConfirmation(() =>
+                {
+                    RestoreFromTray();
+                    return RootGrid.XamlRoot;
+                }));
+        }
+        catch (LaunchMemoryDeclinedException)
+        {
         }
         catch
         {
@@ -354,33 +406,42 @@ public sealed partial class MainWindow : Window
 
     private bool TryNavigateBack()
     {
-        if (!NavFrame.CanGoBack || RootGrid.XamlRoot is not { } root ||
-            VisualTreeHelper.GetOpenPopupsForXamlRoot(root).Any(popup => popup.Child is ContentDialog))
-        {
-            return false;
-        }
-
-        if (NavFrame.Content is SettingsPage settings && settings.TryGoBackWithinPage())
+        var classic = App.CurrentApp.IsClassicLayout;
+        if ((!classic && !NavFrame.CanGoBack) || !CanNavigateWindow()) return false;
+        if (NavFrame.Content is SettingsPage settings &&
+            (classic ? settings.TryMoveClassicSection(backward: true) : settings.TryGoBackWithinPage()))
         {
             return true;
         }
+        if (!NavFrame.CanGoBack) return false;
 
-        NavigationTransitionInfo transition = new Windows.UI.ViewManagement.UISettings().AnimationsEnabled
+        NavigationTransitionInfo transition = !classic && new Windows.UI.ViewManagement.UISettings().AnimationsEnabled
             ? new SlideNavigationTransitionInfo { Effect = SlideNavigationTransitionEffect.FromLeft }
             : new SuppressNavigationTransitionInfo();
         NavFrame.GoBack(transition);
         return true;
     }
 
+    private bool CanNavigateWindow() => RootGrid.XamlRoot is { } root &&
+        !VisualTreeHelper.GetOpenPopupsForXamlRoot(root).Any(popup => popup.Child is ContentDialog);
+
     private void NavFrame_Navigated(object sender, NavigationEventArgs e)
     {
+        CloseDownloadsPreview();
+        TrackClassicLibrary(null);
+        TrackClassicLocation(null, null);
         if (_hasNavigated && (e.NavigationMode is NavigationMode.New or NavigationMode.Back or NavigationMode.Forward))
         {
             InteractionSounds.PlayNavigation(backward: e.NavigationMode == NavigationMode.Back);
         }
         _hasNavigated = true;
 
-        _currentNavigationParameter = e.Parameter is DiscoverPage.HistoryEntry entry ? entry.Args : e.Parameter;
+        _currentNavigationParameter = e.Parameter switch
+        {
+            DiscoverPage.HistoryEntry entry => entry.Args,
+            LibraryPage.HistoryEntry => null,
+            _ => e.Parameter
+        };
         SyncNavigationSelectionForPageType(e.SourcePageType);
         if (e.SourcePageType == typeof(LogsPage))
         {
@@ -437,6 +498,25 @@ public sealed partial class MainWindow : Window
             return;
         }
 
+        if (App.CurrentApp.IsClassicLayout)
+        {
+            var detail = NavFrame.Content as InstanceDetailPage;
+            var settings = NavFrame.Content as SettingsPage;
+            TrackClassicLocation(settings, detail);
+            var history = _currentNavigationParameter as ClassicSettingsHistory;
+            var group = _currentNavigationParameter as ClassicLibraryNavArgs ??
+                (_currentNavigationParameter as InstanceDetailNavArgs)?.ClassicParent;
+            ClassicShell.UpdateNavigation(detail is null ? destination : "instance-detail", group?.GroupName, history,
+                detail?.ClassicInstanceName, NavFrame.CanGoBack || history?.CanGoBack == true,
+                NavFrame.CanGoForward || history?.CanGoForward == true);
+            if (NavFrame.Content is LibraryPage library)
+            {
+                TrackClassicLibrary(library);
+                UpdateClassicLibrary(library, refreshGroups: false);
+            }
+            return;
+        }
+
         _suppressNavSelection = true;
         try
         {
@@ -478,16 +558,19 @@ public sealed partial class MainWindow : Window
 
     private void NavView_DisplayModeChanged(NavigationView sender, NavigationViewDisplayModeChangedEventArgs args)
     {
+        CloseDownloadsPreview();
         UpdatePaneFooterLayout(sender.IsPaneOpen);
     }
 
     private void NavView_PaneOpening(NavigationView sender, object args)
     {
+        CloseDownloadsPreview();
         UpdatePaneFooterLayout(isPaneOpen: true);
     }
 
     private void NavView_PaneClosing(NavigationView sender, NavigationViewPaneClosingEventArgs args)
     {
+        CloseDownloadsPreview();
         UpdatePaneFooterLayout(isPaneOpen: false);
     }
 
@@ -521,9 +604,62 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private void DownloadsNavigationItem_PointerEntered(object sender, PointerRoutedEventArgs e)
+    {
+        if (e.Pointer.PointerDeviceType != PointerDeviceType.Mouse) return;
+
+        _downloadsPreviewHoverTimer.Stop();
+        if (e.GetCurrentPoint(DownloadsNavigationItem).Properties.IsLeftButtonPressed ||
+            DownloadsPreviewFlyout.IsOpen || NavFrame.CurrentSourcePageType == typeof(DownloadsPage)) return;
+
+        _downloadsPreviewHoverTimer.Interval = TimeSpan.FromMilliseconds(350);
+        _downloadsPreviewHoverTimer.Start();
+    }
+
+    private void DownloadsPreview_PointerEntered(object sender, PointerRoutedEventArgs e)
+    {
+        if (e.Pointer.PointerDeviceType == PointerDeviceType.Mouse) _downloadsPreviewHoverTimer.Stop();
+    }
+
+    private void DownloadsPreviewArea_PointerExited(object sender, PointerRoutedEventArgs e)
+    {
+        if (e.Pointer.PointerDeviceType != PointerDeviceType.Mouse) return;
+
+        _downloadsPreviewHoverTimer.Stop();
+        if (!DownloadsPreviewFlyout.IsOpen) return;
+
+        // Give the pointer time to cross the gap between the sidebar and the preview.
+        _downloadsPreviewHoverTimer.Interval = TimeSpan.FromMilliseconds(240);
+        _downloadsPreviewHoverTimer.Start();
+    }
+
+    private void DownloadsPreviewFlyout_Closed(object sender, object e) => _downloadsPreviewHoverTimer.Stop();
+
+    private void DownloadsNavigationItem_Unloaded(object sender, RoutedEventArgs e) => CloseDownloadsPreview();
+
+    private void DownloadsPreviewHoverTimer_Tick(DispatcherQueueTimer sender, object args)
+    {
+        if (DownloadsPreviewFlyout.IsOpen)
+        {
+            DownloadsPreviewFlyout.Hide();
+            return;
+        }
+
+        if (App.CurrentApp.IsClassicLayout || !DownloadsNavigationItem.IsLoaded ||
+            NavFrame.CurrentSourcePageType == typeof(DownloadsPage) || !CanNavigateWindow()) return;
+
+        DownloadsPreviewFlyout.ShowAt(DownloadsNavigationItem);
+    }
+
+    private void CloseDownloadsPreview()
+    {
+        _downloadsPreviewHoverTimer.Stop();
+        if (DownloadsPreviewFlyout?.IsOpen == true) DownloadsPreviewFlyout.Hide();
+    }
+
     private void NavView_SelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
     {
-        if (_suppressNavSelection)
+        if (_suppressNavSelection || App.CurrentApp.IsClassicLayout)
         {
             return;
         }
@@ -542,6 +678,12 @@ public sealed partial class MainWindow : Window
     {
         _dispatcherQueue.TryEnqueue(() =>
         {
+            if (App.CurrentApp.IsClassicLayout)
+            {
+                ShowPage(destination, parameter);
+                return;
+            }
+
             if (string.Equals(destination, "instance-detail", StringComparison.Ordinal))
             {
                 ShowPage(destination, parameter);
@@ -583,6 +725,13 @@ public sealed partial class MainWindow : Window
         _dispatcherQueue.TryEnqueue(() =>
         {
             AppLanguageService.ApplyToElementTree(RootGrid, languageId);
+            if (App.CurrentApp.IsClassicLayout)
+            {
+                ClassicShell.RefreshLanguage();
+                if (NavFrame.CurrentSourcePageType is { } pageType)
+                    SyncNavigationSelectionForPageType(pageType);
+            }
+            if (NavFrame.Content is LibraryPage library) library.RefreshModernLibraryLanguage();
             UpdateAccountFooterAutomationName();
             if (_trayTooltip is not null)
             {
@@ -599,7 +748,15 @@ public sealed partial class MainWindow : Window
 
     private void ShowPage(string destination, object? parameter)
     {
-        _ = RefreshAccountFooterAsync();
+        var classic = App.CurrentApp.IsClassicLayout;
+        if (classic && destination == "home") destination = "library";
+        if (classic && destination == "settings" && NavFrame.Content is SettingsPage settings && settings.ClassicHistory is not null)
+        {
+            settings.OpenClassicSection(parameter as string);
+            return;
+        }
+        if (classic && destination == "instance-detail" && parameter is InstanceDetailNavArgs detail && NavFrame.Content is LibraryPage)
+            parameter = detail with { ClassicParent = _currentNavigationParameter as ClassicLibraryNavArgs };
         var pageType = destination switch
         {
             "home" => typeof(HomePage),
@@ -615,18 +772,172 @@ public sealed partial class MainWindow : Window
             _ => typeof(HomePage)
         };
 
-        if (NavFrame.CurrentSourcePageType == pageType && Equals(_currentNavigationParameter, parameter))
+        var classicLocation = classic && destination == "library"
+            ? parameter as ClassicLibraryNavArgs ?? new ClassicLibraryNavArgs(null) { PendingAction = parameter as string }
+            : null;
+        if (NavFrame.CurrentSourcePageType == pageType &&
+            (classicLocation is null
+                ? Equals(_currentNavigationParameter, parameter)
+                : classicLocation.PendingAction is null &&
+                  (_currentNavigationParameter as ClassicLibraryNavArgs)?.GroupName == classicLocation.GroupName))
         {
             return;
         }
 
-        NavigationTransitionInfo transition = pageType == typeof(InstanceDetailPage)
+        NavigationTransitionInfo transition = classic
+            ? new SuppressNavigationTransitionInfo()
+            : pageType == typeof(InstanceDetailPage)
             ? new DrillInNavigationTransitionInfo()
             : new EntranceNavigationTransitionInfo();
-        var frameParameter = pageType == typeof(DiscoverPage)
-            ? new DiscoverPage.HistoryEntry(parameter as DiscoverNavArgs)
-            : parameter;
-        NavFrame.Navigate(pageType, frameParameter, transition);
+        var frameParameter = destination switch
+        {
+            "discover" => new DiscoverPage.HistoryEntry(parameter as DiscoverNavArgs),
+            "settings" when classic => new ClassicSettingsHistory(parameter as string),
+            "library" when classicLocation is not null => classicLocation with { },
+            "library" => new LibraryPage.HistoryEntry(parameter as string),
+            _ => parameter
+        };
+        var previousSettings = _currentNavigationParameter as ClassicSettingsHistory;
+        if (NavFrame.Navigate(pageType, frameParameter, transition)) previousSettings?.ClearForward();
+    }
+
+    private void OnLayoutChanged(bool classic) => _dispatcherQueue.TryEnqueue(() =>
+    {
+        if (App.CurrentApp.IsClassicLayout != classic) return;
+        ApplyLayout(classic);
+        ShowPage(classic ? "library" : "settings", classic ? null : "appearance");
+    });
+
+    private void ApplyLayout(bool classic)
+    {
+        TrackClassicLibrary(null);
+        TrackClassicLocation(null, null);
+        CloseDownloadsPreview();
+        NavFrame.Content = null;
+        NavFrame.BackStack.Clear();
+        NavFrame.ForwardStack.Clear();
+        _currentNavigationParameter = null;
+        _hasNavigated = false;
+        if (NavFrame.Parent is Panel oldHost) oldHost.Children.Remove(NavFrame);
+        NavView.Visibility = AppTitleBar.Visibility = classic ? Visibility.Collapsed : Visibility.Visible;
+        ClassicShell.Visibility = classic ? Visibility.Visible : Visibility.Collapsed;
+        var target = classic ? ClassicShell.ContentHost : ModernFrameHost;
+        target.Children.Add(NavFrame);
+        SetTitleBar(classic ? ClassicShell.DragRegion : AppTitleBar);
+        AppWindow.TitleBar.PreferredHeightOption = classic ? TitleBarHeightOption.Standard : TitleBarHeightOption.Tall;
+        ApplyCaptionButtonColors(classic);
+        if (classic) ClassicShell.RefreshLanguage();
+    }
+
+    private void ApplyCaptionButtonColors(bool classic)
+    {
+        var titleBar = AppWindow.TitleBar;
+        var highContrast = new Windows.UI.ViewManagement.AccessibilitySettings().HighContrast;
+        var useClassicColors = classic && !highContrast;
+        var useModernColors = !classic && !highContrast;
+        var dark = RootGrid.ActualTheme == ElementTheme.Dark;
+
+        // A null background can restore the system's opaque fill after switching layouts.
+        Windows.UI.Color? modernBackground = useModernColors ? Microsoft.UI.Colors.Transparent : null;
+        titleBar.ButtonBackgroundColor = useClassicColors ? Windows.UI.Color.FromArgb(255, 0, 0, 128) : modernBackground;
+        titleBar.ButtonInactiveBackgroundColor = modernBackground;
+        titleBar.ButtonForegroundColor = useClassicColors || (useModernColors && dark) ? Microsoft.UI.Colors.White
+            : useModernColors ? Microsoft.UI.Colors.Black : null;
+        var inactiveGray = dark ? (byte)166 : (byte)95;
+        titleBar.ButtonInactiveForegroundColor = useModernColors
+            ? Windows.UI.Color.FromArgb(255, inactiveGray, inactiveGray, inactiveGray) : null;
+    }
+
+    private void RootGrid_ActualThemeChanged(FrameworkElement sender, object args) => _dispatcherQueue.TryEnqueue(() =>
+    {
+        if (RootGrid.IsLoaded) ApplyCaptionButtonColors(ClassicShell.Visibility == Visibility.Visible);
+    });
+
+    private void UpdateClassicLibrary(LibraryPage library, bool refreshGroups)
+    {
+        if (!App.CurrentApp.IsClassicLayout || !ReferenceEquals(NavFrame.Content, library)) return;
+        if (refreshGroups) ClassicShell.SetGroups(library.ViewModel.GetGroupNames());
+        ClassicShell.SetInstanceState(library.ClassicVisibleCount, library.ClassicSelectedProfile is { IsTransientImport: false },
+            library.ClassicStatus, library.ClassicIcons);
+    }
+
+    private void TrackClassicLibrary(LibraryPage? library)
+    {
+        if (_classicObservedLibrary is not null)
+            _classicObservedLibrary.ClassicLibraryChanged -= UpdateClassicLibrary;
+        _classicObservedLibrary = library;
+        if (library is not null)
+            library.ClassicLibraryChanged += UpdateClassicLibrary;
+    }
+
+    private void TrackClassicLocation(SettingsPage? settings, InstanceDetailPage? detail)
+    {
+        if (!ReferenceEquals(_classicObservedSettings, settings))
+        {
+            if (_classicObservedSettings is not null) _classicObservedSettings.ClassicSectionChanged -= OnClassicSectionChanged;
+            _classicObservedSettings = settings;
+            if (settings is not null) settings.ClassicSectionChanged += OnClassicSectionChanged;
+        }
+        if (!ReferenceEquals(_classicObservedDetail, detail))
+        {
+            if (_classicObservedDetail is not null) _classicObservedDetail.ClassicInstanceNameChanged -= OnClassicInstanceNameChanged;
+            _classicObservedDetail = detail;
+            if (detail is not null) detail.ClassicInstanceNameChanged += OnClassicInstanceNameChanged;
+        }
+    }
+
+    private void OnClassicSectionChanged(SettingsPage page, bool newEntry)
+    {
+        if (!App.CurrentApp.IsClassicLayout || !ReferenceEquals(NavFrame.Content, page)) return;
+        if (newEntry) NavFrame.ForwardStack.Clear();
+        SyncNavigationSelectionForPageType(typeof(SettingsPage));
+    }
+
+    private void OnClassicInstanceNameChanged(InstanceDetailPage page)
+    {
+        if (App.CurrentApp.IsClassicLayout && ReferenceEquals(NavFrame.Content, page))
+            SyncNavigationSelectionForPageType(typeof(InstanceDetailPage));
+    }
+
+    private void NavigateClassicUp()
+    {
+        if (!CanNavigateWindow()) return;
+        switch (NavFrame.Content)
+        {
+            case SettingsPage settings when settings.ClassicHistory?.ParentSection is { } parent:
+                settings.OpenClassicSection(parent);
+                break;
+            case InstanceDetailPage:
+                ShowPage("library", (_currentNavigationParameter as InstanceDetailNavArgs)?.ClassicParent);
+                break;
+            case LibraryPage when _currentNavigationParameter is ClassicLibraryNavArgs { GroupName: not null }:
+                ShowPage("library", null);
+                break;
+        }
+    }
+
+    private void OnClassicCommand(string command)
+    {
+        var library = NavFrame.Content as LibraryPage;
+        switch (command)
+        {
+            case "back": TryNavigateBack(); break;
+            case "forward" when CanNavigateWindow():
+                if (NavFrame.Content is SettingsPage settings && settings.TryMoveClassicSection(backward: false)) break;
+                if (NavFrame.CanGoForward) NavFrame.GoForward();
+                break;
+            case "up": NavigateClassicUp(); break;
+            case "modern": App.CurrentApp.SetClassicLayout(false); break;
+            case "about": ShowPage("settings", "about"); break;
+            case "settings": ShowPage("settings", null); break;
+            case "downloads": ShowPage("downloads", null); break;
+            case "new":
+            case "import":
+                if (library is not null) library.RunClassicCommand(command);
+                else ShowPage("library", command);
+                break;
+            default: library?.RunClassicCommand(command); break;
+        }
     }
 
     private void OnDownloadTaskChanged(LauncherDownloadTask task)
@@ -847,12 +1158,12 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private async Task RefreshAccountFooterAsync()
+    private async Task RefreshAccountFooterAsync(IReadOnlyList<MinecraftAccountInfo>? accounts = null)
     {
         var generation = ++_accountFooterGeneration;
         try
         {
-            var accounts = await App.CurrentApp.MinecraftAccountService.GetAccountsAsync(LauncherSettings.MicrosoftOAuthClientId);
+            accounts ??= await App.CurrentApp.MinecraftAccountService.GetAccountsAsync(LauncherSettings.MicrosoftOAuthClientId);
             if (generation != _accountFooterGeneration)
             {
                 return;

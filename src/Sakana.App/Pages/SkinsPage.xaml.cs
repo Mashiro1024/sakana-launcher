@@ -18,8 +18,8 @@ namespace Sakana.App.Pages;
 
 public sealed partial class SkinsPage : Page
 {
-    private const int ViewportWidth = 306;
-    private const int ViewportHeight = 314;
+    // Limit software rasterization cost on screens scaled above 200%.
+    private const double MaxPreviewRasterizationScale = 2;
 
     private readonly IMinecraftAccountService _accountService;
     private readonly LocalSkinWardrobeService _wardrobeService;
@@ -41,6 +41,11 @@ public sealed partial class SkinsPage : Page
     private readonly Dictionary<string, WriteableBitmap> _thumbnailCache = new(StringComparer.OrdinalIgnoreCase);
 
     private WriteableBitmap? _viewportBitmap;
+    private byte[] _viewportPixels = [];
+    private float[] _viewportDepth = [];
+    private XamlRoot? _viewportXamlRoot;
+    private double _lastPreviewScale;
+    private bool _viewportRenderQueued;
     private float _yawDegrees = 22f;
     private float _pitchDegrees = 8f;
     private float _zoom = 1.0f;
@@ -62,11 +67,18 @@ public sealed partial class SkinsPage : Page
         InitializeComponent();
         Loaded += Page_Loaded;
         Unloaded += Page_Unloaded;
-        ActualThemeChanged += Page_ActualThemeChanged;
     }
 
     private async void Page_Loaded(object sender, RoutedEventArgs e)
     {
+        ActualThemeChanged += Page_ActualThemeChanged;
+        _viewportXamlRoot = XamlRoot;
+        if (_viewportXamlRoot is not null)
+        {
+            _viewportXamlRoot.Changed += ViewportXamlRoot_Changed;
+        }
+
+        QueueViewportRender();
         await ReloadAllAsync();
     }
 
@@ -74,6 +86,13 @@ public sealed partial class SkinsPage : Page
     {
         Interlocked.Increment(ref _loadGeneration);
         ActualThemeChanged -= Page_ActualThemeChanged;
+        if (_viewportXamlRoot is not null)
+        {
+            _viewportXamlRoot.Changed -= ViewportXamlRoot_Changed;
+            _viewportXamlRoot = null;
+        }
+
+        CancelQueuedViewportRender();
     }
 
     private void Page_ActualThemeChanged(FrameworkElement sender, object args)
@@ -365,7 +384,7 @@ public sealed partial class SkinsPage : Page
             Width = 148,
             Height = 158,
             Padding = new Thickness(10, 10, 10, 8),
-            CornerRadius = new CornerRadius(12),
+            CornerRadius = ClassicAppearance.CornerRadius(12),
             Background = ThemeBrushHelper.GetBrush(this, isSelected ? "SakanaAccentSoftBrush" : "SakanaSurfaceRaisedBrush"),
             BorderBrush = ThemeBrushHelper.GetBrush(this, isSelected ? "SakanaAccentBrush" : "SakanaStrokeBrush"),
             BorderThickness = new Thickness(isSelected ? 2 : 1),
@@ -480,14 +499,52 @@ public sealed partial class SkinsPage : Page
         Render3DViewport();
     }
 
-    private void Render3DViewport()
+    private double PreviewRasterizationScale => Math.Clamp(_viewportXamlRoot?.RasterizationScale ?? 1, 1, MaxPreviewRasterizationScale);
+
+    private void ViewportContent_SizeChanged(object sender, SizeChangedEventArgs e) => QueueViewportRender();
+
+    private void ViewportXamlRoot_Changed(XamlRoot sender, XamlRootChangedEventArgs args)
     {
-        if (_activeSkinTexture is not { IsValid: true } skin)
+        if (PreviewRasterizationScale != _lastPreviewScale)
+        {
+            QueueViewportRender();
+        }
+    }
+
+    private void QueueViewportRender()
+    {
+        if (_viewportRenderQueued || _viewportXamlRoot is null || _activeSkinTexture is not { IsValid: true })
         {
             return;
         }
 
-        var isDark = ActualTheme == ElementTheme.Dark;
+        _viewportRenderQueued = true;
+        CompositionTarget.Rendering += ViewportRendering;
+    }
+
+    private void CancelQueuedViewportRender()
+    {
+        if (_viewportRenderQueued)
+        {
+            _viewportRenderQueued = false;
+            CompositionTarget.Rendering -= ViewportRendering;
+        }
+    }
+
+    private void ViewportRendering(object? sender, object e) => Render3DViewport();
+
+    private void Render3DViewport()
+    {
+        CancelQueuedViewportRender();
+        if (_activeSkinTexture is not { IsValid: true } skin ||
+            ViewportContent.ActualWidth < 1 || ViewportContent.ActualHeight < 1)
+        {
+            return;
+        }
+
+        var scale = PreviewRasterizationScale;
+        var width = (int)Math.Round(ViewportContent.ActualWidth * scale);
+        var height = (int)Math.Round(ViewportContent.ActualHeight * scale);
         var options = new MinecraftSkin3DRenderer.RenderOptions(
             YawDegrees: _yawDegrees,
             PitchDegrees: _pitchDegrees,
@@ -496,20 +553,23 @@ public sealed partial class SkinsPage : Page
             ShowOuterLayer: OuterLayerCheckBox.IsChecked == true,
             WalkingPose: WalkingPoseCheckBox.IsChecked == true,
             PreviewElytra: ElytraCheckBox.IsChecked == true,
-            DarkCheckerboard: isDark);
+            DarkCheckerboard: ActualTheme == ElementTheme.Dark,
+            CheckerboardCellSize: (int)Math.Round(12 * scale));
 
-        var bgra = MinecraftSkin3DRenderer.Render3D(skin, _activeCapeTexture, ViewportWidth, ViewportHeight, options);
-
-        if (_viewportBitmap is null || _viewportBitmap.PixelWidth != ViewportWidth || _viewportBitmap.PixelHeight != ViewportHeight)
+        if (_viewportBitmap is null || _viewportBitmap.PixelWidth != width || _viewportBitmap.PixelHeight != height)
         {
-            _viewportBitmap = new WriteableBitmap(ViewportWidth, ViewportHeight);
+            _viewportBitmap = new WriteableBitmap(width, height);
+            _viewportPixels = new byte[width * height * 4];
+            _viewportDepth = new float[width * height];
             Skin3DImage.Source = _viewportBitmap;
         }
 
+        MinecraftSkin3DRenderer.Render3D(skin, _activeCapeTexture, width, height, options, _viewportPixels, _viewportDepth);
         using var stream = _viewportBitmap.PixelBuffer.AsStream();
         stream.Position = 0;
-        stream.Write(bgra, 0, bgra.Length);
+        stream.Write(_viewportPixels, 0, _viewportPixels.Length);
         _viewportBitmap.Invalidate();
+        _lastPreviewScale = scale;
     }
 
     private void Viewport_PointerPressed(object sender, PointerRoutedEventArgs e)
@@ -540,7 +600,7 @@ public sealed partial class SkinsPage : Page
 
         _yawDegrees = (_yawDegrees + dx * 0.85f) % 360f;
         _pitchDegrees = Math.Clamp(_pitchDegrees + dy * 0.65f, -75f, 75f);
-        Render3DViewport();
+        QueueViewportRender();
     }
 
     private void Viewport_PointerReleased(object sender, PointerRoutedEventArgs e)
@@ -564,7 +624,7 @@ public sealed partial class SkinsPage : Page
         var delta = e.GetCurrentPoint(ViewportHost).Properties.MouseWheelDelta;
         _zoom = Math.Clamp(_zoom + (delta > 0 ? 0.1f : -0.1f), 0.65f, 1.85f);
         e.Handled = true;
-        Render3DViewport();
+        QueueViewportRender();
     }
 
     private void CameraFront_Click(object sender, RoutedEventArgs e)

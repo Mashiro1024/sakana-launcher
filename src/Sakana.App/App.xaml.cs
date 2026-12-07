@@ -123,7 +123,36 @@ public partial class App : Microsoft.UI.Xaml.Application
 
     public event Action<string>? LanguageChanged;
 
-    public event Action? AccountStateChanged;
+    public event Action<IReadOnlyList<MinecraftAccountInfo>>? AccountStateChanged;
+    internal event Action<bool>? LayoutChanged;
+    internal bool IsClassicLayout { get; private set; }
+    private ResourceDictionary? _classicContentResources;
+
+    internal void SetClassicLayout(bool useClassic)
+    {
+        if (IsClassicLayout == useClassic) return;
+        ApplyLayoutResources(useClassic);
+        var dataDirectory = LauncherService.DataDirectory;
+        var preferences = Services.UiPreferencesStore.Load(dataDirectory);
+        Services.UiPreferencesStore.Save(dataDirectory, preferences with { UseClassicLayout = useClassic });
+        LayoutChanged?.Invoke(useClassic);
+    }
+
+    private void ApplyLayoutResources(bool useClassic)
+    {
+        if (useClassic && _classicContentResources is null)
+        {
+            _classicContentResources = new ResourceDictionary { Source = new Uri("ms-appx:///Themes/ClassicContent.xaml") };
+            Resources.MergedDictionaries.Add(_classicContentResources);
+        }
+        else if (!useClassic && _classicContentResources is not null)
+        {
+            Resources.MergedDictionaries.Remove(_classicContentResources);
+            _classicContentResources = null;
+        }
+
+        IsClassicLayout = useClassic;
+    }
 
     public void RequestNavigation(string destination, object? parameter = null) =>
         NavigationRequested?.Invoke(destination, parameter);
@@ -142,7 +171,6 @@ public partial class App : Microsoft.UI.Xaml.Application
         LanguageChanged?.Invoke(languageId);
     }
 
-    public void NotifyAccountStateChanged() => AccountStateChanged?.Invoke();
 
     protected override async void OnLaunched(LaunchActivatedEventArgs args)
     {
@@ -214,6 +242,7 @@ public partial class App : Microsoft.UI.Xaml.Application
         if (startupCancellation.IsCancellationRequested) return;
         var store = selection.Store;
         var uiPreferences = Services.UiPreferencesStore.Load(store.DataDirectory);
+        ApplyLayoutResources(uiPreferences.UseClassicLayout);
         Services.AppLanguageService.SetCurrentLanguage(uiPreferences.AppLanguageId);
         Services.AppFontService.ApplyToApplicationResources(uiPreferences.AppFontId);
         Services.InteractionSounds.IsEnabled = uiPreferences.InteractionSoundsEnabled;
@@ -341,7 +370,9 @@ public partial class App : Microsoft.UI.Xaml.Application
         var launchPlanner = new MinecraftLaunchPlanner(store.DataDirectory, metadataClient, javaRuntimeManager);
         var credentialStore = new WindowsDpapiMicrosoftCredentialStore(store.DataDirectory);
         var proxyCredentialStore = new WindowsDpapiProxyCredentialStore(store.DataDirectory);
-        MinecraftAccountService = new MicrosoftMinecraftAccountService(_httpClient, credentialStore);
+        var accountService = new MicrosoftMinecraftAccountService(_httpClient, credentialStore);
+        accountService.AccountsChanged += accounts => AccountStateChanged?.Invoke(accounts);
+        MinecraftAccountService = accountService;
         SkinWardrobeService = new LocalSkinWardrobeService(store.DataDirectory);
         PlayerAvatarService = new Services.PlayerAvatarCacheService(MinecraftAccountService, store.DataDirectory);
         LauncherService = new LauncherService(
@@ -400,8 +431,12 @@ public partial class App : Microsoft.UI.Xaml.Application
                 return;
             }
 
-            await LauncherService.LaunchGameAsync(matched.Id, session);
+            await LauncherService.LaunchGameAsync(matched.Id, session,
+                confirmMemory: Services.LaunchMemoryDialogs.CreateConfirmation(() => (_window?.Content as FrameworkElement)?.XamlRoot));
             await Logger.InformationAsync("app.cli_launch_succeeded", $"Launched instance {matched.Name} via shortcut.");
+        }
+        catch (LaunchMemoryDeclinedException)
+        {
         }
         catch (Exception exception)
         {
