@@ -86,6 +86,7 @@
             <SolidColorBrush x:Key="ClassicCaptionText" Color="{ThemeResource SystemColorHighlightTextColor}" />
             <SolidColorBrush x:Key="ClassicFolderBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
             <SolidColorBrush x:Key="SakanaPagerSurfaceBrush" Color="{ThemeResource SystemColorWindowColor}" />
+            <SolidColorBrush x:Key="SakanaSurfaceRaisedBrush" Color="{ThemeResource SystemColorWindowColor}" />
         </ResourceDictionary>
     </ResourceDictionary.ThemeDictionaries>
 </ResourceDictionary>

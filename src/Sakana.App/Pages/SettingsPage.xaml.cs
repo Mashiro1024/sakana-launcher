@@ -49,6 +49,25 @@ public sealed partial class SettingsPage : Page
         {
             ModernSettingsHome.Visibility = Visibility.Collapsed;
             ClassicSettingsHome.Visibility = Visibility.Visible;
+            AppearanceBreadcrumb.Visibility = Visibility.Collapsed;
+            JavaMemoryBreadcrumb.Visibility = Visibility.Collapsed;
+            JavaRuntimesBreadcrumb.Visibility = Visibility.Collapsed;
+            DownloadsBreadcrumb.Visibility = Visibility.Collapsed;
+            ProxyBreadcrumb.Visibility = Visibility.Collapsed;
+            DataBreadcrumb.Visibility = Visibility.Collapsed;
+            AboutBreadcrumb.Visibility = Visibility.Collapsed;
+            AboutLinksGrid.Width = double.NaN;
+            AboutLinksGrid.MaxWidth = 480;
+            AboutLinksGrid.HorizontalAlignment = HorizontalAlignment.Stretch;
+            AboutLinksGrid.ColumnSpacing = 8;
+            AboutLinksGrid.RowSpacing = 8;
+            foreach (var child in AboutLinksGrid.Children)
+            {
+                if (child is Button linkButton)
+                {
+                    linkButton.Padding = new Thickness(10, 6, 10, 6);
+                }
+            }
         }
         InteractionSoundsToggle.IsOn = InteractionSounds.IsEnabled;
         InteractionSoundsToggle.Toggled += InteractionSoundsToggle_Toggled;
@@ -232,25 +251,69 @@ public sealed partial class SettingsPage : Page
         return true;
     }
 
+    private static string NormalizeSection(string? destination) => destination switch
+    {
+        "appearance" => "appearance",
+        "java-memory" or "game-window" => "java-memory",
+        "java-runtimes" => "java-runtimes",
+        "downloads" => "downloads",
+        "proxy" => "proxy",
+        "data" => "data",
+        "about" => "about",
+        _ => "home"
+    };
+
+    internal void ReturnToHome() => ReturnToSection("home");
+
+    internal void NavigateToSection(string destination)
+    {
+        _initialSection = null;
+        var normalized = NormalizeSection(destination);
+        if (ClassicHistory is not null)
+        {
+            OpenClassicSection(normalized);
+            return;
+        }
+
+        if (string.Equals(_activeSection, normalized, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        if (string.Equals(normalized, "home", StringComparison.Ordinal))
+        {
+            ReturnToSection("home");
+            return;
+        }
+
+        _sectionHistory.Push(_activeSection);
+        ShowSettingsSection(normalized);
+        InteractionSounds.PlayNavigation(backward: false);
+        _ = LoadSectionDataAsync(normalized);
+    }
+
     private void BackToSettings_Click(object sender, RoutedEventArgs e) => ReturnToSection("home");
 
     private void ReturnToSection(string destination)
     {
+        _initialSection = null;
+        var normalized = NormalizeSection(destination);
         if (ClassicHistory is not null)
         {
-            OpenClassicSection(destination);
+            OpenClassicSection(normalized);
             return;
         }
 
-        var changedSection = _activeSection != destination;
-        while (_sectionHistory.TryPop(out var previous) && previous != destination)
+        if (string.Equals(_activeSection, normalized, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        while (_sectionHistory.TryPop(out var previous) && previous != normalized)
         {
         }
-        ShowSettingsSection(destination);
-        if (changedSection)
-        {
-            InteractionSounds.PlayNavigation(backward: true);
-        }
+        ShowSettingsSection(normalized);
+        InteractionSounds.PlayNavigation(backward: true);
     }
 
     private void SettingsBreadcrumb_ItemClicked(BreadcrumbBar sender, BreadcrumbBarItemClickedEventArgs args)
@@ -267,10 +330,7 @@ public sealed partial class SettingsPage : Page
 
     private void ShowSettingsSection(string destination)
     {
-        if (destination == "game-window")
-        {
-            destination = "java-memory";
-        }
+        destination = NormalizeSection(destination);
 
         _activeSection = destination;
         SettingsHomePanel.Visibility = destination == "home" ? Visibility.Visible : Visibility.Collapsed;
@@ -2032,7 +2092,9 @@ public sealed partial class SettingsPage : Page
             _ => "使用系统设置"
         };
         DownloadsProxySummaryText.Text = AppLanguageService.T($"当前代理：{summary}");
-        SettingsHomeProxySubtitle.Text = AppLanguageService.T($"当前：{summary} · 支持系统设置 / 无 / SOCKS5 / HTTP 与加密认证");
+        var homeProxySummary = AppLanguageService.T($"当前：{summary} · 支持系统设置 / 无 / SOCKS5 / HTTP 与加密认证");
+        SettingsHomeProxySubtitle.Text = homeProxySummary;
+        ClassicSettingsHomeProxySubtitle.Text = homeProxySummary;
 
         ProxyAuthStatusText.Text = AppLanguageService.T(ViewModel.HasProxyCredentials
             ? $"已加密保存代理认证凭据（用户：{ViewModel.ProxyUsername}）。密码留空将保留现有密钥，修改后立即经 Windows 凭据管理器 + DPAPI 加密更新。"

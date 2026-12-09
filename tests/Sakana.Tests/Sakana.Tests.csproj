@@ -18,5 +18,8 @@
     <Compile Include="..\..\src\Sakana.App\Services\ClassicSettingsHistory.cs" Link="ClassicSettingsHistory.cs" />
     <Compile Include="..\..\src\Sakana.App\Services\AppLocalizationCatalog.cs" Link="AppLocalizationCatalog.cs" />
     <Compile Include="..\..\src\Sakana.App\Services\AppLocalizationTables.cs" Link="AppLocalizationTables.cs" />
+    <Compile Include="..\..\src\Sakana.App\Services\HomePresentationHelper.cs" Link="HomePresentationHelper.cs" />
+    <Compile Include="..\..\src\Sakana.App\Services\InstanceIconPathHelper.cs" Link="InstanceIconPathHelper.cs" />
+    <Compile Include="..\..\src\Sakana.App\Controls\ActionWrapPanelLayout.cs" Link="ActionWrapPanelLayout.cs" />
   </ItemGroup>
 </Project>

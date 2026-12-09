@@ -21,6 +21,8 @@
                         <Setter Target="ScreenshotHeaderControls.(Grid.Column)" Value="0" />
                         <Setter Target="ScreenshotHeaderControls.HorizontalAlignment" Value="Left" />
                         <Setter Target="ScreenshotHeaderControls.Margin" Value="0,10,0,0" />
+                        <Setter Target="ScreenshotSearchBox.HorizontalAlignment" Value="Stretch" />
+                        <Setter Target="ScreenshotSearchBox.Width" Value="NaN" />
                     </VisualState.Setters>
                 </VisualState>
             </VisualStateGroup>
@@ -70,8 +72,8 @@
                 x:Name="ScreenshotSearchBox"
                 Grid.Row="1"
                 PlaceholderText="按文件名或实例名筛选截图…"
-                MaxWidth="360"
-                HorizontalAlignment="Stretch"
+                Width="360"
+                HorizontalAlignment="Left"
                 TextChanged="ScreenshotSearchBox_TextChanged" />
 
             <InfoBar x:Name="ActionInfoBar" Grid.Row="2" IsOpen="False" Visibility="{x:Bind ActionInfoBar.IsOpen, Mode=OneWay}" IsClosable="True" Severity="Success" />

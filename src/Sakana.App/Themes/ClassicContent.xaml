@@ -4,10 +4,24 @@
     <ResourceDictionary.ThemeDictionaries>
         <ResourceDictionary x:Key="Default">
             <SolidColorBrush x:Key="ClassicFaceBrush" Color="#FFC0C0C0" />
+            <SolidColorBrush x:Key="ClassicButtonForegroundBrush" Color="#FF171717" />
             <SolidColorBrush x:Key="ClassicHighlightBrush" Color="#FFFFFFFF" />
             <SolidColorBrush x:Key="ClassicShadowBrush" Color="#FF666666" />
             <SolidColorBrush x:Key="ClassicHoverBrush" Color="#FFD9D9D9" />
+            <SolidColorBrush x:Key="ClassicHoverForegroundBrush" Color="#FF171717" />
+            <SolidColorBrush x:Key="ClassicHoverBorderBrush" Color="#FF666666" />
             <SolidColorBrush x:Key="ClassicPressedBrush" Color="#FFADADAD" />
+            <SolidColorBrush x:Key="ClassicDisabledForegroundBrush" Color="#FF707070" />
+            <SolidColorBrush x:Key="ClassicDisabledBorderBrush" Color="#FF999999" />
+            <SolidColorBrush x:Key="ClassicPrimaryFaceBrush" Color="#FF000080" />
+            <SolidColorBrush x:Key="ClassicPrimaryHoverBrush" Color="#FF202096" />
+            <SolidColorBrush x:Key="ClassicPrimaryHoverForegroundBrush" Color="#FFFFFFFF" />
+            <SolidColorBrush x:Key="ClassicPrimaryPressedBrush" Color="#FF000058" />
+            <SolidColorBrush x:Key="ClassicPrimaryHighlightBrush" Color="#FF5C5CC4" />
+            <SolidColorBrush x:Key="ClassicPrimaryShadowBrush" Color="#FF000040" />
+            <SolidColorBrush x:Key="ClassicPrimaryForegroundBrush" Color="#FFFFFFFF" />
+            <SolidColorBrush x:Key="ClassicPrimaryDisabledFaceBrush" Color="#FF7878A8" />
+            <SolidColorBrush x:Key="ClassicPrimaryDisabledForegroundBrush" Color="#FFE8E8F4" />
             <SolidColorBrush x:Key="ClassicFieldBrush" Color="#FFFFFFFF" />
             <SolidColorBrush x:Key="SakanaCanvasBrush" Color="#FFCECECE" />
             <SolidColorBrush x:Key="SakanaSurfaceBrush" Color="#FFE6E6E6" />
@@ -30,23 +44,115 @@
             <SolidColorBrush x:Key="AccentButtonForeground" Color="#FFFFFFFF" />
             <SolidColorBrush x:Key="AccentButtonForegroundPointerOver" Color="#FFFFFFFF" />
             <SolidColorBrush x:Key="AccentButtonForegroundPressed" Color="#FFFFFFFF" />
+            <SolidColorBrush x:Key="AccentFillColorDefaultBrush" Color="#FF000080" />
+            <SolidColorBrush x:Key="AccentFillColorSecondaryBrush" Color="#FF282876" />
+            <SolidColorBrush x:Key="AccentFillColorTertiaryBrush" Color="#FF151551" />
+            <SolidColorBrush x:Key="AccentTextFillColorPrimaryBrush" Color="#FF000080" />
+            <SolidColorBrush x:Key="AccentTextFillColorSecondaryBrush" Color="#FF282876" />
+            <SolidColorBrush x:Key="AccentTextFillColorTertiaryBrush" Color="#FF151551" />
+            <SolidColorBrush x:Key="SystemControlHighlightAccentBrush" Color="#FF000080" />
+            <SolidColorBrush x:Key="SystemControlForegroundAccentBrush" Color="#FF000080" />
+            <SolidColorBrush x:Key="SystemControlBackgroundAccentBrush" Color="#FF000080" />
+            <SolidColorBrush x:Key="HyperlinkButtonForeground" Color="#FF000080" />
+            <SolidColorBrush x:Key="HyperlinkButtonForegroundPointerOver" Color="#FF282876" />
+            <SolidColorBrush x:Key="HyperlinkButtonForegroundPressed" Color="#FF151551" />
+            <SolidColorBrush x:Key="TextControlBorderBrushFocused" Color="#FF000080" />
+            <SolidColorBrush x:Key="ComboBoxBackgroundBorderBrushFocused" Color="#FF000080" />
+            <SolidColorBrush x:Key="ProgressBarForeground" Color="#FF000080" />
+            <SolidColorBrush x:Key="ProgressRingForegroundThemeBrush" Color="#FF000080" />
+            <SolidColorBrush x:Key="ToggleSwitchFillOn" Color="#FF000080" />
+            <SolidColorBrush x:Key="ToggleSwitchFillOnPointerOver" Color="#FF282876" />
+            <SolidColorBrush x:Key="ToggleSwitchFillOnPressed" Color="#FF151551" />
+            <SolidColorBrush x:Key="ToggleSwitchFillOnDisabled" Color="#FF888888" />
+            <SolidColorBrush x:Key="ToggleSwitchStrokeOn" Color="#FF000080" />
+            <SolidColorBrush x:Key="ToggleSwitchStrokeOnPointerOver" Color="#FF282876" />
+            <SolidColorBrush x:Key="ToggleSwitchStrokeOnPressed" Color="#FF151551" />
+            <SolidColorBrush x:Key="ToggleSwitchStrokeOnDisabled" Color="#FF888888" />
+            <SolidColorBrush x:Key="ToggleSwitchKnobFillOn" Color="#FFFFFFFF" />
+            <SolidColorBrush x:Key="ToggleSwitchKnobFillOnPointerOver" Color="#FFFFFFFF" />
+            <SolidColorBrush x:Key="ToggleSwitchKnobFillOnPressed" Color="#FFFFFFFF" />
+            <SolidColorBrush x:Key="ToggleSwitchKnobFillOnDisabled" Color="#FFE6E6E6" />
+            <SolidColorBrush x:Key="ToggleSwitchFillOff" Color="#FFE6E6E6" />
+            <SolidColorBrush x:Key="ToggleSwitchFillOffPointerOver" Color="#FFD9D9D9" />
+            <SolidColorBrush x:Key="ToggleSwitchFillOffPressed" Color="#FFC0C0C0" />
+            <SolidColorBrush x:Key="ToggleSwitchStrokeOff" Color="#FF666666" />
+            <SolidColorBrush x:Key="ToggleSwitchStrokeOffPointerOver" Color="#FF484848" />
+            <SolidColorBrush x:Key="ToggleSwitchStrokeOffPressed" Color="#FF171717" />
+            <SolidColorBrush x:Key="ToggleSwitchKnobFillOff" Color="#FF484848" />
+            <SolidColorBrush x:Key="ToggleSwitchKnobFillOffPointerOver" Color="#FF171717" />
+            <SolidColorBrush x:Key="ToggleSwitchKnobFillOffPressed" Color="#FF171717" />
+            <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillChecked" Color="#FF000080" />
+            <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillCheckedPointerOver" Color="#FF282876" />
+            <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillCheckedPressed" Color="#FF151551" />
+            <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillCheckedDisabled" Color="#FF888888" />
+            <SolidColorBrush x:Key="CheckBoxCheckBackgroundStrokeChecked" Color="#FF000080" />
+            <SolidColorBrush x:Key="CheckBoxCheckBackgroundStrokeCheckedPointerOver" Color="#FF282876" />
+            <SolidColorBrush x:Key="CheckBoxCheckBackgroundStrokeCheckedPressed" Color="#FF151551" />
+            <SolidColorBrush x:Key="CheckBoxCheckBackgroundStrokeCheckedDisabled" Color="#FF888888" />
+            <SolidColorBrush x:Key="CheckBoxCheckGlyphForegroundChecked" Color="#FFFFFFFF" />
+            <SolidColorBrush x:Key="CheckBoxCheckGlyphForegroundCheckedPointerOver" Color="#FFFFFFFF" />
+            <SolidColorBrush x:Key="CheckBoxCheckGlyphForegroundCheckedPressed" Color="#FFFFFFFF" />
+            <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillUnchecked" Color="#FFFFFFFF" />
+            <SolidColorBrush x:Key="CheckBoxCheckBackgroundStrokeUnchecked" Color="#FF666666" />
+            <SolidColorBrush x:Key="CheckBoxCheckBackgroundStrokeUncheckedPointerOver" Color="#FF171717" />
+            <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillIndeterminate" Color="#FF000080" />
+            <SolidColorBrush x:Key="CheckBoxCheckBackgroundStrokeIndeterminate" Color="#FF000080" />
+            <SolidColorBrush x:Key="CheckBoxCheckGlyphForegroundIndeterminate" Color="#FFFFFFFF" />
+            <SolidColorBrush x:Key="RadioButtonOuterEllipseCheckedStroke" Color="#FF000080" />
+            <SolidColorBrush x:Key="RadioButtonOuterEllipseCheckedStrokePointerOver" Color="#FF282876" />
+            <SolidColorBrush x:Key="RadioButtonOuterEllipseCheckedStrokePressed" Color="#FF151551" />
+            <SolidColorBrush x:Key="RadioButtonOuterEllipseCheckedFill" Color="#FF000080" />
+            <SolidColorBrush x:Key="RadioButtonOuterEllipseCheckedFillPointerOver" Color="#FF282876" />
+            <SolidColorBrush x:Key="RadioButtonOuterEllipseCheckedFillPressed" Color="#FF151551" />
+            <SolidColorBrush x:Key="RadioButtonCheckGlyphFill" Color="#FFFFFFFF" />
+            <SolidColorBrush x:Key="RadioButtonCheckGlyphFillPointerOver" Color="#FFFFFFFF" />
+            <SolidColorBrush x:Key="RadioButtonCheckGlyphFillPressed" Color="#FFFFFFFF" />
+            <SolidColorBrush x:Key="RadioButtonOuterEllipseStroke" Color="#FF666666" />
+            <SolidColorBrush x:Key="RadioButtonOuterEllipseFill" Color="#FFFFFFFF" />
+            <SolidColorBrush x:Key="SliderTrackValueFill" Color="#FF000080" />
+            <SolidColorBrush x:Key="SliderTrackValueFillPointerOver" Color="#FF282876" />
+            <SolidColorBrush x:Key="SliderTrackValueFillPressed" Color="#FF151551" />
+            <SolidColorBrush x:Key="SliderThumbBackground" Color="#FF000080" />
+            <SolidColorBrush x:Key="SliderThumbBackgroundPointerOver" Color="#FF282876" />
+            <SolidColorBrush x:Key="SliderThumbBackgroundPressed" Color="#FF151551" />
+            <SolidColorBrush x:Key="SliderTrackFill" Color="#FF9E9E9E" />
+            <SolidColorBrush x:Key="SliderTrackFillPointerOver" Color="#FF888888" />
             <SolidColorBrush x:Key="MenuFlyoutPresenterBackground" Color="#FFE6E6E6" />
             <SolidColorBrush x:Key="MenuFlyoutPresenterBorderBrush" Color="#FF666666" />
-            <SolidColorBrush x:Key="ListViewItemSelectionIndicatorForeground" Color="#FF000080" />
+            <SolidColorBrush x:Key="ListViewItemSelectionIndicatorBrush" Color="#FF000080" />
+            <SolidColorBrush x:Key="ListViewItemSelectionIndicatorPointerOverBrush" Color="#FF282876" />
+            <SolidColorBrush x:Key="ListViewItemSelectionIndicatorPressedBrush" Color="#FF151551" />
             <!-- The native selector draws this layer above its text. Keep the fill translucent. -->
-            <SolidColorBrush x:Key="SelectorBarItemBackground" Color="#24A0A0A0" />
-            <SolidColorBrush x:Key="SelectorBarItemBorderBrush" Color="#FF888888" />
-            <SolidColorBrush x:Key="SelectorBarItemBackgroundPointerOver" Color="#33888888" />
-            <SolidColorBrush x:Key="SelectorBarItemBackgroundPressed" Color="#44777777" />
-            <SolidColorBrush x:Key="SelectorBarItemBackgroundSelected" Color="#14000080" />
+            <SolidColorBrush x:Key="SelectorBarItemBackground" Color="#269E9E9E" />
+            <SolidColorBrush x:Key="SelectorBarItemBorderBrush" Color="#FF777777" />
+            <SolidColorBrush x:Key="SelectorBarItemBackgroundPointerOver" Color="#38888888" />
+            <SolidColorBrush x:Key="SelectorBarItemBackgroundPressed" Color="#48777777" />
+            <SolidColorBrush x:Key="SelectorBarItemBackgroundSelected" Color="#2A000080" />
+            <SolidColorBrush x:Key="SelectorBarItemForeground" Color="#FF171717" />
+            <SolidColorBrush x:Key="SelectorBarItemForegroundPointerOver" Color="#FF171717" />
+            <SolidColorBrush x:Key="SelectorBarItemForegroundSelected" Color="#FF000080" />
             <SolidColorBrush x:Key="SelectorBarItemPillFill" Color="#FF000080" />
         </ResourceDictionary>
         <ResourceDictionary x:Key="HighContrast">
             <SolidColorBrush x:Key="ClassicFaceBrush" Color="{ThemeResource SystemColorButtonFaceColor}" />
+            <SolidColorBrush x:Key="ClassicButtonForegroundBrush" Color="{ThemeResource SystemColorButtonTextColor}" />
             <SolidColorBrush x:Key="ClassicHighlightBrush" Color="{ThemeResource SystemColorButtonTextColor}" />
             <SolidColorBrush x:Key="ClassicShadowBrush" Color="{ThemeResource SystemColorButtonTextColor}" />
-            <SolidColorBrush x:Key="ClassicHoverBrush" Color="{ThemeResource SystemColorButtonFaceColor}" />
-            <SolidColorBrush x:Key="ClassicPressedBrush" Color="{ThemeResource SystemColorButtonFaceColor}" />
+            <SolidColorBrush x:Key="ClassicHoverBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="ClassicHoverForegroundBrush" Color="{ThemeResource SystemColorHighlightTextColor}" />
+            <SolidColorBrush x:Key="ClassicHoverBorderBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="ClassicPressedBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="ClassicDisabledForegroundBrush" Color="{ThemeResource SystemColorGrayTextColor}" />
+            <SolidColorBrush x:Key="ClassicDisabledBorderBrush" Color="{ThemeResource SystemColorGrayTextColor}" />
+            <SolidColorBrush x:Key="ClassicPrimaryFaceBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="ClassicPrimaryHoverBrush" Color="{ThemeResource SystemColorButtonFaceColor}" />
+            <SolidColorBrush x:Key="ClassicPrimaryHoverForegroundBrush" Color="{ThemeResource SystemColorButtonTextColor}" />
+            <SolidColorBrush x:Key="ClassicPrimaryPressedBrush" Color="{ThemeResource SystemColorButtonFaceColor}" />
+            <SolidColorBrush x:Key="ClassicPrimaryHighlightBrush" Color="{ThemeResource SystemColorHighlightTextColor}" />
+            <SolidColorBrush x:Key="ClassicPrimaryShadowBrush" Color="{ThemeResource SystemColorButtonTextColor}" />
+            <SolidColorBrush x:Key="ClassicPrimaryForegroundBrush" Color="{ThemeResource SystemColorHighlightTextColor}" />
+            <SolidColorBrush x:Key="ClassicPrimaryDisabledFaceBrush" Color="{ThemeResource SystemColorButtonFaceColor}" />
+            <SolidColorBrush x:Key="ClassicPrimaryDisabledForegroundBrush" Color="{ThemeResource SystemColorGrayTextColor}" />
             <SolidColorBrush x:Key="ClassicFieldBrush" Color="{ThemeResource SystemColorWindowColor}" />
             <SolidColorBrush x:Key="SakanaCanvasBrush" Color="{ThemeResource SystemColorWindowColor}" />
             <SolidColorBrush x:Key="SakanaSurfaceBrush" Color="{ThemeResource SystemColorWindowColor}" />
@@ -69,9 +175,46 @@
             <SolidColorBrush x:Key="AccentButtonForeground" Color="{ThemeResource SystemColorHighlightTextColor}" />
             <SolidColorBrush x:Key="AccentButtonForegroundPointerOver" Color="{ThemeResource SystemColorHighlightTextColor}" />
             <SolidColorBrush x:Key="AccentButtonForegroundPressed" Color="{ThemeResource SystemColorHighlightTextColor}" />
+            <SolidColorBrush x:Key="AccentFillColorDefaultBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="AccentFillColorSecondaryBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="AccentFillColorTertiaryBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="AccentTextFillColorPrimaryBrush" Color="{ThemeResource SystemColorHotlightColor}" />
+            <SolidColorBrush x:Key="AccentTextFillColorSecondaryBrush" Color="{ThemeResource SystemColorHotlightColor}" />
+            <SolidColorBrush x:Key="AccentTextFillColorTertiaryBrush" Color="{ThemeResource SystemColorHotlightColor}" />
+            <SolidColorBrush x:Key="SystemControlHighlightAccentBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="SystemControlForegroundAccentBrush" Color="{ThemeResource SystemColorHotlightColor}" />
+            <SolidColorBrush x:Key="SystemControlBackgroundAccentBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="HyperlinkButtonForeground" Color="{ThemeResource SystemColorHotlightColor}" />
+            <SolidColorBrush x:Key="HyperlinkButtonForegroundPointerOver" Color="{ThemeResource SystemColorHotlightColor}" />
+            <SolidColorBrush x:Key="HyperlinkButtonForegroundPressed" Color="{ThemeResource SystemColorHotlightColor}" />
+            <SolidColorBrush x:Key="TextControlBorderBrushFocused" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="ComboBoxBackgroundBorderBrushFocused" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="ProgressBarForeground" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="ProgressRingForegroundThemeBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="ToggleSwitchFillOn" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="ToggleSwitchFillOnPointerOver" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="ToggleSwitchFillOnPressed" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="ToggleSwitchStrokeOn" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="ToggleSwitchStrokeOnPointerOver" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="ToggleSwitchStrokeOnPressed" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="ToggleSwitchKnobFillOn" Color="{ThemeResource SystemColorHighlightTextColor}" />
+            <SolidColorBrush x:Key="ToggleSwitchKnobFillOnPointerOver" Color="{ThemeResource SystemColorHighlightTextColor}" />
+            <SolidColorBrush x:Key="ToggleSwitchKnobFillOnPressed" Color="{ThemeResource SystemColorHighlightTextColor}" />
+            <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillChecked" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="CheckBoxCheckBackgroundStrokeChecked" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="CheckBoxCheckGlyphForegroundChecked" Color="{ThemeResource SystemColorHighlightTextColor}" />
+            <SolidColorBrush x:Key="RadioButtonOuterEllipseCheckedStroke" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="RadioButtonOuterEllipseCheckedFill" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="RadioButtonCheckGlyphFill" Color="{ThemeResource SystemColorHighlightTextColor}" />
+            <SolidColorBrush x:Key="SliderTrackValueFill" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="SliderThumbBackground" Color="{ThemeResource SystemColorHighlightColor}" />
             <SolidColorBrush x:Key="MenuFlyoutPresenterBackground" Color="{ThemeResource SystemColorWindowColor}" />
             <SolidColorBrush x:Key="MenuFlyoutPresenterBorderBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
-            <SolidColorBrush x:Key="ListViewItemSelectionIndicatorForeground" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="ListViewItemSelectionIndicatorBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="ListViewItemSelectionIndicatorPointerOverBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="ListViewItemSelectionIndicatorPressedBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="SelectorBarItemForegroundSelected" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="SelectorBarItemPillFill" Color="{ThemeResource SystemColorHighlightColor}" />
         </ResourceDictionary>
     </ResourceDictionary.ThemeDictionaries>
 
@@ -107,7 +250,7 @@
 
     <Style x:Key="ClassicButtonStyle" TargetType="Button">
         <Setter Property="Background" Value="{ThemeResource ClassicFaceBrush}" />
-        <Setter Property="Foreground" Value="{ThemeResource SakanaTextBrush}" />
+        <Setter Property="Foreground" Value="{ThemeResource ClassicButtonForegroundBrush}" />
         <Setter Property="BorderBrush" Value="{ThemeResource ClassicShadowBrush}" />
         <Setter Property="BorderThickness" Value="1" />
         <Setter Property="Padding" Value="8,3" />
@@ -123,17 +266,23 @@
                                 <VisualState x:Name="PointerOver">
                                     <VisualState.Setters>
                                         <Setter Target="ButtonFace.Background" Value="{ThemeResource ClassicHoverBrush}" />
+                                        <Setter Target="ButtonFace.BorderBrush" Value="{ThemeResource ClassicHoverBorderBrush}" />
+                                        <Setter Target="ButtonContent.Foreground" Value="{ThemeResource ClassicHoverForegroundBrush}" />
                                     </VisualState.Setters>
                                 </VisualState>
                                 <VisualState x:Name="Pressed">
                                     <VisualState.Setters>
                                         <Setter Target="ButtonFace.Background" Value="{ThemeResource ClassicPressedBrush}" />
+                                        <Setter Target="ButtonFace.BorderBrush" Value="{ThemeResource ClassicHoverBorderBrush}" />
                                         <Setter Target="ButtonBevel.BorderBrush" Value="{ThemeResource ClassicShadowBrush}" />
+                                        <Setter Target="ButtonContent.Foreground" Value="{ThemeResource ClassicHoverForegroundBrush}" />
                                     </VisualState.Setters>
                                 </VisualState>
                                 <VisualState x:Name="Disabled">
                                     <VisualState.Setters>
-                                        <Setter Target="ButtonContent.Opacity" Value="0.5" />
+                                        <Setter Target="ButtonFace.BorderBrush" Value="{ThemeResource ClassicDisabledBorderBrush}" />
+                                        <Setter Target="ButtonBevel.BorderBrush" Value="{ThemeResource ClassicDisabledBorderBrush}" />
+                                        <Setter Target="ButtonContent.Foreground" Value="{ThemeResource ClassicDisabledForegroundBrush}" />
                                     </VisualState.Setters>
                                 </VisualState>
                             </VisualStateGroup>
@@ -152,7 +301,51 @@
     </Style>
     <Style TargetType="Button" BasedOn="{StaticResource ClassicButtonStyle}" />
     <Style x:Key="SakanaPrimaryButtonStyle" TargetType="Button" BasedOn="{StaticResource ClassicButtonStyle}">
+        <Setter Property="Background" Value="{ThemeResource ClassicPrimaryFaceBrush}" />
+        <Setter Property="Foreground" Value="{ThemeResource ClassicPrimaryForegroundBrush}" />
+        <Setter Property="BorderBrush" Value="{ThemeResource ClassicPrimaryShadowBrush}" />
         <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Border x:Name="ButtonFace" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}">
+                        <VisualStateManager.VisualStateGroups>
+                            <VisualStateGroup x:Name="CommonStates">
+                                <VisualState x:Name="Normal" />
+                                <VisualState x:Name="PointerOver">
+                                    <VisualState.Setters>
+                                        <Setter Target="ButtonFace.Background" Value="{ThemeResource ClassicPrimaryHoverBrush}" />
+                                        <Setter Target="ButtonContent.Foreground" Value="{ThemeResource ClassicPrimaryHoverForegroundBrush}" />
+                                    </VisualState.Setters>
+                                </VisualState>
+                                <VisualState x:Name="Pressed">
+                                    <VisualState.Setters>
+                                        <Setter Target="ButtonFace.Background" Value="{ThemeResource ClassicPrimaryPressedBrush}" />
+                                        <Setter Target="ButtonBevel.BorderBrush" Value="{ThemeResource ClassicPrimaryShadowBrush}" />
+                                        <Setter Target="ButtonContent.Foreground" Value="{ThemeResource ClassicPrimaryHoverForegroundBrush}" />
+                                    </VisualState.Setters>
+                                </VisualState>
+                                <VisualState x:Name="Disabled">
+                                    <VisualState.Setters>
+                                        <Setter Target="ButtonFace.Background" Value="{ThemeResource ClassicPrimaryDisabledFaceBrush}" />
+                                        <Setter Target="ButtonFace.BorderBrush" Value="{ThemeResource ClassicDisabledBorderBrush}" />
+                                        <Setter Target="ButtonBevel.BorderBrush" Value="{ThemeResource ClassicDisabledBorderBrush}" />
+                                        <Setter Target="ButtonContent.Foreground" Value="{ThemeResource ClassicPrimaryDisabledForegroundBrush}" />
+                                    </VisualState.Setters>
+                                </VisualState>
+                            </VisualStateGroup>
+                        </VisualStateManager.VisualStateGroups>
+                        <Border x:Name="ButtonBevel" BorderBrush="{ThemeResource ClassicPrimaryHighlightBrush}" BorderThickness="1,1,0,0">
+                            <ContentPresenter x:Name="ButtonContent" Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"
+                                              ContentTemplateSelector="{TemplateBinding ContentTemplateSelector}"
+                                              Foreground="{TemplateBinding Foreground}" Padding="{TemplateBinding Padding}"
+                                              HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                              VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}" />
+                        </Border>
+                    </Border>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
     </Style>
     <Style x:Key="ClassicSplitButtonStyle" TargetType="SplitButton">
         <Setter Property="Background" Value="{ThemeResource ClassicFaceBrush}" />

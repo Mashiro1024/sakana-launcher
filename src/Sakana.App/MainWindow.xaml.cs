@@ -96,6 +96,8 @@ public sealed partial class MainWindow : Window
         ClassicShell.CommandRequested += OnClassicCommand;
         if (App.CurrentApp.IsClassicLayout)
         {
+            // Collapse Modern shell before its first layout pass so Classic resources never stick to NavView.
+            NavView.Visibility = AppTitleBar.Visibility = Visibility.Collapsed;
             RootGrid.Loaded += LoadInitialClassicLayout;
         }
         else
@@ -514,6 +516,10 @@ public sealed partial class MainWindow : Window
                 TrackClassicLibrary(library);
                 UpdateClassicLibrary(library, refreshGroups: false);
             }
+            else if (detail is not null)
+            {
+                ClassicShell.SetDetailLaunchState(detail.CanClassicLaunch);
+            }
             return;
         }
 
@@ -594,6 +600,10 @@ public sealed partial class MainWindow : Window
     {
         if (args.IsSettingsInvoked)
         {
+            if (NavFrame.Content is SettingsPage settingsPage)
+            {
+                settingsPage.ReturnToHome();
+            }
             return;
         }
 
@@ -755,6 +765,18 @@ public sealed partial class MainWindow : Window
             settings.OpenClassicSection(parameter as string);
             return;
         }
+        if (!classic && destination == "settings" && NavFrame.Content is SettingsPage modernSettings && modernSettings.ClassicHistory is null)
+        {
+            if (parameter is string targetSection && !string.IsNullOrWhiteSpace(targetSection))
+            {
+                modernSettings.NavigateToSection(targetSection);
+            }
+            else
+            {
+                modernSettings.ReturnToHome();
+            }
+            return;
+        }
         if (classic && destination == "instance-detail" && parameter is InstanceDetailNavArgs detail && NavFrame.Content is LibraryPage)
             parameter = detail with { ClassicParent = _currentNavigationParameter as ClassicLibraryNavArgs };
         var pageType = destination switch
@@ -818,15 +840,32 @@ public sealed partial class MainWindow : Window
         NavFrame.ForwardStack.Clear();
         _currentNavigationParameter = null;
         _hasNavigated = false;
-        if (NavFrame.Parent is Panel oldHost) oldHost.Children.Remove(NavFrame);
         NavView.Visibility = AppTitleBar.Visibility = classic ? Visibility.Collapsed : Visibility.Visible;
         ClassicShell.Visibility = classic ? Visibility.Visible : Visibility.Collapsed;
         var target = classic ? ClassicShell.ContentHost : ModernFrameHost;
-        target.Children.Add(NavFrame);
+        if (!target.Children.Contains(NavFrame))
+        {
+            // A collapsed shell can still own the frame even when its visual parent is unavailable.
+            var previousHost = classic ? ModernFrameHost : ClassicShell.ContentHost;
+            previousHost.Children.Remove(NavFrame);
+            target.Children.Add(NavFrame);
+        }
         SetTitleBar(classic ? ClassicShell.DragRegion : AppTitleBar);
         AppWindow.TitleBar.PreferredHeightOption = classic ? TitleBarHeightOption.Standard : TitleBarHeightOption.Tall;
         ApplyCaptionButtonColors(classic);
-        if (classic) ClassicShell.RefreshLanguage();
+        if (classic)
+        {
+            ClassicShell.RefreshLanguage();
+        }
+        else
+        {
+            // Refresh the modern resources, then let the shell inherit future theme changes from RootGrid.
+            var flipTheme = RootGrid.ActualTheme == ElementTheme.Dark ? ElementTheme.Light : ElementTheme.Dark;
+            NavView.RequestedTheme = flipTheme;
+            NavView.ClearValue(FrameworkElement.RequestedThemeProperty);
+            AppTitleBar.RequestedTheme = flipTheme;
+            AppTitleBar.ClearValue(FrameworkElement.RequestedThemeProperty);
+        }
     }
 
     private void ApplyCaptionButtonColors(bool classic)
@@ -935,6 +974,9 @@ public sealed partial class MainWindow : Window
             case "import":
                 if (library is not null) library.RunClassicCommand(command);
                 else ShowPage("library", command);
+                break;
+            case "launch" when NavFrame.Content is InstanceDetailPage detail:
+                detail.RunClassicLaunch();
                 break;
             default: library?.RunClassicCommand(command); break;
         }

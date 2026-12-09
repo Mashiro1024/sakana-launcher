@@ -3,6 +3,7 @@
     x:Class="Sakana.App.ClassicWorkspace"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:Sakana.App"
     xmlns:controls="using:Sakana.App.Controls"
     RequestedTheme="Light">
     <UserControl.Resources>
@@ -36,6 +37,24 @@
                 <Setter Property="Background" Value="{ThemeResource ClassicChrome}"/>
                 <Setter Property="Foreground" Value="{ThemeResource ClassicInk}"/>
             </Style>
+            <Style x:Key="ClassicMenuBarContentButtonStyle" TargetType="Button">
+                <Setter Property="Background" Value="Transparent"/>
+                <Setter Property="BorderThickness" Value="0"/>
+                <Setter Property="MinHeight" Value="24"/>
+                <Setter Property="Padding" Value="8,3"/>
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="Button">
+                            <ContentPresenter Content="{TemplateBinding Content}"
+                                              Background="{TemplateBinding Background}"
+                                              Foreground="{TemplateBinding Foreground}"
+                                              Padding="{TemplateBinding Padding}"
+                                              HorizontalContentAlignment="Center"
+                                              VerticalContentAlignment="Center"/>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
         </ResourceDictionary>
     </UserControl.Resources>
     <Border Background="{ThemeResource ClassicChrome}" BorderBrush="{ThemeResource ClassicEdge}" BorderThickness="1">
@@ -44,7 +63,56 @@
                 <Image Width="18" Height="18" Source="ms-appx:///Assets/AppLogo.png" VerticalAlignment="Center" />
                 <TextBlock Grid.Column="1" Text="Sakana Launcher · 经典布局" FontWeight="SemiBold" VerticalAlignment="Center" Foreground="{ThemeResource ClassicCaptionText}" TextTrimming="CharacterEllipsis"/>
             </Grid>
-            <MenuBar x:Name="ClassicMenuBar" Grid.Row="1" Background="{ThemeResource ClassicChrome}" Tag="LangPreserve">
+            <MenuBar x:Name="ClassicMenuBar" Grid.Row="1" Background="{ThemeResource ClassicChrome}" MinHeight="26" Padding="2,1" Tag="LangPreserve">
+                <MenuBar.Resources>
+                    <Thickness x:Key="MenuBarItemMargin">0</Thickness>
+                    <Thickness x:Key="MenuBarItemButtonPadding">8,3</Thickness>
+                    <Style TargetType="MenuBarItem">
+                        <Setter Property="Foreground" Value="{ThemeResource ClassicInk}"/>
+                        <Setter Property="Background" Value="Transparent"/>
+                        <Setter Property="BorderThickness" Value="0"/>
+                        <Setter Property="Margin" Value="0"/>
+                        <Setter Property="CornerRadius" Value="0"/>
+                        <Setter Property="IsTabStop" Value="True"/>
+                        <Setter Property="ExitDisplayModeOnAccessKeyInvoked" Value="False"/>
+                        <Setter Property="UseSystemFocusVisuals" Value="True"/>
+                        <Setter Property="Template">
+                            <Setter.Value>
+                                <ControlTemplate TargetType="MenuBarItem">
+                                    <Grid x:Name="ContentRoot" Background="{TemplateBinding Background}">
+                                        <VisualStateManager.VisualStateGroups>
+                                            <VisualStateGroup x:Name="CommonStates">
+                                                <VisualState x:Name="Normal"/>
+                                                <VisualState x:Name="PointerOver">
+                                                    <VisualState.Setters>
+                                                        <Setter Target="Background.Background" Value="{ThemeResource ClassicNavy}"/>
+                                                        <Setter Target="ContentButton.Foreground" Value="{ThemeResource ClassicCaptionText}"/>
+                                                    </VisualState.Setters>
+                                                </VisualState>
+                                                <VisualState x:Name="Pressed">
+                                                    <VisualState.Setters>
+                                                        <Setter Target="Background.Background" Value="{ThemeResource ClassicNavy}"/>
+                                                        <Setter Target="ContentButton.Foreground" Value="{ThemeResource ClassicCaptionText}"/>
+                                                    </VisualState.Setters>
+                                                </VisualState>
+                                                <VisualState x:Name="Selected">
+                                                    <VisualState.Setters>
+                                                        <Setter Target="Background.Background" Value="{ThemeResource ClassicNavy}"/>
+                                                        <Setter Target="ContentButton.Foreground" Value="{ThemeResource ClassicCaptionText}"/>
+                                                    </VisualState.Setters>
+                                                </VisualState>
+                                            </VisualStateGroup>
+                                        </VisualStateManager.VisualStateGroups>
+                                        <Border x:Name="Background" Background="{TemplateBinding Background}" BorderThickness="0"/>
+                                        <Button x:Name="ContentButton" Style="{StaticResource ClassicMenuBarContentButtonStyle}"
+                                                Content="{TemplateBinding Title}" Foreground="{TemplateBinding Foreground}"
+                                                VerticalAlignment="Stretch" IsTabStop="False" AutomationProperties.AccessibilityView="Raw"/>
+                                    </Grid>
+                                </ControlTemplate>
+                            </Setter.Value>
+                        </Setter>
+                    </Style>
+                </MenuBar.Resources>
                 <MenuBarItem Title="文件">
                     <MenuFlyoutItem Text="新建实例" Tag="new" Click="MenuCommand_Click"/>
                     <MenuFlyoutItem Text="导入整合包" Tag="import" Click="MenuCommand_Click"/>
@@ -94,7 +162,49 @@
                         <Border Padding="8,4" Background="{ThemeResource ClassicChrome}" BorderBrush="{ThemeResource ClassicEdge}" BorderThickness="0,0,0,1">
                             <TextBlock Text="文件夹" FontWeight="SemiBold"/>
                         </Border>
-                        <TreeView Grid.Row="1" x:Name="Folders" ItemInvoked="Folders_ItemInvoked" SelectionMode="Single" CanDragItems="False" CanReorderItems="False" AutomationProperties.Name="文件夹" Tag="LangPreserve"/>
+                        <TreeView Grid.Row="1" x:Name="Folders" ItemsSource="{x:Bind _rootFolders}" ItemInvoked="Folders_ItemInvoked" SelectionMode="Single" CanDragItems="False" CanReorderItems="False" AutomationProperties.Name="文件夹" Tag="LangPreserve">
+                            <TreeView.Resources>
+                                <ResourceDictionary>
+                                    <ResourceDictionary.ThemeDictionaries>
+                                        <ResourceDictionary x:Key="Default">
+                                            <SolidColorBrush x:Key="TreeViewItemBackgroundSelected" Color="#FF000080"/>
+                                            <SolidColorBrush x:Key="TreeViewItemBackgroundSelectedPointerOver" Color="#FF000080"/>
+                                            <SolidColorBrush x:Key="TreeViewItemBackgroundSelectedPressed" Color="#FF000080"/>
+                                            <SolidColorBrush x:Key="TreeViewItemForegroundSelected" Color="#FFFFFFFF"/>
+                                            <SolidColorBrush x:Key="TreeViewItemForegroundSelectedPointerOver" Color="#FFFFFFFF"/>
+                                            <SolidColorBrush x:Key="TreeViewItemForegroundSelectedPressed" Color="#FFFFFFFF"/>
+                                        </ResourceDictionary>
+                                        <ResourceDictionary x:Key="HighContrast">
+                                            <SolidColorBrush x:Key="TreeViewItemBackgroundSelected" Color="{ThemeResource SystemColorHighlightColor}"/>
+                                            <SolidColorBrush x:Key="TreeViewItemBackgroundSelectedPointerOver" Color="{ThemeResource SystemColorHighlightColor}"/>
+                                            <SolidColorBrush x:Key="TreeViewItemBackgroundSelectedPressed" Color="{ThemeResource SystemColorHighlightColor}"/>
+                                            <SolidColorBrush x:Key="TreeViewItemForegroundSelected" Color="{ThemeResource SystemColorHighlightTextColor}"/>
+                                            <SolidColorBrush x:Key="TreeViewItemForegroundSelectedPointerOver" Color="{ThemeResource SystemColorHighlightTextColor}"/>
+                                            <SolidColorBrush x:Key="TreeViewItemForegroundSelectedPressed" Color="{ThemeResource SystemColorHighlightTextColor}"/>
+                                        </ResourceDictionary>
+                                    </ResourceDictionary.ThemeDictionaries>
+                                    <SolidColorBrush x:Key="TreeViewItemSelectionIndicatorForeground" Color="Transparent"/>
+                                    <SolidColorBrush x:Key="TreeViewItemSelectionIndicatorForegroundPointerOver" Color="Transparent"/>
+                                    <SolidColorBrush x:Key="TreeViewItemSelectionIndicatorForegroundPressed" Color="Transparent"/>
+                                    <Thickness x:Key="TreeViewItemPresenterMargin">0</Thickness>
+                                    <x:Double x:Key="TreeViewItemMinHeight">26</x:Double>
+                                    <x:Double x:Key="TreeViewItemContentHeight">26</x:Double>
+                                    <CornerRadius x:Key="ControlCornerRadius">0</CornerRadius>
+                                </ResourceDictionary>
+                            </TreeView.Resources>
+                            <TreeView.ItemTemplate>
+                                <DataTemplate x:DataType="local:ClassicFolderItem">
+                                    <TreeViewItem ItemsSource="{x:Bind Children}" IsExpanded="{x:Bind IsExpanded, Mode=TwoWay}"
+                                                  Loaded="FolderItem_Loaded"
+                                                  CornerRadius="0" MinHeight="26" AutomationProperties.Name="{x:Bind DisplayLabel}">
+                                        <StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center" Tag="LangPreserve">
+                                            <FontIcon Glyph="{x:Bind Glyph}" FontSize="14" VerticalAlignment="Center"/>
+                                            <TextBlock Text="{x:Bind DisplayLabel}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Tag="LangPreserve"/>
+                                        </StackPanel>
+                                    </TreeViewItem>
+                                </DataTemplate>
+                            </TreeView.ItemTemplate>
+                        </TreeView>
                     </Grid>
                 </Border>
                 <controls:ClassicFolderSplitter Grid.Column="1">

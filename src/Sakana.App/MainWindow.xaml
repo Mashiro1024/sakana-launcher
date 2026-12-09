@@ -125,6 +125,7 @@
                 <Grid x:Name="AccountFooterHost">
                     <Button
                         x:Name="AccountFooterButton"
+                        Style="{StaticResource DefaultButtonStyle}"
                         Height="38"
                         Margin="5,0,5,4"
                         Padding="4,0"

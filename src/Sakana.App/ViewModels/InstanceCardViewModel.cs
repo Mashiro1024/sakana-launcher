@@ -46,6 +46,7 @@ public sealed class InstanceCardViewModel : ViewModelBase
 
     public Guid Id => _profile.Id;
     public InstanceProfileState ProfileState => _profile.State;
+    public MinecraftLoaderType LoaderType => _profile.LoaderType;
     public string? ModrinthProjectId => _profile.ModrinthProjectId;
     public string? ModrinthPackVersionId => _profile.ModrinthPackVersionId;
     public string? ModrinthPackVersionNumber => _profile.ModrinthPackVersionNumber;
@@ -67,9 +68,6 @@ public sealed class InstanceCardViewModel : ViewModelBase
     public IReadOnlyList<string> Tags => ParseTags(_profile.TagsJson);
     public ImageSource? IconImage => _iconImage;
     public Visibility CustomIconVisibility => _iconImage is null ? Visibility.Collapsed : Visibility.Visible;
-    public Visibility DefaultIconVisibility => _iconImage is null ? Visibility.Visible : Visibility.Collapsed;
-    public Visibility VanillaDefaultGlyphVisibility => _iconImage is null && _profile.LoaderType == MinecraftLoaderType.Vanilla ? Visibility.Visible : Visibility.Collapsed;
-    public Visibility ModdedDefaultGlyphVisibility => _iconImage is null && _profile.LoaderType != MinecraftLoaderType.Vanilla ? Visibility.Visible : Visibility.Collapsed;
     public string LoaderDisplayName => _profile.LoaderType switch
     {
         MinecraftLoaderType.Fabric => "Fabric",
@@ -341,9 +339,9 @@ public sealed class InstanceCardViewModel : ViewModelBase
         OnPropertyChanged(nameof(PostExitCommand));
         OnPropertyChanged(nameof(MemoryLabel));
         OnPropertyChanged(nameof(CompactMemoryLabel));
+        OnPropertyChanged(nameof(LoaderType));
         OnPropertyChanged(nameof(LoaderDisplayName));
-        OnPropertyChanged(nameof(VanillaDefaultGlyphVisibility));
-        OnPropertyChanged(nameof(ModdedDefaultGlyphVisibility));
+        OnPropertyChanged(nameof(LoaderBadgeText));
     }
 
     public bool MatchesFilter(string query, string? groupFilter, string? loaderFilter, string? stateFilter, string? tagFilter = null)
@@ -398,36 +396,27 @@ public sealed class InstanceCardViewModel : ViewModelBase
     private void UpdateIconImage()
     {
         _iconImage = null;
-        if (!string.IsNullOrWhiteSpace(_profile.IconFileName) &&
-            string.Equals(Path.GetFileName(_profile.IconFileName), _profile.IconFileName, StringComparison.Ordinal) &&
-            !string.IsNullOrWhiteSpace(_dataDirectory))
+        var directoryName = InstanceDirectoryName.ForProfile(_profile);
+        if (Services.InstanceIconPathHelper.TryResolveSafeIconPath(_dataDirectory, directoryName, _profile.IconFileName, out var iconPath))
         {
-            var directoryName = InstanceDirectoryName.ForProfile(_profile);
-            var iconPath = Path.Combine(_dataDirectory, "instances", directoryName, _profile.IconFileName);
-            if (File.Exists(iconPath))
+            try
             {
-                try
+                var bitmap = new BitmapImage
                 {
-                    var bitmap = new BitmapImage
-                    {
-                        DecodePixelWidth = 128,
-                        CreateOptions = BitmapCreateOptions.IgnoreImageCache
-                    };
-                    bitmap.UriSource = new Uri(Path.GetFullPath(iconPath), UriKind.Absolute);
-                    _iconImage = bitmap;
-                }
-                catch (Exception)
-                {
-                    _iconImage = null;
-                }
+                    DecodePixelWidth = 128,
+                    CreateOptions = BitmapCreateOptions.IgnoreImageCache,
+                    UriSource = new Uri(iconPath, UriKind.Absolute)
+                };
+                _iconImage = bitmap;
+            }
+            catch (Exception)
+            {
+                _iconImage = null;
             }
         }
 
         OnPropertyChanged(nameof(IconImage));
         OnPropertyChanged(nameof(CustomIconVisibility));
-        OnPropertyChanged(nameof(DefaultIconVisibility));
-        OnPropertyChanged(nameof(VanillaDefaultGlyphVisibility));
-        OnPropertyChanged(nameof(ModdedDefaultGlyphVisibility));
     }
 
     private static IReadOnlyList<string> ParseTags(string? tagsJson)

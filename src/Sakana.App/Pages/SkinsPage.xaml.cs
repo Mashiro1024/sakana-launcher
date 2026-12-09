@@ -65,6 +65,10 @@ public sealed partial class SkinsPage : Page
         _accountService = accountService;
         _wardrobeService = wardrobeService;
         InitializeComponent();
+        if (App.CurrentApp.IsClassicLayout)
+        {
+            ViewportHost.Height = 252;
+        }
         Loaded += Page_Loaded;
         Unloaded += Page_Unloaded;
     }

@@ -133,25 +133,66 @@
                         </Button>
                     </StackPanel>
                 </Grid>
-                <StackPanel x:Name="ClassicSettingsHome" Visibility="Collapsed" Padding="10" Spacing="8">
-                    <TextBlock Text="控制面板" FontWeight="SemiBold" FontSize="18"/>
-                    <Grid ColumnDefinitions="*,*,*" RowDefinitions="Auto,Auto" ColumnSpacing="6" RowSpacing="6">
-                        <Grid.Resources>
-                            <Style TargetType="Button">
-                                <Setter Property="CornerRadius" Value="0"/>
-                                <Setter Property="Background" Value="{ThemeResource ClassicChrome}"/>
-                                <Setter Property="BorderBrush" Value="{ThemeResource ClassicEdge}"/>
-                                <Setter Property="BorderThickness" Value="1,1,2,2"/>
-                                <Setter Property="HorizontalAlignment" Value="Stretch"/>
-                                <Setter Property="MinHeight" Value="46"/>
-                            </Style>
-                        </Grid.Resources>
-                        <Button Tag="appearance" Content="外观与行为" Click="OpenSettingsSection_Click"/>
-                        <Button Grid.Column="1" Tag="java-memory" Content="启动、Java 与窗口" Click="OpenSettingsSection_Click"/>
-                        <Button Grid.Column="2" Tag="downloads" Content="网络与下载" Click="OpenSettingsSection_Click"/>
-                        <Button Grid.Row="1" Tag="proxy" Content="代理服务器" Click="OpenSettingsSection_Click"/>
-                        <Button Grid.Row="1" Grid.Column="1" Tag="data" Content="本地数据" Click="OpenSettingsSection_Click"/>
-                        <Button Grid.Row="1" Grid.Column="2" Tag="about" Content="关于" Click="OpenSettingsSection_Click"/>
+                <StackPanel x:Name="ClassicSettingsHome" Visibility="Collapsed" Padding="10" Spacing="10">
+                    <StackPanel Spacing="2">
+                        <TextBlock Text="控制面板" FontWeight="SemiBold" FontSize="18" Foreground="{ThemeResource SakanaTextBrush}"/>
+                        <TextBlock Text="外观、启动参数、网络下载与本地存储。" FontSize="12" Foreground="{ThemeResource SakanaMutedBrush}"/>
+                    </StackPanel>
+                    <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto,Auto" ColumnSpacing="8" RowSpacing="8">
+                        <Button Tag="appearance" Click="OpenSettingsSection_Click" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Center" Padding="12,10" MinHeight="68">
+                            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+                                <SymbolIcon Symbol="Setting" Width="22" Height="22" VerticalAlignment="Center" Foreground="{ThemeResource SakanaAccentBrush}"/>
+                                <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                                    <TextBlock Text="外观与行为" FontSize="14" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}"/>
+                                    <TextBlock Text="应用主题、界面语言、开源多语言字体（Google Noto CJK）与启动游戏后的窗口行为" FontSize="12" Foreground="{ThemeResource SakanaMutedBrush}" TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+                            </Grid>
+                        </Button>
+                        <Button Grid.Column="1" Tag="java-memory" Click="OpenSettingsSection_Click" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Center" Padding="12,10" MinHeight="68">
+                            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+                                <SymbolIcon Symbol="Play" Width="22" Height="22" VerticalAlignment="Center" Foreground="{ThemeResource SakanaAccentBrush}"/>
+                                <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                                    <TextBlock Text="启动、Java 与窗口" FontSize="14" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}"/>
+                                    <TextBlock Text="内存分配、Java 运行时、全屏与窗口尺寸、启动前 / 退出后命令" FontSize="12" Foreground="{ThemeResource SakanaMutedBrush}" TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+                            </Grid>
+                        </Button>
+                        <Button Grid.Row="1" Tag="downloads" Click="OpenSettingsSection_Click" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Center" Padding="12,10" MinHeight="68">
+                            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+                                <SymbolIcon Symbol="Download" Width="22" Height="22" VerticalAlignment="Center" Foreground="{ThemeResource SakanaAccentBrush}"/>
+                                <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                                    <TextBlock Text="网络与下载" FontSize="14" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}"/>
+                                    <TextBlock Text="配置下载源与并行下载上限" FontSize="12" Foreground="{ThemeResource SakanaMutedBrush}" TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+                            </Grid>
+                        </Button>
+                        <Button Grid.Row="1" Grid.Column="1" Tag="proxy" Click="OpenSettingsSection_Click" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Center" Padding="12,10" MinHeight="68">
+                            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+                                <FontIcon Glyph="&#xE774;" FontSize="20" Width="22" Height="22" VerticalAlignment="Center" Foreground="{ThemeResource SakanaAccentBrush}"/>
+                                <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                                    <TextBlock Text="代理服务器" FontSize="14" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}"/>
+                                    <TextBlock x:Name="ClassicSettingsHomeProxySubtitle" Text="启动器网络代理类型（系统设置 / 无 / SOCKS5 / HTTP）、地址端口与加密认证" FontSize="12" Foreground="{ThemeResource SakanaMutedBrush}" TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+                            </Grid>
+                        </Button>
+                        <Button Grid.Row="2" Tag="data" Click="OpenSettingsSection_Click" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Center" Padding="12,10" MinHeight="68">
+                            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+                                <SymbolIcon Symbol="Folder" Width="22" Height="22" VerticalAlignment="Center" Foreground="{ThemeResource SakanaAccentBrush}"/>
+                                <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                                    <TextBlock Text="本地数据" FontSize="14" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}"/>
+                                    <TextBlock Text="数据目录管理、磁盘空间占用统计与缓存清理" FontSize="12" Foreground="{ThemeResource SakanaMutedBrush}" TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+                            </Grid>
+                        </Button>
+                        <Button Grid.Row="2" Grid.Column="1" Tag="about" Click="OpenSettingsSection_Click" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Center" Padding="12,10" MinHeight="68">
+                            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+                                <SymbolIcon Symbol="Help" Width="22" Height="22" VerticalAlignment="Center" Foreground="{ThemeResource SakanaAccentBrush}"/>
+                                <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                                    <TextBlock Text="关于" FontSize="14" FontWeight="SemiBold" Foreground="{ThemeResource SakanaTextBrush}"/>
+                                    <TextBlock Text="版本和产品信息" FontSize="12" Foreground="{ThemeResource SakanaMutedBrush}" TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+                            </Grid>
+                        </Button>
                     </Grid>
                 </StackPanel>
                 </Grid>
@@ -818,7 +859,7 @@
                                 <InfoBar x:Name="UpdateCheckInfoBar" IsOpen="False" Visibility="{x:Bind UpdateCheckInfoBar.IsOpen, Mode=OneWay}" IsClosable="True" Severity="Informational" />
                                 <TextBlock Text="面向 Windows 11 的原生 WinUI 3 Minecraft Java 启动器，融合实例管理、整合包更新、世界备份与模组管理。" FontSize="14" TextWrapping="Wrap" HorizontalAlignment="Center" TextAlignment="Center" Foreground="{ThemeResource SakanaMutedBrush}" />
                                 <TextBlock Text="Sakana 是第三方开源项目，不是 Minecraft 官方产品，也未获 Mojang 或 Microsoft 认可或背书。" FontSize="12" TextWrapping="Wrap" HorizontalAlignment="Center" TextAlignment="Center" Foreground="{ThemeResource SakanaMutedBrush}" />
-                                <Grid ColumnSpacing="10" RowSpacing="10" HorizontalAlignment="Center" Width="560">
+                                <Grid x:Name="AboutLinksGrid" ColumnSpacing="10" RowSpacing="10" HorizontalAlignment="Center" Width="560">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*" />
                                         <ColumnDefinition Width="*" />
@@ -830,25 +871,25 @@
                                     <Button Tag="repository" Click="OpenGitHubLink_Click" HorizontalAlignment="Stretch" Padding="14,12">
                                         <StackPanel Orientation="Horizontal" Spacing="10" HorizontalAlignment="Center">
                                             <SymbolIcon Symbol="Link" />
-                                            <TextBlock Text="GitHub 仓库" />
+                                            <TextBlock Text="GitHub 仓库" TextTrimming="CharacterEllipsis" />
                                         </StackPanel>
                                     </Button>
                                     <Button Grid.Column="1" Tag="releases" Click="OpenGitHubLink_Click" HorizontalAlignment="Stretch" Padding="14,12">
                                         <StackPanel Orientation="Horizontal" Spacing="10" HorizontalAlignment="Center">
                                             <SymbolIcon Symbol="Download" />
-                                            <TextBlock Text="更新与版本" />
+                                            <TextBlock Text="更新与版本" TextTrimming="CharacterEllipsis" />
                                         </StackPanel>
                                     </Button>
                                     <Button Grid.Row="1" Tag="license" Click="OpenGitHubLink_Click" HorizontalAlignment="Stretch" Padding="14,12">
                                         <StackPanel Orientation="Horizontal" Spacing="10" HorizontalAlignment="Center">
                                             <SymbolIcon Symbol="OpenFile" />
-                                            <TextBlock Text="开源许可证 · GPL-3.0-or-later" />
+                                            <TextBlock Text="开源许可证 · GPL-3.0-or-later" TextTrimming="CharacterEllipsis" />
                                         </StackPanel>
                                     </Button>
                                     <Button Grid.Row="1" Grid.Column="1" Tag="issues" Click="OpenGitHubLink_Click" HorizontalAlignment="Stretch" Padding="14,12">
                                         <StackPanel Orientation="Horizontal" Spacing="10" HorizontalAlignment="Center">
                                             <SymbolIcon Symbol="Help" />
-                                            <TextBlock Text="反馈与问题" />
+                                            <TextBlock Text="反馈与问题" TextTrimming="CharacterEllipsis" />
                                         </StackPanel>
                                     </Button>
                                 </Grid>

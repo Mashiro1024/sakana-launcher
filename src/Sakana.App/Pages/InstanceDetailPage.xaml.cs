@@ -34,8 +34,38 @@ public sealed partial class InstanceDetailPage : Page
     private string _initialTab = "overview";
     private ClassicLibraryNavArgs? _classicParent;
     private InstanceProfile? _profile;
+    private bool _lastClassicCanLaunch;
+    private bool _isPrimaryActionBusy;
+    private string? _loadedIconCacheKey;
     internal string? ClassicInstanceName => _profile?.Name;
+    internal bool CanClassicLaunch =>
+        _profile is { State: InstanceProfileState.Installed } &&
+        !_isPrimaryActionBusy &&
+        !IsProfileRunning();
     internal event Action<InstanceDetailPage>? ClassicInstanceNameChanged;
+
+    internal void RunClassicLaunch()
+    {
+        if (CanClassicLaunch)
+        {
+            _ = LaunchWithQuickPlayAsync(null);
+        }
+    }
+
+    private bool IsProfileRunning() =>
+        _profile is not null &&
+        _launcherService.GetActiveGameProcesses().Any(p => p.InstanceId == _profile.Id);
+
+    private void NotifyClassicStateChanged(bool force = false)
+    {
+        var canLaunch = CanClassicLaunch;
+        var launchStateChanged = _lastClassicCanLaunch != canLaunch;
+        _lastClassicCanLaunch = canLaunch;
+        if (force || launchStateChanged)
+        {
+            ClassicInstanceNameChanged?.Invoke(this);
+        }
+    }
     private InstancePlaytimeStats? _playtime;
     private bool _supportsQuickPlay;
     private bool _suppressVersionEvents;
@@ -79,6 +109,10 @@ public sealed partial class InstanceDetailPage : Page
         _modsSearchDebounceTimer.Tick += (_, _) => RenderModsList();
 
         InitializeComponent();
+        if (App.CurrentApp.IsClassicLayout)
+        {
+            DetailBreadcrumb.Visibility = Visibility.Collapsed;
+        }
         AppLanguageService.AttachDynamicContainer(ModsListView);
         _launcherService.InstallationProgressChanged += OnInstallationProgressChanged;
         _launcherService.GameProcessStatusChanged += OnGameProcessStatusChanged;
@@ -209,6 +243,7 @@ public sealed partial class InstanceDetailPage : Page
         try
         {
             var profiles = await _launcherService.ListProfilesAsync();
+            if (_isUnloaded) return;
             _profile = profiles.FirstOrDefault(p => p.Id == _profileId);
             if (_profile is null)
             {
@@ -217,26 +252,30 @@ public sealed partial class InstanceDetailPage : Page
             }
 
             var playtimeMap = await _launcherService.GetInstancePlaytimeStatsAsync();
+            if (_isUnloaded) return;
             playtimeMap.TryGetValue(_profile.Id, out _playtime);
             _supportsQuickPlay = await _launcherService.SupportsQuickPlayAsync(_profile.VersionId);
+            if (_isUnloaded) return;
 
             UpdateHeaderUi();
             await LoadOverviewTabAsync();
         }
         catch (Exception exception)
         {
-            ShowInfoBar(InfoBarSeverity.Error, "加载实例详情失败", exception.Message);
+            if (!_isUnloaded)
+            {
+                ShowInfoBar(InfoBarSeverity.Error, "加载实例详情失败", exception.Message);
+            }
         }
     }
 
     private void UpdateHeaderUi()
     {
-        if (_profile is null) return;
+        if (_isUnloaded || _profile is null) return;
 
         DetailBreadcrumb.ItemsSource = new[] { AppLanguageService.T("实例库"), _profile.Name };
         var nameChanged = InstanceTitleText.Text != _profile.Name;
         InstanceTitleText.Text = _profile.Name;
-        if (nameChanged) ClassicInstanceNameChanged?.Invoke(this);
 
         var loaderText = _profile.LoaderType == MinecraftLoaderType.Vanilla
             ? "原版（Vanilla）"
@@ -255,7 +294,7 @@ public sealed partial class InstanceDetailPage : Page
             StateBadgeBorder.Background = ThemeBrushHelper.GetBrush(this, "SakanaAccentSoftBrush");
             StateBadgeText.Foreground = ThemeBrushHelper.GetBrush(this, "SakanaAccentBrush");
             PrimaryActionButton.Content = "停止游戏";
-            PrimaryActionButton.IsEnabled = true;
+            PrimaryActionButton.IsEnabled = !_isPrimaryActionBusy;
             if (!_runningElapsedTimer.IsRunning) _runningElapsedTimer.Start();
         }
         else if (_profile.State == InstanceProfileState.Installing)
@@ -285,7 +324,7 @@ public sealed partial class InstanceDetailPage : Page
             }
 
             PrimaryActionButton.Content = "启动游戏";
-            PrimaryActionButton.IsEnabled = true;
+            PrimaryActionButton.IsEnabled = !_isPrimaryActionBusy;
             InstallProgressCard.Visibility = Visibility.Collapsed;
         }
         else if (_profile.State == InstanceProfileState.Failed)
@@ -294,7 +333,7 @@ public sealed partial class InstanceDetailPage : Page
             StateBadgeBorder.Background = ThemeBrushHelper.GetBrush(this, "SakanaErrorSoftBrush");
             StateBadgeText.Foreground = ThemeBrushHelper.GetBrush(this, "SakanaErrorBrush");
             PrimaryActionButton.Content = "重新安装";
-            PrimaryActionButton.IsEnabled = true;
+            PrimaryActionButton.IsEnabled = !_isPrimaryActionBusy;
             InstallProgressCard.Visibility = Visibility.Collapsed;
         }
         else
@@ -303,38 +342,42 @@ public sealed partial class InstanceDetailPage : Page
             StateBadgeBorder.Background = ThemeBrushHelper.GetBrush(this, "SakanaSurfaceRaisedBrush");
             StateBadgeText.Foreground = ThemeBrushHelper.GetBrush(this, "SakanaMutedBrush");
             PrimaryActionButton.Content = "安装游戏";
-            PrimaryActionButton.IsEnabled = true;
+            PrimaryActionButton.IsEnabled = !_isPrimaryActionBusy;
             InstallProgressCard.Visibility = Visibility.Collapsed;
         }
 
-        // Load custom icon if present
-        if (!string.IsNullOrWhiteSpace(_profile.IconFileName))
+        NotifyClassicStateChanged(force: nameChanged);
+
+        // Load custom icon if present; otherwise display unified Fluent loader/Vanilla vector icon
+        HeaderIconView.LoaderType = _profile.LoaderType;
+        var directoryName = InstanceDirectoryName.ForProfile(_profile);
+        if (InstanceIconPathHelper.TryResolveSafeIconPath(_launcherService.DataDirectory, directoryName, _profile.IconFileName, out var iconPath))
         {
-            var iconPath = Path.Combine(_launcherService.DataDirectory, "instances", InstanceDirectoryName.ForProfile(_profile), _profile.IconFileName);
-            if (File.Exists(iconPath))
+            try
             {
-                try
+                var cacheKey = $"{iconPath}|{File.GetLastWriteTimeUtc(iconPath).Ticks}";
+                if (!string.Equals(_loadedIconCacheKey, cacheKey, StringComparison.Ordinal))
                 {
                     var headerBitmap = new BitmapImage
                     {
+                        DecodePixelWidth = 144,
                         CreateOptions = BitmapCreateOptions.IgnoreImageCache,
-                        UriSource = new Uri(iconPath)
+                        UriSource = new Uri(iconPath, UriKind.Absolute)
                     };
-                    HeaderIconImage.Source = headerBitmap;
-                    HeaderIconImage.Visibility = Visibility.Visible;
-                    HeaderDefaultGlyph.Visibility = Visibility.Collapsed;
+                    _loadedIconCacheKey = cacheKey;
+                    HeaderIconView.IconImage = headerBitmap;
                 }
-                catch
-                {
-                    HeaderIconImage.Visibility = Visibility.Collapsed;
-                    HeaderDefaultGlyph.Visibility = Visibility.Visible;
-                }
+            }
+            catch
+            {
+                _loadedIconCacheKey = null;
+                HeaderIconView.IconImage = null;
             }
         }
         else
         {
-            HeaderIconImage.Visibility = Visibility.Collapsed;
-            HeaderDefaultGlyph.Visibility = Visibility.Visible;
+            _loadedIconCacheKey = null;
+            HeaderIconView.IconImage = null;
         }
     }
 
@@ -871,18 +914,31 @@ public sealed partial class InstanceDetailPage : Page
 
     private async void PrimaryAction_Click(object sender, RoutedEventArgs e)
     {
-        if (_profile is null) return;
-        var isRunning = _launcherService.GetActiveGameProcesses().Any(p => p.InstanceId == _profile.Id);
-        if (isRunning)
+        if (_profile is null || _isPrimaryActionBusy) return;
+        if (IsProfileRunning())
         {
+            _isPrimaryActionBusy = true;
+            PrimaryActionButton.IsEnabled = false;
+            NotifyClassicStateChanged();
             try
             {
                 await _launcherService.StopGameAsync(_profile.Id);
-                ShowInfoBar(InfoBarSeverity.Informational, "正在停止游戏", AppLanguageService.Format("已向「{0}」发送停止信号。", _profile.Name));
+                if (!_isUnloaded)
+                {
+                    ShowInfoBar(InfoBarSeverity.Informational, "正在停止游戏", AppLanguageService.Format("已向「{0}」发送停止信号。", _profile.Name));
+                }
             }
             catch (Exception ex)
             {
-                ShowInfoBar(InfoBarSeverity.Error, "无法停止游戏", ex.Message);
+                if (!_isUnloaded)
+                {
+                    ShowInfoBar(InfoBarSeverity.Error, "无法停止游戏", ex.Message);
+                }
+            }
+            finally
+            {
+                _isPrimaryActionBusy = false;
+                if (!_isUnloaded) UpdateHeaderUi();
             }
 
             return;
@@ -900,10 +956,12 @@ public sealed partial class InstanceDetailPage : Page
 
     private async Task LaunchWithQuickPlayAsync(MinecraftQuickPlayTarget? target, string? targetDisplayName = null)
     {
-        if (_profile is not { } profile) return;
+        if (_profile is not { } profile || _isPrimaryActionBusy) return;
+        _isPrimaryActionBusy = true;
+        PrimaryActionButton.IsEnabled = false;
+        NotifyClassicStateChanged();
         try
         {
-            PrimaryActionButton.IsEnabled = false;
             while (!_isUnloaded)
             {
                 try
@@ -939,13 +997,17 @@ public sealed partial class InstanceDetailPage : Page
         }
         finally
         {
+            _isPrimaryActionBusy = false;
             if (!_isUnloaded) UpdateHeaderUi();
         }
     }
 
     private async Task InstallCurrentProfileAsync()
     {
-        if (_profile is null) return;
+        if (_profile is null || _isPrimaryActionBusy) return;
+        _isPrimaryActionBusy = true;
+        PrimaryActionButton.IsEnabled = false;
+        NotifyClassicStateChanged();
         try
         {
             InstallProgressCard.Visibility = Visibility.Visible;
@@ -956,17 +1018,31 @@ public sealed partial class InstanceDetailPage : Page
             InstallCurrentFileText.Text = string.Empty;
             await _launcherService.InstallProfileAsync(_profile.Id);
             await ReloadProfileAsync();
-            ShowInfoBar(InfoBarSeverity.Success, "安装完成", AppLanguageService.Format("「{0}」已就绪，现在可以直接启动游戏。", _profile.Name));
+            if (!_isUnloaded && _profile is not null)
+            {
+                ShowInfoBar(InfoBarSeverity.Success, "安装完成", AppLanguageService.Format("「{0}」已就绪，现在可以直接启动游戏。", _profile.Name));
+            }
         }
         catch (OperationCanceledException)
         {
             await ReloadProfileAsync();
-            ShowInfoBar(InfoBarSeverity.Informational, "安装已取消", "你可以随时重新点击安装。");
+            if (!_isUnloaded)
+            {
+                ShowInfoBar(InfoBarSeverity.Informational, "安装已取消", "你可以随时重新点击安装。");
+            }
         }
         catch (Exception exception)
         {
             await ReloadProfileAsync();
-            ShowInfoBar(InfoBarSeverity.Error, "安装失败", exception.Message);
+            if (!_isUnloaded)
+            {
+                ShowInfoBar(InfoBarSeverity.Error, "安装失败", exception.Message);
+            }
+        }
+        finally
+        {
+            _isPrimaryActionBusy = false;
+            if (!_isUnloaded) UpdateHeaderUi();
         }
     }
 

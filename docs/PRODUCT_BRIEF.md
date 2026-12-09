@@ -16,7 +16,7 @@ Sakana is an independent, modpack-first Windows 11 launcher and customization wo
 
 ## Product Principles
 
-1. **Native Windows 11:** Mica backdrop, Light/Dark/Follow-System themes, Windows accent colors, keyboard shortcuts (`Alt+Left`, `Ctrl+F`, `Ctrl+N`), drag-and-drop, and high-DPI sharpness.
+1. **Native Windows 11:** Mica backdrop, Light/Dark/Follow-System themes, Windows accent colors, drag-and-drop, and high-DPI sharpness.
 2. **Clear & Honest:** Separate resolving, downloading, verifying, extracting, and ready states with real-time throughput telemetry and structured crash diagnostics.
 3. **Reliable & Isolated:** Every instance lives in its own directory (`instances/<name>/game`) so modifying, updating, or repairing one pack never affects another.
 4. **Private & Legitimate:** Microsoft OAuth 2.0 PKCE sign-in (with device-code fallback) for accounts owning Minecraft: Java Edition; no offline or cracked launch mode. Credentials are protected with Windows Credential Manager + DPAPI and redacted from all logs.

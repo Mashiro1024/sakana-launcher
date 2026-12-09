@@ -323,21 +323,6 @@ public sealed partial class LibraryPage : Page
         });
     }
 
-    private void FocusSearchAccelerator_Invoked(Microsoft.UI.Xaml.Input.KeyboardAccelerator sender, Microsoft.UI.Xaml.Input.KeyboardAcceleratorInvokedEventArgs args)
-    {
-        if (ModernLibraryRoot.Visibility == Visibility.Visible)
-        {
-            LibrarySearchBox.Focus(FocusState.Programmatic);
-            args.Handled = true;
-        }
-    }
-
-    private void NewInstanceAccelerator_Invoked(Microsoft.UI.Xaml.Input.KeyboardAccelerator sender, Microsoft.UI.Xaml.Input.KeyboardAcceleratorInvokedEventArgs args)
-    {
-        args.Handled = true;
-        CreateProfile_Click(this, new RoutedEventArgs());
-    }
-
     private async Task PopulateQuickLaunchMenuAsync(MenuFlyoutSubItem quickLaunchMenu, Guid profileId)
     {
         try

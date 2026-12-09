@@ -18,6 +18,7 @@ await ClassicNavigationTests.RunAsync(runner);
 await SkinPreviewTests.RunAsync(runner);
 await JavaRuntimeTests.RunAsync(runner);
 await Audit2614RegressionTests.RunAsync(runner);
+await HomePresentationTests.RunAsync(runner);
 
 Console.WriteLine($"SAKANA TEST SUITE SUMMARY: {runner.Passed} passed, {runner.Failed} failed.");
 return runner.Failed == 0 ? 0 : 1;

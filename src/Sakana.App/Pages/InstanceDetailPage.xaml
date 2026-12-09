@@ -93,10 +93,18 @@
             </VisualStateGroup>
         </VisualStateManager.VisualStateGroups>
 
-        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-            <StackPanel x:Name="DetailLayout" MaxWidth="1228" HorizontalAlignment="Stretch"
-                Padding="{ThemeResource SakanaInstancePageInsets}" Spacing="{ThemeResource SakanaPageSectionSpacing}"
-                SizeChanged="DetailLayout_SizeChanged">
+        <ScrollViewer
+            VerticalScrollBarVisibility="Auto"
+            HorizontalScrollMode="Disabled"
+            HorizontalScrollBarVisibility="Disabled"
+            HorizontalContentAlignment="Stretch">
+            <Grid Padding="{ThemeResource SakanaInstancePageInsets}">
+                <StackPanel
+                    x:Name="DetailLayout"
+                    MaxWidth="1180"
+                    HorizontalAlignment="Stretch"
+                    Spacing="{ThemeResource SakanaPageSectionSpacing}"
+                    SizeChanged="DetailLayout_SizeChanged">
                 <!-- Native WinUI 3 BreadcrumbBar -->
                 <BreadcrumbBar x:Name="DetailBreadcrumb" ItemClicked="DetailBreadcrumb_ItemClicked" />
 
@@ -119,15 +127,25 @@
                             Width="{ThemeResource SakanaInstanceIconSize}"
                             Height="{ThemeResource SakanaInstanceIconSize}"
                             CornerRadius="{ThemeResource SakanaRadius14}"
-                            Background="{ThemeResource SakanaAccentSoftBrush}"
-                            BorderBrush="{ThemeResource SakanaStrokeBrush}"
-                            BorderThickness="1"
+                            Background="Transparent"
+                            BorderThickness="0"
+                            HorizontalContentAlignment="Stretch"
+                            VerticalContentAlignment="Stretch"
                             Click="ChangeIcon_Click"
                             ToolTipService.ToolTip="点击更换图标">
-                            <Grid Width="{ThemeResource SakanaInstanceIconContentSize}" Height="{ThemeResource SakanaInstanceIconContentSize}">
-                                <Image x:Name="HeaderIconImage" Stretch="UniformToFill" Visibility="Collapsed" />
-                                <FontIcon x:Name="HeaderDefaultGlyph" Glyph="&#xE7FC;" FontSize="26" Foreground="{ThemeResource SakanaAccentBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                            </Grid>
+                            <Button.Template>
+                                <ControlTemplate TargetType="Button">
+                                    <ContentPresenter
+                                        Content="{TemplateBinding Content}"
+                                        HorizontalContentAlignment="Stretch"
+                                        VerticalContentAlignment="Stretch"
+                                        Background="Transparent" />
+                                </ControlTemplate>
+                            </Button.Template>
+                            <controls:InstanceIconView
+                                x:Name="HeaderIconView"
+                                TileCornerRadius="{ThemeResource SakanaRadius14}"
+                                GlyphMargin="6" />
                         </Button>
 
                         <!-- Title + Badges + Playtime -->
@@ -828,7 +846,8 @@
                         <Button x:Name="SaveInstanceSettingsButton" Content="保存设置" Click="SaveInstanceSettings_Click" Style="{ThemeResource SakanaPrimaryButtonStyle}" FontWeight="SemiBold" HorizontalAlignment="Left" />
                     </StackPanel>
                 </Border>
-            </StackPanel>
+                </StackPanel>
+            </Grid>
         </ScrollViewer>
     </Grid>
 </Page>

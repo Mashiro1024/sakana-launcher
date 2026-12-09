@@ -111,10 +111,13 @@ public sealed partial class DiscoverPage : Page
         if (App.CurrentApp.IsClassicLayout)
         {
             DiscoverHeader.Margin = new Thickness(8, 6, 8, 6);
+            SearchContent.Padding = new Thickness(8, 0, 8, 8);
             CategoryCapsule.CornerRadius = SearchBox.CornerRadius = FiltersButton.CornerRadius = new CornerRadius(0);
             Pager.CornerRadius = PrevPageButton.CornerRadius = NextPageButton.CornerRadius = new CornerRadius(0);
             Pager.HorizontalAlignment = HorizontalAlignment.Right;
-            Pager.Margin = new Thickness(0, 3, 8, 6);
+            Pager.Padding = new Thickness(4, 2, 4, 2);
+            Pager.Margin = new Thickness(0, 4, 8, 6);
+            ApplyClassicChromeBrushes();
             Grid.SetRow(Pager, 2);
             Grid.SetRow(DiscoverInfoBar, 3);
         }
@@ -134,10 +137,22 @@ public sealed partial class DiscoverPage : Page
 
     private void Page_ActualThemeChanged(FrameworkElement sender, object args)
     {
+        if (App.CurrentApp.IsClassicLayout)
+        {
+            ApplyClassicChromeBrushes();
+        }
+
         if (!_isUnloaded && _currentPage is { } page && _currentSearch is { } search)
         {
             RenderProjects(page, search.Target);
         }
+    }
+
+    private void ApplyClassicChromeBrushes()
+    {
+        var borderBrush = ThemeBrushHelper.GetBrush(this, "ClassicShadowBrush");
+        Pager.BorderBrush = borderBrush;
+        CategoryCapsule.BorderBrush = borderBrush;
     }
 
     protected override void OnNavigatedTo(NavigationEventArgs e)
