@@ -894,50 +894,50 @@ public sealed partial class InstanceDetailPage
 
     private async Task LoadPacksTabAsync()
     {
-        if (_profile is null) return;
+        if (_profile is null || _isUnloaded) return;
+        var generation = ++_packsLoadGeneration;
         var kind = GetSelectedPackKind();
-        string? worldName = null;
-
-        if (kind == MinecraftLocalPackKind.DataPack)
-        {
-            var worlds = await _launcherService.ListMinecraftWorldsAsync(_profile.Id);
-            PackWorldComboBox.Visibility = Visibility.Visible;
-            var currentWorld = PackWorldComboBox.SelectedItem as string;
-            _suppressPackWorldSelection = true;
-            try
-            {
-                PackWorldComboBox.ItemsSource = worlds;
-                if (worlds.Count > 0)
-                {
-                    PackWorldComboBox.SelectedItem = currentWorld is not null && worlds.Contains(currentWorld)
-                        ? currentWorld
-                        : worlds[0];
-                    worldName = PackWorldComboBox.SelectedItem as string;
-                }
-            }
-            finally
-            {
-                _suppressPackWorldSelection = false;
-            }
-
-            if (worlds.Count == 0)
-            {
-                PacksListPanel.Children.Clear();
-                PacksEmptyText.Text = "需要先创建至少一个单人世界，才能管理世界数据包。";
-                PacksEmptyText.Visibility = Visibility.Visible;
-                return;
-            }
-        }
-        else
-        {
-            PackWorldComboBox.Visibility = Visibility.Collapsed;
-        }
+        AppearancePresetsButton.Visibility = kind is MinecraftLocalPackKind.ResourcePack or MinecraftLocalPackKind.ShaderPack
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        AppearancePresetsButton.IsEnabled = _profile.State == InstanceProfileState.Installed;
+        PackWorldComboBox.Visibility = kind == MinecraftLocalPackKind.DataPack ? Visibility.Visible : Visibility.Collapsed;
 
         try
         {
+            string? worldName = null;
+            if (kind == MinecraftLocalPackKind.DataPack)
+            {
+                var worlds = await _launcherService.ListMinecraftWorldsAsync(_profile.Id);
+                if (_isUnloaded || generation != _packsLoadGeneration) return;
+                var currentWorld = PackWorldComboBox.SelectedItem as string;
+                _suppressPackWorldSelection = true;
+                try
+                {
+                    PackWorldComboBox.ItemsSource = worlds;
+                    worldName = currentWorld is not null && worlds.Contains(currentWorld)
+                        ? currentWorld
+                        : worlds.FirstOrDefault();
+                    PackWorldComboBox.SelectedItem = worldName;
+                }
+                finally
+                {
+                    _suppressPackWorldSelection = false;
+                }
+
+                if (worldName is null)
+                {
+                    PacksListPanel.Children.Clear();
+                    PacksEmptyText.Text = AppLanguageService.T("需要先创建至少一个单人世界，才能管理世界数据包。");
+                    PacksEmptyText.Visibility = Visibility.Visible;
+                    return;
+                }
+            }
+
             var packs = await _launcherService.ListLocalPacksAsync(_profile.Id, kind, worldName);
+            if (_isUnloaded || generation != _packsLoadGeneration) return;
             PacksListPanel.Children.Clear();
-            PacksEmptyText.Text = "当前目录暂无内容包，可点击「前往发现页下载」或拖放 .zip 文件到此处。";
+            PacksEmptyText.Text = AppLanguageService.T("暂无内容包，可点击「在线下载」或拖放 .zip 到此处。");
             PacksEmptyText.Visibility = packs.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
 
             foreach (var pack in packs)
@@ -947,6 +947,9 @@ public sealed partial class InstanceDetailPage
         }
         catch (Exception ex)
         {
+            if (_isUnloaded || generation != _packsLoadGeneration) return;
+            PacksListPanel.Children.Clear();
+            PacksEmptyText.Visibility = Visibility.Collapsed;
             ShowInfoBar(InfoBarSeverity.Error, "读取内容包失败", ex.Message);
         }
     }
@@ -988,7 +991,7 @@ public sealed partial class InstanceDetailPage
         Grid.SetColumn(info, 1);
         grid.Children.Add(info);
 
-        var removeBtn = new Button { Content = "移除", Width = 64, Height = 32, Padding = new Thickness(0), VerticalAlignment = VerticalAlignment.Center };
+        var removeBtn = new Button { Content = AppLanguageService.T("移除"), MinWidth = 64, Height = 32, Padding = new Thickness(8, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center };
         removeBtn.Click += async (_, _) =>
         {
             if (_profile is null) return;

@@ -41,10 +41,10 @@
                         <Setter Target="ModsFilterActions.(Grid.Column)" Value="0" />
                         <Setter Target="ModsFilterActions.(Grid.ColumnSpan)" Value="2" />
                         <Setter Target="ModsBulkActions.(Grid.Row)" Value="2" />
-                        <Setter Target="PackToolbarSpacer.Width" Value="0" />
                         <Setter Target="PackActions.(Grid.Row)" Value="1" />
                         <Setter Target="PackActions.(Grid.Column)" Value="0" />
-                        <Setter Target="PackActions.(Grid.ColumnSpan)" Value="4" />
+                        <Setter Target="PackActions.(Grid.ColumnSpan)" Value="3" />
+                        <Setter Target="PackActions.HorizontalAlignment" Value="Left" />
                         <Setter Target="WorldActions.(Grid.Row)" Value="1" />
                         <Setter Target="WorldActions.(Grid.Column)" Value="0" />
                         <Setter Target="WorldActions.(Grid.ColumnSpan)" Value="2" />
@@ -586,22 +586,22 @@
                     <StackPanel Spacing="12">
                         <Grid ColumnSpacing="8" RowSpacing="8" RowDefinitions="Auto,Auto">
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" MaxWidth="176" />
-                                <ColumnDefinition Width="*" MaxWidth="180" />
-                                <ColumnDefinition x:Name="PackToolbarSpacer" Width="*" />
+                                <ColumnDefinition Width="*" MaxWidth="212" />
                                 <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
                             </Grid.ColumnDefinitions>
                             <ComboBox x:Name="PackKindComboBox" HorizontalAlignment="Stretch" SelectedIndex="0" SelectionChanged="PackKindComboBox_SelectionChanged">
                                 <ComboBoxItem Content="资源包" Tag="ResourcePack" />
                                 <ComboBoxItem Content="光影包" Tag="ShaderPack" />
                                 <ComboBoxItem Content="世界数据包" Tag="DataPack" />
                             </ComboBox>
-                            <ComboBox x:Name="PackWorldComboBox" Grid.Column="1" HorizontalAlignment="Stretch" PlaceholderText="选择世界" Visibility="Collapsed" SelectionChanged="PackWorldComboBox_SelectionChanged" />
-                            <controls:ActionWrapPanel x:Name="PackActions" Grid.Column="3" Spacing="6">
+                            <ComboBox x:Name="PackWorldComboBox" Grid.Column="1" Width="172" PlaceholderText="选择世界" Visibility="Collapsed" SelectionChanged="PackWorldComboBox_SelectionChanged" />
+                            <controls:ActionWrapPanel x:Name="PackActions" Grid.Column="2" HorizontalAlignment="Right" Spacing="6">
                                 <Button Content="在线下载" Click="DiscoverPacksForInstance_Click" Style="{ThemeResource SakanaPrimaryButtonStyle}" />
                                 <Button Content="导入 .zip" Click="ImportLocalPacks_Click" />
                                 <Button Content="打开目录" Click="OpenPacksFolder_Click" />
                                 <Button Content="刷新" Click="RefreshPacks_Click" />
+                                <Button x:Name="AppearancePresetsButton" Content="装扮方案" Click="AppearancePresets_Click" />
                             </controls:ActionWrapPanel>
                         </Grid>
 

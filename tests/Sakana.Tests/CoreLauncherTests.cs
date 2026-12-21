@@ -575,6 +575,8 @@ internal static class CoreLauncherTests
                 await File.WriteAllTextAsync(Path.Combine(sourceGameDir, "servers.dat"), "srv");
                 await File.WriteAllTextAsync(Path.Combine(sourceGameDir, "options.txt"), "fov:0.5");
 
+                var presetDirectory = Directory.CreateDirectory(Path.Combine(sourceGameDir, "..", ".sakana"));
+                await File.WriteAllTextAsync(Path.Combine(presetDirectory.FullName, "appearance-presets.json"), "{}");
                 var clonedProfile = await launcher.DuplicateProfileAsync(
                     source.Id,
                     "SelectiveClone",
@@ -591,7 +593,22 @@ internal static class CoreLauncherTests
                 TestRunner.Assert(File.Exists(Path.Combine(cloneGameDir, "mods", "demo.jar")), "mods should be copied");
                 TestRunner.Assert(File.Exists(Path.Combine(cloneGameDir, "config", "demo.toml")), "config should be copied");
                 TestRunner.Assert(!File.Exists(Path.Combine(cloneGameDir, "resourcepacks", "pack.zip")), "resourcepacks should be skipped");
+                TestRunner.Assert(!File.Exists(Path.Combine(cloneGameDir, "..", ".sakana", "appearance-presets.json")), "Presets should follow the content pack copy option");
                 TestRunner.Assert(!Directory.Exists(Path.Combine(cloneGameDir, "saves")), "saves should be skipped");
+
+                var clonedWithPacks = await launcher.DuplicateProfileAsync(
+                    source.Id,
+                    "SelectiveCloneWithPacks",
+                    options: new InstanceCopyOptions(
+                        IncludeModsAndConfigs: false,
+                        IncludeResourceAndShaderPacks: true,
+                        IncludeWorlds: false,
+                        IncludeScreenshots: false,
+                        IncludeServerBookmarks: false));
+                var cloneWithPacksGameDir = Path.Combine(launcher.DataDirectory, "instances", clonedWithPacks.Name, "game");
+                TestRunner.Assert(File.Exists(Path.Combine(cloneWithPacksGameDir, "resourcepacks", "pack.zip")) &&
+                                  File.Exists(Path.Combine(cloneWithPacksGameDir, "..", ".sakana", "appearance-presets.json")),
+                    "Appearance presets and their resource/shader pack files should be copied together when the option is enabled.");
             });
 
             // 9. Portable instance export/inspect/import (.sakanapack)

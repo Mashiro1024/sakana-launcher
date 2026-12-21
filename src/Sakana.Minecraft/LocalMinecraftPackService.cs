@@ -7,7 +7,7 @@ using Sakana.Domain;
 
 namespace Sakana.Minecraft;
 
-public sealed class LocalMinecraftPackService(string dataDirectory) : ILocalPackService
+public sealed partial class LocalMinecraftPackService(string dataDirectory) : ILocalPackService
 {
     private const string DisabledSuffix = ".disabled";
     private const long MaximumPackFileBytes = 2L * 1024 * 1024 * 1024;

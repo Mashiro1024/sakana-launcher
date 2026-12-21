@@ -77,6 +77,7 @@ public sealed partial class InstanceDetailPage : Page
     private readonly Dictionary<string, ModrinthModUpdate> _availableModUpdates = new(StringComparer.OrdinalIgnoreCase);
     private List<string> _currentUnmetDependencyIds = [];
     private int _modsLoadGeneration;
+    private int _packsLoadGeneration;
     private bool _suppressPackWorldSelection;
     private int? _lastGameExitCode;
     private bool _lastGameLaunchFailed;
@@ -196,7 +197,7 @@ public sealed partial class InstanceDetailPage : Page
         var active = _launcherService.GetActiveGameProcesses().FirstOrDefault(p => p.InstanceId == _profile.Id);
         if (active is not null)
         {
-            StateBadgeText.Text = $"运行中 · {ActiveGameProcessViewModel.FormatElapsed(DateTimeOffset.UtcNow - active.StartedAtUtc)}";
+            StateBadgeText.Text = $"{AppLanguageService.T("运行中")} · {ActiveGameProcessViewModel.FormatElapsed(DateTimeOffset.UtcNow - active.StartedAtUtc)}";
         }
         else if (_runningElapsedTimer.IsRunning)
         {
@@ -278,32 +279,33 @@ public sealed partial class InstanceDetailPage : Page
         InstanceTitleText.Text = _profile.Name;
 
         var loaderText = _profile.LoaderType == MinecraftLoaderType.Vanilla
-            ? "原版（Vanilla）"
+            ? AppLanguageService.T("原版（Vanilla）")
             : $"{_profile.LoaderType} {_profile.LoaderVersion}";
         VersionSummaryText.Text = $"Minecraft {_profile.VersionId} · {loaderText}";
 
         var playtimeText = _playtime is { LaunchCount: > 0 }
-            ? $"累计游玩：{PlaytimeFormatter.FormatDuration(_playtime.TotalPlaytime)} · 启动 {_playtime.LaunchCount} 次 · 上次游玩：{PlaytimeFormatter.FormatLastPlayed(_playtime.LastPlayedAtUtc)}"
-            : $"创建于 {_profile.CreatedAtUtc.ToLocalTime():yyyy/MM/dd HH:mm} · 尚未启动过";
+            ? AppLanguageService.Format("累计游玩：{0} · 启动 {1} 次 · 上次游玩：{2}",
+                PlaytimeFormatter.FormatDuration(_playtime.TotalPlaytime), _playtime.LaunchCount, PlaytimeFormatter.FormatLastPlayed(_playtime.LastPlayedAtUtc))
+            : AppLanguageService.Format("创建于 {0} · 尚未启动过", _profile.CreatedAtUtc.ToLocalTime().ToString("yyyy/MM/dd HH:mm"));
         PlaytimeSummaryText.Text = playtimeText;
 
         var activeProcess = _launcherService.GetActiveGameProcesses().FirstOrDefault(p => p.InstanceId == _profile.Id);
         if (activeProcess is not null)
         {
-            StateBadgeText.Text = $"运行中 · {ActiveGameProcessViewModel.FormatElapsed(DateTimeOffset.UtcNow - activeProcess.StartedAtUtc)}";
+            StateBadgeText.Text = $"{AppLanguageService.T("运行中")} · {ActiveGameProcessViewModel.FormatElapsed(DateTimeOffset.UtcNow - activeProcess.StartedAtUtc)}";
             StateBadgeBorder.Background = ThemeBrushHelper.GetBrush(this, "SakanaAccentSoftBrush");
             StateBadgeText.Foreground = ThemeBrushHelper.GetBrush(this, "SakanaAccentBrush");
-            PrimaryActionButton.Content = "停止游戏";
+            PrimaryActionButton.Content = AppLanguageService.T("停止游戏");
             PrimaryActionButton.IsEnabled = !_isPrimaryActionBusy;
             if (!_runningElapsedTimer.IsRunning) _runningElapsedTimer.Start();
         }
         else if (_profile.State == InstanceProfileState.Installing)
         {
             _runningElapsedTimer.Stop();
-            StateBadgeText.Text = "正在安装";
+            StateBadgeText.Text = AppLanguageService.T("正在安装");
             StateBadgeBorder.Background = ThemeBrushHelper.GetBrush(this, "SakanaAccentSoftBrush");
             StateBadgeText.Foreground = ThemeBrushHelper.GetBrush(this, "SakanaAccentBrush");
-            PrimaryActionButton.Content = "安装中…";
+            PrimaryActionButton.Content = AppLanguageService.T("安装中…");
             PrimaryActionButton.IsEnabled = false;
             InstallProgressCard.Visibility = Visibility.Visible;
         }
@@ -312,36 +314,36 @@ public sealed partial class InstanceDetailPage : Page
             _runningElapsedTimer.Stop();
             if (_lastGameLaunchFailed)
             {
-                StateBadgeText.Text = _lastGameExitCode is int exitCode ? $"游戏退出代码 {exitCode}" : "游戏异常退出";
+                StateBadgeText.Text = AppLanguageService.T(_lastGameExitCode is int exitCode ? $"游戏退出代码 {exitCode}" : "游戏异常退出");
                 StateBadgeBorder.Background = ThemeBrushHelper.GetBrush(this, "SakanaErrorSoftBrush");
                 StateBadgeText.Foreground = ThemeBrushHelper.GetBrush(this, "SakanaErrorBrush");
             }
             else
             {
-                StateBadgeText.Text = "环境已就绪";
+                StateBadgeText.Text = AppLanguageService.T("环境已就绪");
                 StateBadgeBorder.Background = ThemeBrushHelper.GetBrush(this, "SakanaSuccessSoftBrush");
                 StateBadgeText.Foreground = ThemeBrushHelper.GetBrush(this, "SakanaSuccessBrush");
             }
 
-            PrimaryActionButton.Content = "启动游戏";
+            PrimaryActionButton.Content = AppLanguageService.T("启动游戏");
             PrimaryActionButton.IsEnabled = !_isPrimaryActionBusy;
             InstallProgressCard.Visibility = Visibility.Collapsed;
         }
         else if (_profile.State == InstanceProfileState.Failed)
         {
-            StateBadgeText.Text = "安装失败";
+            StateBadgeText.Text = AppLanguageService.T("安装失败");
             StateBadgeBorder.Background = ThemeBrushHelper.GetBrush(this, "SakanaErrorSoftBrush");
             StateBadgeText.Foreground = ThemeBrushHelper.GetBrush(this, "SakanaErrorBrush");
-            PrimaryActionButton.Content = "重新安装";
+            PrimaryActionButton.Content = AppLanguageService.T("重新安装");
             PrimaryActionButton.IsEnabled = !_isPrimaryActionBusy;
             InstallProgressCard.Visibility = Visibility.Collapsed;
         }
         else
         {
-            StateBadgeText.Text = "待安装游戏文件";
+            StateBadgeText.Text = AppLanguageService.T("待安装游戏文件");
             StateBadgeBorder.Background = ThemeBrushHelper.GetBrush(this, "SakanaSurfaceRaisedBrush");
             StateBadgeText.Foreground = ThemeBrushHelper.GetBrush(this, "SakanaMutedBrush");
-            PrimaryActionButton.Content = "安装游戏";
+            PrimaryActionButton.Content = AppLanguageService.T("安装游戏");
             PrimaryActionButton.IsEnabled = !_isPrimaryActionBusy;
             InstallProgressCard.Visibility = Visibility.Collapsed;
         }

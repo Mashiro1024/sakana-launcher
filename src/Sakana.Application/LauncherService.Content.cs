@@ -443,6 +443,72 @@ public sealed partial class LauncherService
         }
     }
 
+    public async Task<InstanceAppearancePresetCatalog> ListAppearancePresetsAsync(
+        Guid profileId,
+        CancellationToken cancellationToken = default)
+    {
+        var profile = await GetInstalledProfileForContentAsync(profileId, cancellationToken);
+        return await localPackService.ListAppearancePresetsAsync(InstanceDirectoryName.ForProfile(profile), cancellationToken);
+    }
+
+    public Task SaveAppearancePresetAsync(
+        Guid profileId,
+        string name,
+        CancellationToken cancellationToken = default) =>
+        RunProfileContentChangeAsync(profileId, async dir =>
+        {
+            await localPackService.SaveAppearancePresetAsync(dir, name, cancellationToken);
+            return true;
+        }, cancellationToken);
+
+    public async Task<InstanceAppearancePresetPreview> PreviewAppearancePresetAsync(
+        Guid profileId,
+        string name,
+        CancellationToken cancellationToken = default)
+    {
+        var profile = await GetInstalledProfileForContentAsync(profileId, cancellationToken);
+        return await localPackService.PreviewAppearancePresetAsync(InstanceDirectoryName.ForProfile(profile), name, cancellationToken);
+    }
+
+    public Task ApplyAppearancePresetAsync(
+        Guid profileId,
+        string name,
+        InstanceAppearancePresetPreview confirmedPreview,
+        CancellationToken cancellationToken = default) =>
+        RunProfileContentChangeAsync(profileId, async dir =>
+        {
+            await localPackService.ApplyAppearancePresetAsync(dir, name, confirmedPreview, cancellationToken);
+            return true;
+        }, cancellationToken);
+
+    public async Task<InstanceAppearancePresetPreview?> PreviewAppearancePresetRestoreAsync(
+        Guid profileId,
+        CancellationToken cancellationToken = default)
+    {
+        var profile = await GetInstalledProfileForContentAsync(profileId, cancellationToken);
+        return await localPackService.PreviewAppearancePresetRestoreAsync(InstanceDirectoryName.ForProfile(profile), cancellationToken);
+    }
+
+    public Task RestoreAppearancePresetAsync(
+        Guid profileId,
+        InstanceAppearancePresetPreview confirmedPreview,
+        CancellationToken cancellationToken = default) =>
+        RunProfileContentChangeAsync(profileId, async dir =>
+        {
+            await localPackService.RestoreAppearancePresetAsync(dir, confirmedPreview, cancellationToken);
+            return true;
+        }, cancellationToken);
+
+    public Task DeleteAppearancePresetAsync(
+        Guid profileId,
+        string name,
+        CancellationToken cancellationToken = default) =>
+        RunProfileContentChangeAsync(profileId, async dir =>
+        {
+            await localPackService.DeleteAppearancePresetAsync(dir, name, cancellationToken);
+            return true;
+        }, cancellationToken);
+
     public async Task RemoveLocalModAsync(
         Guid profileId,
         string fileName,

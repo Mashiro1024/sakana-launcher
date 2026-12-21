@@ -9,6 +9,7 @@ public sealed partial class CurseForgeModpackService
 {
     private const string CurseForgeEdgeHost = "edge.forgecdn.net";
     private const string CurseForgeMediaHost = "mediafilez.forgecdn.net";
+    private const long MaximumMirroredModBytes = 1L << 30;
     private readonly HttpClient? _httpClient;
     private readonly NetworkRuntimeOptions? _network;
     private readonly ParallelArtifactDownloader? _downloader;
@@ -93,7 +94,7 @@ public sealed partial class CurseForgeModpackService
             (file.TryGetProperty("checked_at", out _) && !SakanaNetworkHandler.HasFreshMcimTimestamp(file)) ||
             !CurseForgeMirrorMetadata.ReadTrue(file, "isAvailable") ||
             CurseForgeMirrorMetadata.ReadInteger(file, "fileLength") is not long size ||
-            size is <= 0 or > MaximumSingleOverrideBytes ||
+            size is <= 0 or > MaximumMirroredModBytes ||
             CurseForgeMirrorMetadata.ReadString(file, "fileName") is not { } fileName ||
             fileName.Length > 255 || !fileName.EndsWith(".jar", StringComparison.OrdinalIgnoreCase) ||
             fileName.Intersect(Path.GetInvalidFileNameChars()).Any() || IsWindowsDeviceName(fileName) ||

@@ -14,10 +14,7 @@ namespace Sakana.Minecraft;
 public sealed partial class CurseForgeModpackService : ICurseForgeModpackService
 {
     private const int MaximumArchiveEntries = 30000;
-    private const long MaximumArchiveBytes = 4L * 1024 * 1024 * 1024;
     private const long MaximumManifestBytes = 8L * 1024 * 1024;
-    private const long MaximumSingleOverrideBytes = 1024L * 1024 * 1024;
-    private const long MaximumOverridesBytes = 4L * 1024 * 1024 * 1024;
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
     {
         PropertyNameCaseInsensitive = true
@@ -109,13 +106,7 @@ public sealed partial class CurseForgeModpackService : ICurseForgeModpackService
             throw new InvalidDataException("选择 CurseForge 格式的整合包 ZIP 文件。");
         }
 
-        if (new FileInfo(fullPath).Length > MaximumArchiveBytes)
-        {
-            throw new InvalidDataException("CurseForge 整合包 ZIP 超过 4 GB 导入上限。");
-        }
-
-        await using var archiveFile = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read, 64 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
-        using var archive = new ZipArchive(archiveFile, ZipArchiveMode.Read, leaveOpen: false);
+        using var archive = ModpackArchiveLimits.OpenRead(fullPath);
         if (archive.Entries.Count > MaximumArchiveEntries)
         {
             throw new InvalidDataException($"整合包包含的条目过多（上限 {MaximumArchiveEntries}）。");
@@ -224,12 +215,17 @@ public sealed partial class CurseForgeModpackService : ICurseForgeModpackService
 
     private static IReadOnlyList<OverrideEntry> GetOverrideEntries(string archivePath, string overridesPrefix)
     {
-        using var archive = ZipFile.OpenRead(archivePath);
+        using var archive = ModpackArchiveLimits.OpenRead(archivePath);
         return GetOverrideEntries(archive, overridesPrefix);
     }
 
     private static IReadOnlyList<OverrideEntry> GetOverrideEntries(ZipArchive archive, string overridesPrefix)
     {
+        if (archive.Entries.Count > MaximumArchiveEntries)
+        {
+            throw new InvalidDataException($"整合包包含的条目过多（上限 {MaximumArchiveEntries}）。");
+        }
+
         var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var zipEntries = archive.Entries
             .Where(entry => entry.FullName.Replace('\\', '/').StartsWith(overridesPrefix, StringComparison.Ordinal) &&
@@ -252,10 +248,7 @@ public sealed partial class CurseForgeModpackService : ICurseForgeModpackService
                 throw new InvalidDataException($"CurseForge overrides 包含重复路径：{relative}");
             }
 
-            if (entry.Length > MaximumSingleOverrideBytes || (totalBytes = checked(totalBytes + entry.Length)) > MaximumOverridesBytes)
-            {
-                throw new InvalidDataException($"CurseForge overrides 超过 Sakana 的文件解包上限：{relative}");
-            }
+            totalBytes = ModpackArchiveLimits.AddExpandedBytes(totalBytes, entry.Length);
 
             entries.Add(new OverrideEntry(relative.Replace('\\', '/'), entry.Length));
         }
@@ -275,8 +268,12 @@ public sealed partial class CurseForgeModpackService : ICurseForgeModpackService
         if (validatedEntries.Count == 0) return Task.CompletedTask;
         return Task.Run(() =>
         {
-            using var fileStream = new FileStream(archivePath, FileMode.Open, FileAccess.Read, FileShare.Read, 128 * 1024, FileOptions.SequentialScan);
-            using var archive = new ZipArchive(fileStream, ZipArchiveMode.Read, leaveOpen: false);
+            using var archive = ModpackArchiveLimits.OpenRead(archivePath);
+            if (archive.Entries.Count > MaximumArchiveEntries)
+            {
+                throw new InvalidDataException($"整合包包含的条目过多（上限 {MaximumArchiveEntries}）。");
+            }
+
             var entries = archive.Entries
                 .Where(entry => entry.FullName.Replace('\\', '/').StartsWith(overridesPrefix, StringComparison.Ordinal) &&
                                 !entry.FullName.EndsWith("/", StringComparison.Ordinal) &&
@@ -289,7 +286,7 @@ public sealed partial class CurseForgeModpackService : ICurseForgeModpackService
 
             long completedBytes = 0;
             var completedFiles = 0;
-            var totalDeclaredOverrideBytes = Math.Max(1L, entries.Sum(e => Math.Max(0L, e.Length)));
+            var totalDeclaredOverrideBytes = Math.Max(1L, validatedEntries.Sum(entry => entry.Length));
             var expectedEntries = validatedEntries.ToDictionary(entry => entry.Path, StringComparer.OrdinalIgnoreCase);
             var verifiedDirectories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var buffer = new byte[64 * 1024];
@@ -301,14 +298,9 @@ public sealed partial class CurseForgeModpackService : ICurseForgeModpackService
                 var normalizedFullName = entry.FullName.Replace('\\', '/');
                 var relativePath = ValidateRelativePath(normalizedFullName[overridesPrefix.Length..]);
                 var normalizedRelativePath = relativePath.Replace('\\', '/');
-                if (!expectedEntries.TryGetValue(normalizedRelativePath, out var expected) || expected.Length != entry.Length)
+                if (!expectedEntries.Remove(normalizedRelativePath, out var expected) || expected.Length != entry.Length || IsSymbolicLink(entry))
                 {
                     throw new InvalidDataException("CurseForge ZIP 在校验后发生变化，请重新选择整合包。");
-                }
-
-                if (entry.Length > MaximumSingleOverrideBytes)
-                {
-                    throw new InvalidDataException($"CurseForge override 文件超过解包上限：{relativePath}");
                 }
 
                 var destination = ResolveUnderRoot(destinationRoot, relativePath);
@@ -319,32 +311,12 @@ public sealed partial class CurseForgeModpackService : ICurseForgeModpackService
                     Directory.CreateDirectory(parent);
                 }
 
-                // destinationRoot is an isolated staging folder committed atomically afterward,
-                // so writing directly avoids double NTFS journal commits and double Defender scans per file.
-                long copied = 0;
-                using (var source = entry.Open())
-                using (var output = new FileStream(destination, FileMode.Create, FileAccess.Write, FileShare.None, 64 * 1024, FileOptions.SequentialScan))
+                using (var output = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None, 64 * 1024, FileOptions.SequentialScan))
                 {
-                    while (true)
-                    {
-                        var read = source.Read(buffer, 0, buffer.Length);
-                        if (read == 0) break;
-                        copied += read;
-                        if (copied > entry.Length || copied > MaximumSingleOverrideBytes || completedBytes + copied > MaximumOverridesBytes)
-                        {
-                            throw new InvalidDataException($"CurseForge override 解压后大小超出声明：{relativePath}");
-                        }
-
-                        output.Write(buffer, 0, read);
-                    }
-
-                    if (copied != entry.Length)
-                    {
-                        throw new InvalidDataException($"CurseForge override 文件长度与 ZIP 声明不一致：{relativePath}");
-                    }
+                    ModpackArchiveLimits.CopyEntry(entry, output, buffer, cancellationToken);
                 }
 
-                completedBytes += copied;
+                completedBytes += entry.Length;
                 completedFiles++;
                 var nowTicks = Environment.TickCount64;
                 if (progress is not null && (completedFiles == 1 || completedFiles == entries.Length || nowTicks - lastProgressTicks >= 100))

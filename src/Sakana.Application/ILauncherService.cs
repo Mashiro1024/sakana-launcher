@@ -159,6 +159,13 @@ public interface ILauncherService
     Task<LocalPackImportResult> ImportLocalPacksAsync(Guid profileId, MinecraftLocalPackKind kind, IReadOnlyCollection<string> sourcePaths, string? worldName = null, CancellationToken cancellationToken = default);
     Task SetLocalPackEnabledAsync(Guid profileId, MinecraftLocalPackKind kind, string fileName, bool isEnabled, string? worldName = null, CancellationToken cancellationToken = default);
     Task RemoveLocalPackAsync(Guid profileId, MinecraftLocalPackKind kind, string fileName, string? worldName = null, CancellationToken cancellationToken = default);
+    Task<InstanceAppearancePresetCatalog> ListAppearancePresetsAsync(Guid profileId, CancellationToken cancellationToken = default);
+    Task SaveAppearancePresetAsync(Guid profileId, string name, CancellationToken cancellationToken = default);
+    Task<InstanceAppearancePresetPreview> PreviewAppearancePresetAsync(Guid profileId, string name, CancellationToken cancellationToken = default);
+    Task ApplyAppearancePresetAsync(Guid profileId, string name, InstanceAppearancePresetPreview confirmedPreview, CancellationToken cancellationToken = default);
+    Task<InstanceAppearancePresetPreview?> PreviewAppearancePresetRestoreAsync(Guid profileId, CancellationToken cancellationToken = default);
+    Task RestoreAppearancePresetAsync(Guid profileId, InstanceAppearancePresetPreview confirmedPreview, CancellationToken cancellationToken = default);
+    Task DeleteAppearancePresetAsync(Guid profileId, string name, CancellationToken cancellationToken = default);
     Task SetLocalModEnabledAsync(Guid profileId, string fileName, bool isEnabled, CancellationToken cancellationToken = default);
     Task RemoveLocalModAsync(Guid profileId, string fileName, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<MinecraftServerBookmark>> ListServerBookmarksAsync(Guid profileId, CancellationToken cancellationToken = default);

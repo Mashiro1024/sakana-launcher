@@ -33,4 +33,38 @@ public interface ILocalPackService
         string fileName,
         string? worldName,
         CancellationToken cancellationToken = default);
+
+    Task<InstanceAppearancePresetCatalog> ListAppearancePresetsAsync(
+        string instanceDirectoryName,
+        CancellationToken cancellationToken = default);
+
+    Task SaveAppearancePresetAsync(
+        string instanceDirectoryName,
+        string name,
+        CancellationToken cancellationToken = default);
+
+    Task<InstanceAppearancePresetPreview> PreviewAppearancePresetAsync(
+        string instanceDirectoryName,
+        string name,
+        CancellationToken cancellationToken = default);
+
+    Task ApplyAppearancePresetAsync(
+        string instanceDirectoryName,
+        string name,
+        InstanceAppearancePresetPreview confirmedPreview,
+        CancellationToken cancellationToken = default);
+
+    Task<InstanceAppearancePresetPreview?> PreviewAppearancePresetRestoreAsync(
+        string instanceDirectoryName,
+        CancellationToken cancellationToken = default);
+
+    Task RestoreAppearancePresetAsync(
+        string instanceDirectoryName,
+        InstanceAppearancePresetPreview confirmedPreview,
+        CancellationToken cancellationToken = default);
+
+    Task DeleteAppearancePresetAsync(
+        string instanceDirectoryName,
+        string name,
+        CancellationToken cancellationToken = default);
 }

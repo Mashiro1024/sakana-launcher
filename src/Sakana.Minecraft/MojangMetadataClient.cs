@@ -148,6 +148,12 @@ public sealed class MojangMetadataClient : IMinecraftVersionCatalog
         }
 
         var isNeoForge = id.Contains("neoforge", StringComparison.OrdinalIgnoreCase);
+        if (loaderType == MinecraftLoaderType.Forge &&
+            id.Equals($"{minecraftVersion}-Forge{loaderVersion}", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
         return id.EndsWith($"-{loaderVersion}", StringComparison.OrdinalIgnoreCase) &&
             (loaderType == MinecraftLoaderType.NeoForge
                 ? isNeoForge

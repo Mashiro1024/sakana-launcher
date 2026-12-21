@@ -373,7 +373,7 @@ public sealed class ModrinthModCatalog(
             throw new InvalidDataException($"Modrinth version {version.VersionNumber} has no downloadable .mrpack file.");
         }
 
-        ValidateDownloadFile(file, ".mrpack", 4L * 1024 * 1024 * 1024);
+        ValidateDownloadFile(file, ".mrpack", ModpackArchiveLimits.MaximumArchiveBytes);
         var stagingDirectory = Path.Combine(dataDirectory, "downloads", "modrinth-pack-import", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(stagingDirectory);
         try

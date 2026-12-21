@@ -1504,11 +1504,7 @@ public sealed partial class LauncherService(
             throw new ArgumentException("Select an existing Modrinth .mrpack or .zip file.", nameof(archivePath));
         }
 
-        const long maxArchiveBytes = 4L * 1024 * 1024 * 1024;
-        if (new FileInfo(sourcePath).Length > maxArchiveBytes)
-        {
-            throw new InvalidDataException("The selected modpack archive exceeds Sakana's 4 GB import limit.");
-        }
+        ModpackArchiveLimits.ValidateArchiveSize(new FileInfo(sourcePath).Length);
 
         var normalizedName = InstanceDirectoryName.ValidateNewName(instanceName.Trim());
         await EnsureUniqueProfileNameAsync(normalizedName, exceptProfileId: null, cancellationToken: cancellationToken);
@@ -1585,11 +1581,7 @@ public sealed partial class LauncherService(
             throw new ArgumentException("请选择 CurseForge 导出的整合包 ZIP。", nameof(archivePath));
         }
 
-        const long maxArchiveBytes = 4L * 1024 * 1024 * 1024;
-        if (new FileInfo(sourcePath).Length > maxArchiveBytes)
-        {
-            throw new InvalidDataException("所选 ZIP 超过 Sakana 的 4 GB 导入上限。");
-        }
+        ModpackArchiveLimits.ValidateArchiveSize(new FileInfo(sourcePath).Length);
 
         if ((File.GetAttributes(sourcePath) & FileAttributes.ReparsePoint) != 0)
         {
@@ -1930,7 +1922,8 @@ public sealed partial class LauncherService(
 
         if (!options.IncludeResourceAndShaderPacks &&
             (IsPathOrChild(relativeUnixPath, "game/resourcepacks") ||
-             IsPathOrChild(relativeUnixPath, "game/shaderpacks")))
+             IsPathOrChild(relativeUnixPath, "game/shaderpacks") ||
+             relativeUnixPath.Equals(".sakana/appearance-presets.json", StringComparison.OrdinalIgnoreCase)))
         {
             return true;
         }

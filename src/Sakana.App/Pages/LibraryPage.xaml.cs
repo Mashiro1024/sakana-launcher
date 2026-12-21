@@ -1681,7 +1681,7 @@ public sealed partial class LibraryPage : Page
         catch (Exception exception)
         {
             await App.CurrentApp.Logger.ErrorAsync("curseforge.modpack_inspect_failed", "The selected CurseForge ZIP modpack could not be read.", exception);
-            ShowError("无法读取 ZIP 整合包", "请选择 CurseForge 导出的 Minecraft 整合包 ZIP。", exception.Message);
+            ShowError("无法读取 ZIP 整合包", string.Empty, exception.Message);
             return;
         }
 
@@ -1832,7 +1832,7 @@ public sealed partial class LibraryPage : Page
         catch (Exception exception)
         {
             await App.CurrentApp.Logger.ErrorAsync("modpack.inspect_failed", "The selected Modrinth modpack could not be read.", exception);
-            ShowError("无法读取整合包", "请选择有效的 Modrinth .mrpack 文件。", exception.Message);
+            ShowError("无法读取整合包", string.Empty, exception.Message);
             return;
         }
 

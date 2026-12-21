@@ -212,7 +212,7 @@ public sealed class MinecraftInstaller : IMinecraftInstaller
 
         if (isForgeFamily)
         {
-            loaderProfile = await InstallForgeFamilyAsync(
+            var forgeFamilyInstall = await InstallForgeFamilyAsync(
                 profile,
                 safeVersionId,
                 vanillaMetadata.Downloads.GetValueOrDefault("client_mappings"),
@@ -221,6 +221,7 @@ public sealed class MinecraftInstaller : IMinecraftInstaller
                 progress,
                 cancellationToken,
                 forceRevalidation);
+            loaderProfile = forgeFamilyInstall.Profile;
             metadata = MergeLoaderProfile(vanillaMetadata, loaderProfile, profile.LoaderType);
             if ((metadata.JavaVersion?.MajorVersion ?? 8) > requiredJavaMajor)
             {
@@ -231,7 +232,11 @@ public sealed class MinecraftInstaller : IMinecraftInstaller
 
             var loaderArtifacts = new List<InstallArtifact>();
             var loaderNativeArtifacts = new List<InstallArtifact>();
-            AddLibraryArtifacts(loaderProfile.Libraries, loaderArtifacts, loaderNativeArtifacts, instanceDirectoryName);
+            IEnumerable<MojangLibrary> loaderLibraries = forgeFamilyInstall.HasEmbeddedLegacyForgeLibrary
+                ? loaderProfile.Libraries.Where(library =>
+                    !string.Equals(library.Name, $"net.minecraftforge:forge:{safeVersionId}-{profile.LoaderVersion}", StringComparison.Ordinal))
+                : loaderProfile.Libraries;
+            AddLibraryArtifacts(loaderLibraries, loaderArtifacts, loaderNativeArtifacts, instanceDirectoryName);
             fileTracker.Plan(_dataDirectory, loaderArtifacts);
             fileTracker.CompletePlanning();
             await _downloader.DownloadAllAsync(
@@ -283,7 +288,7 @@ public sealed class MinecraftInstaller : IMinecraftInstaller
             progress?.Report(new InstallationProgress(profile.Id, stage, bytes, totalBytes, completedFiles, totalFiles, currentFile));
     }
 
-    private async Task<MojangVersionMetadata> InstallForgeFamilyAsync(
+    private async Task<(MojangVersionMetadata Profile, bool HasEmbeddedLegacyForgeLibrary)> InstallForgeFamilyAsync(
         InstanceProfile profile,
         string minecraftVersionId,
         DownloadArtifact? clientMappings,
@@ -306,7 +311,7 @@ public sealed class MinecraftInstaller : IMinecraftInstaller
                 var existingProfile = MojangMetadataClient.DeserializeForgeFamilyProfile(existingJson, loaderType, loaderVersion, minecraftVersionId);
                 if (HasInstalledForgeFamilyArtifacts(_dataDirectory, gameDirectory, existingProfile, loaderType, minecraftVersionId, loaderVersion))
                 {
-                    return existingProfile;
+                    return (existingProfile, IsEmbeddedLegacyForgeProfile(existingProfile, minecraftVersionId, loaderVersion));
                 }
             }
             catch (Exception exception) when (exception is InvalidDataException or System.Text.Json.JsonException)
@@ -363,24 +368,33 @@ public sealed class MinecraftInstaller : IMinecraftInstaller
                 line is null ? installerLabel : $"{installerLabel} · {line}"));
 
         ReportInstallerProgress(null);
-        var (exitCode, details) = await RunForgeFamilyInstallerAsync(
-            javaExecutablePath, installerPath, gameDirectory, offlineInputs is not null,
-            offlineInputs?.InstallProfileOverlay, useBmclMirror ? "https://bmclapi2.bangbang93.com/maven/" : null,
-            ReportInstallerProgress, cancellationToken);
-        if (exitCode != 0 && source != DownloadSourcePreference.Official && offlineInputs is null)
+        var installedProfile = loaderType == MinecraftLoaderType.Forge
+            ? await LegacyForgeInstaller.TryInstallAsync(
+                installerPath, gameDirectory, minecraftVersionId, loaderVersion, cancellationToken)
+            : null;
+        var hasEmbeddedLegacyForgeLibrary = installedProfile is not null;
+        if (installedProfile is null)
         {
-            (exitCode, details) = await RunForgeFamilyInstallerAsync(
-                javaExecutablePath, installerPath, gameDirectory, offline: false,
-                installProfileOverlay: null, "https://mirrors.cernet.edu.cn/bmclapi/",
+            var (exitCode, details) = await RunForgeFamilyInstallerAsync(
+                javaExecutablePath, installerPath, gameDirectory, offlineInputs is not null,
+                offlineInputs?.InstallProfileOverlay, useBmclMirror ? "https://bmclapi2.bangbang93.com/maven/" : null,
                 ReportInstallerProgress, cancellationToken);
+            if (exitCode != 0 && source != DownloadSourcePreference.Official && offlineInputs is null)
+            {
+                (exitCode, details) = await RunForgeFamilyInstallerAsync(
+                    javaExecutablePath, installerPath, gameDirectory, offline: false,
+                    installProfileOverlay: null, "https://mirrors.cernet.edu.cn/bmclapi/",
+                    ReportInstallerProgress, cancellationToken);
+            }
+
+            if (exitCode != 0)
+            {
+                throw new InvalidOperationException($"The official {loaderType} installer failed with exit code {exitCode}. {details}");
+            }
+
+            installedProfile = FindInstalledLoaderProfile(gameDirectory, loaderType, loaderVersion, minecraftVersionId);
         }
 
-        if (exitCode != 0)
-        {
-            throw new InvalidOperationException($"The official {loaderType} installer failed with exit code {exitCode}. {details}");
-        }
-
-        var installedProfile = FindInstalledLoaderProfile(gameDirectory, loaderType, loaderVersion, minecraftVersionId);
         if (!HasInstalledForgeFamilyArtifacts(_dataDirectory, gameDirectory, installedProfile, loaderType, minecraftVersionId, loaderVersion))
         {
             var installedJarPath = FindLoaderClientJar(gameDirectory, installedProfile.Id);
@@ -390,7 +404,7 @@ public sealed class MinecraftInstaller : IMinecraftInstaller
         var installedProfileJsonPath = Path.Combine(gameDirectory, "versions", installedProfile.Id, $"{installedProfile.Id}.json");
         var installedProfileJson = await File.ReadAllBytesAsync(installedProfileJsonPath, cancellationToken);
         await WriteAtomicallyAsync(loaderProfilePath, installedProfileJson, cancellationToken);
-        return installedProfile;
+        return (installedProfile, hasEmbeddedLegacyForgeLibrary);
     }
 
     private async Task DownloadForgeFamilyInstallerAsync(
@@ -961,6 +975,11 @@ public sealed class MinecraftInstaller : IMinecraftInstaller
         return false;
     }
 
+    private static bool IsEmbeddedLegacyForgeProfile(MojangVersionMetadata profile, string minecraftVersionId, string loaderVersion) =>
+        profile.Id.Equals($"{minecraftVersionId}-Forge{loaderVersion}", StringComparison.OrdinalIgnoreCase) &&
+        profile.Libraries.Any(library => library.Name.Equals(
+            $"net.minecraftforge:forge:{minecraftVersionId}-{loaderVersion}", StringComparison.OrdinalIgnoreCase));
+
     private static string BuildInstallerUrl(MinecraftLoaderType loaderType, string minecraftVersionId, string loaderVersion) => loaderType switch
     {
         MinecraftLoaderType.Forge => $"https://maven.minecraftforge.net/net/minecraftforge/forge/{minecraftVersionId}-{loaderVersion}/forge-{minecraftVersionId}-{loaderVersion}-installer.jar",
@@ -1079,7 +1098,7 @@ public sealed class MinecraftInstaller : IMinecraftInstaller
         }
     }
 
-    private static MojangVersionMetadata MergeLoaderProfile(
+    internal static MojangVersionMetadata MergeLoaderProfile(
         MojangVersionMetadata vanilla,
         MojangVersionMetadata loader,
         MinecraftLoaderType loaderType)
@@ -1105,7 +1124,9 @@ public sealed class MinecraftInstaller : IMinecraftInstaller
             JavaVersion = MojangJavaRuntimeManager.SelectRequiredJavaVersion(vanilla.JavaVersion, loader.JavaVersion),
             MainClass = loader.MainClass,
             Arguments = vanilla.Arguments,
-            MinecraftArguments = vanilla.MinecraftArguments,
+            MinecraftArguments = string.IsNullOrWhiteSpace(loader.MinecraftArguments)
+                ? vanilla.MinecraftArguments
+                : loader.MinecraftArguments,
             VersionType = vanilla.VersionType
         };
     }
