@@ -48,11 +48,8 @@
 
 ## Post-`26.1.1` Backlog
 
-- Clean Windows 11 Sandbox / ARM64 real-hardware verification.
-- Optional open-source code signing (e.g., SignPath.io or Microsoft Store MSIX channel) to eliminate Windows SmartScreen prompts on fresh downloads.
 - [x] Reusable "装扮方案" for named resource-pack + shader combinations, with an apply preview and a reversible restore point.
-- Cross-instance content sync.
-- Multi-root game library support and custom protocol links (`sakana://`).
+- Optional, low priority: multi-root game library support.
 
 ## Key Decisions Recorded
 
